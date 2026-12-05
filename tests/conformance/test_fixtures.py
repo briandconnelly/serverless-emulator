@@ -178,8 +178,18 @@ def test_timeout_probe_reads_the_emulator_rules() -> None:
     enforcement = observed["execution timeout enforcement"]
     assert enforcement["policyOnlyTimedOut"] and enforcement["endpointOnlyTimedOut"]
     assert enforcement["policyOnly"]["executionTime"] == 10_000
+    assert observed["endpoint timeout settings"] == {
+        "createdTimeout": 10_000,
+        "patch0ResponseTimeout": 0,
+        "patch0GetTimeout": 0,
+    }
+    # The emulator frees the slot at the timeout, so no wait is needed.
+    wait = observed["worker wait"]
+    assert wait["afterEndpointOnlyIdle"] and wait["afterEndpointOnlySeconds"] == 0
+    assert wait["afterPolicyOnlyIdle"] and wait["afterPolicyOnlySeconds"] == 0
     retry = observed["retry after timeout"]
     assert retry["timedOutJobFound"] and retry["retryHttpStatus"] == 200
+    assert retry["retriedPolicyOnlyTrial"] and retry["nonTerminalSeenAfterRetry"]
     # The emulator restarts the deadline on each attempt (design, assumed).
     assert retry["retryAttempt"] == {"status": "TIMED_OUT", "delayTime": 0, "executionTime": 10_000}
     assert retry["statusesAfterRetry"][-1] == {"status": "TIMED_OUT"}

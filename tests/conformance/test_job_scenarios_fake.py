@@ -275,6 +275,71 @@ class _NoTimeouts(ScriptedJobs):
         return super().request(api, method, path, json=json, headers=headers, raw_body=raw_body)
 
 
+class _StaleAfterRetry(ScriptedJobs):
+    """After a retry, the first `stale_polls` status polls still show `TIMED_OUT`."""
+
+    def __init__(self, management: EmulatorTarget, stale_polls: int) -> None:
+        super().__init__(management)
+        self._stale_polls = stale_polls
+        self._stale: dict[str, int] = {}
+
+    def request(
+        self,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        raw_body: bytes | None = None,
+    ) -> httpx.Response:
+        if api == "jobs":
+            _, _, _, op, *rest = urlsplit(path).path.split("/")
+            if op == "retry":
+                self._stale[rest[0]] = self._stale_polls
+            elif op == "status" and self._stale.get(rest[0], 0) > 0:
+                self._stale[rest[0]] -= 1
+                return httpx.Response(200, json={"id": rest[0], "status": "TIMED_OUT"})
+        return super().request(api, method, path, json=json, headers=headers, raw_body=raw_body)
+
+
+class _PolicyIgnored(ScriptedJobs):
+    """Only the endpoint `timeout` is enforced; `policy.executionTimeout` is ignored."""
+
+    def _submit(
+        self, endpoint_id: str, op: str, body: object, query: dict[str, list[str]]
+    ) -> httpx.Response:
+        response = super()._submit(endpoint_id, op, body, query)
+        if isinstance(body, dict) and body.get("policy") and _ok_json_id(response):
+            self._jobs[response.json()["id"]].timeout_ms = 600000
+        return response
+
+
+class _WorkerAlwaysRunning(ScriptedJobs):
+    """`/health` always shows one running worker."""
+
+    def request(
+        self,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        raw_body: bytes | None = None,
+    ) -> httpx.Response:
+        response = super().request(api, method, path, json=json, headers=headers, raw_body=raw_body)
+        if api == "jobs" and path.endswith("/health"):
+            body = response.json()
+            body["workers"]["running"] = 1
+            return httpx.Response(200, json=body)
+        return response
+
+
+def _ok_json_id(response: httpx.Response) -> bool:
+    return response.status_code == 200 and "id" in response.json()
+
+
 class _SleepNeverStarts(ScriptedJobs):
     """Sleep jobs stay IN_QUEUE (e.g. a worker that never picks them up)."""
 
@@ -310,11 +375,85 @@ def test_timeout_probe_records_no_timeout_without_failing(
     assert not enforcement["policyOnlyTimedOut"] and not enforcement["endpointOnlyTimedOut"]
     retry = observed["retry after timeout"]
     assert not retry["timedOutJobFound"]
-    assert retry["retriedEndpointOnlyTrial"]
+    assert retry["retriedPolicyOnlyTrial"]
     assert retry["retryHttpStatus"] == 400
+    assert not retry["nonTerminalSeenAfterRetry"]
     assert retry["retryAttempt"] is None and retry["statusesAfterRetry"] == []
     labels = [s.label for s in result.raw_steps]
     assert labels[-1] == "retry"
+    assert not any("health after wait" in label for label in labels)  # nothing timed out
+    # The endpoint-only trial uses the timeout sent at create; only policy-only follows a PATCH.
+    assert labels.index("endpoint 10000 no policy run") < labels.index("patch endpoint timeout 0")
+    assert observed["endpoint timeout settings"] == {
+        "createdTimeout": 10000,
+        "patch0ResponseTimeout": 0,
+        "patch0GetTimeout": 0,
+    }
+
+
+def _retry_observation(target: ScriptedJobs, spec: Spec) -> tuple[dict, list[str]]:
+    result = _run_on(target, "execution_timeout_then_retry", spec)
+    assert result.error is None
+    assert all(ok for _, ok in result.checkpoints)
+    assert result.fixture is not None
+    labels = [s.label for s in result.raw_steps]
+    return result.fixture["observations"]["retry after timeout"], labels
+
+
+def test_retry_waits_out_a_stale_terminal_status(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    target = _StaleAfterRetry(EmulatorTarget(TestClient(create_api_app(config, state))), 2)
+    retry, labels = _retry_observation(target, spec)
+    assert retry["nonTerminalSeenAfterRetry"]
+    assert retry["statusesAfterRetry"] == [
+        {"status": "TIMED_OUT"},
+        {"status": "IN_QUEUE"},
+        {"status": "IN_PROGRESS"},
+        {"status": "TIMED_OUT"},
+    ]
+    assert labels[labels.index("retry") + 1 :][:2] == [
+        "after retry status 1 TIMED_OUT",
+        "after retry status 2 IN_QUEUE",
+    ]
+    assert labels[-2:] == ["retry attempt status 1 IN_PROGRESS", "retry attempt status 2 TIMED_OUT"]
+
+
+def test_retry_records_a_requeue_that_never_shows(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    target = _StaleAfterRetry(EmulatorTarget(TestClient(create_api_app(config, state))), 10_000)
+    retry, labels = _retry_observation(target, spec)
+    assert not retry["nonTerminalSeenAfterRetry"]
+    assert retry["statusesAfterRetry"] == [{"status": "TIMED_OUT"}]
+    assert labels[-1] == "after retry status 1 TIMED_OUT"
+
+
+def test_worker_wait_is_bounded_and_recorded(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    target = _WorkerAlwaysRunning(EmulatorTarget(TestClient(create_api_app(config, state))))
+    result = _run_on(target, "execution_timeout_then_retry", spec)
+    assert result.error is None
+    assert result.fixture is not None
+    wait = result.fixture["observations"]["worker wait"]
+    # The fake's TIMED_OUT bodies carry no executionTime: the bound is the full sleep + 5 s.
+    assert wait["afterEndpointOnlyIdle"] is False
+    assert wait["afterEndpointOnlyBoundSeconds"] == 65
+    assert wait["afterEndpointOnlySeconds"] >= 65
+
+
+def test_retry_of_the_endpoint_only_job_restores_the_endpoint_timeout(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    target = _PolicyIgnored(EmulatorTarget(TestClient(create_api_app(config, state))))
+    retry, labels = _retry_observation(target, spec)
+    assert retry["timedOutJobFound"] and not retry["retriedPolicyOnlyTrial"]
+    assert labels.index("patch endpoint timeout 10000") < labels.index("retry")
+    assert retry["statusesAfterRetry"][-1] == {"status": "TIMED_OUT"}
+    # Only the endpoint-only trial timed out, so only it waits for a free worker.
+    assert "endpoint 10000 no policy health after wait" in labels
+    assert "policy 10000 endpoint 0 health after wait" not in labels
 
 
 def test_started_ttl_probe_is_inconclusive_when_the_job_never_starts(

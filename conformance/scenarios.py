@@ -801,9 +801,12 @@ class _JobRun(_Run):
         super().__init__(name, target, rec, ctx)
         # The last status body `follow` polled.
         self.last_body: dict[str, Any] = {}
+        # The create endpoint response.
+        self.created_endpoint: dict[str, Any] = {}
 
-    def setup(self, *, workers_max: int = 1, warm: bool = True) -> str:
-        """Create the scenario's template and endpoint; optionally wait out a cold start."""
+    def setup(self, *, workers_max: int = 1, warm: bool = True, **endpoint: Any) -> str:
+        """Create the scenario's template and endpoint (`endpoint` adds body fields);
+        optionally wait out a cold start."""
         template_id = self.template("create template", serverless=True)
         created = self.endpoint(
             "create endpoint",
@@ -811,8 +814,10 @@ class _JobRun(_Run):
                 templateId=template_id,
                 # A longer idle timeout keeps the warmed worker for the whole scenario.
                 workers={"min": 0, "max": workers_max, "idleTimeout": 30},
+                **endpoint,
             ),
         )
+        self.created_endpoint = created
         self.endpoint_id = created["id"]
         if warm:
             self.warm_up()
@@ -891,22 +896,24 @@ class _JobRun(_Run):
         until: frozenset[str] = TERMINAL,
         timeout_s: float = 120,
         required: bool = True,
-    ) -> list[str]:
+    ) -> list[str | None]:
         """Poll status every 0.5 s, recording a step each time the status changes, until a
-        status in `until` or a non-2xx response. Returns the distinct statuses seen and
-        leaves the last body polled in `last_body`.
+        status in `until` or a non-2xx response. Returns the distinct statuses seen (None
+        for a body without one) and leaves the last body polled in `last_body`.
 
         Running out of `timeout_s` fails the run, unless `required` is False: then it
         returns what it saw so far (for a gate whose miss makes a trial inconclusive)."""
         path = f"/v2/{self.endpoint_id}/status/{job_id}"
-        seen: list[str] = []
+        seen: list[str | None] = []
         last: tuple[int, object] | None = None
         deadline = self.ctx.clock() + timeout_s
         while True:
             response = self.target.request("jobs", "GET", path)
             body = response.json() if response.content and _is_json(response) else {}
             self.last_body = body if isinstance(body, dict) else {}
-            status = self.last_body.get("status")
+            # An error body's `status` is the HTTP status, not a job status.
+            raw = self.last_body.get("status") if _ok(response.status_code) else None
+            status = raw if isinstance(raw, str) else None
             key = (response.status_code, status)
             if key != last:
                 last = key
@@ -915,7 +922,7 @@ class _JobRun(_Run):
                 if not _ok(response.status_code):
                     label = f"{prefix} status {len(seen) + 1} http {response.status_code}"
                 self.rec.step(label, response, "GET", path)
-                seen.append(str(status))
+                seen.append(status)
             if status in until or not _ok(response.status_code):
                 return seen
             if self.ctx.clock() >= deadline:
@@ -995,24 +1002,47 @@ def ttl_expiry_in_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> 
 
 
 # Timeout trials: limits of 10 s against a 60 s job leave a wide margin either way (the
-# first probe's 5 s limits on a 10 s job were never enforced). A follow may wait out a
-# worker still busy with the previous 60 s job before its own job runs to the end.
+# first probe's 5 s limits on a 10 s job were never enforced). A worker may keep running a
+# timed-out job's handler, so the next trial first waits for the worker to be free.
 TIMEOUT_LIMIT_MS = 10_000
 TIMEOUT_JOB_S = 60
 TIMEOUT_FOLLOW_S = 180
+# After POST /retry, how long the status may keep showing the first attempt's terminal
+# status before the requeue shows.
+RETRY_REQUEUE_S = 15
+# Slack on top of a timed-out job's remaining sleep when waiting for a free worker.
+FREE_WORKER_MARGIN_S = 5
+ACTIVE = frozenset({"IN_QUEUE", "IN_PROGRESS"})
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return value
 
 
 def _set_endpoint_timeout(run: _JobRun, timeout_ms: int) -> None:
+    """PATCH the endpoint `timeout` and record what the PATCH response and a GET show (a
+    worker that kept the old value would look like an unenforced limit)."""
     label = f"patch endpoint timeout {timeout_ms}"
     path = f"/v2/serverless/{run.endpoint_id}"
-    status, _ = run.mgmt(label, "PATCH", path, json={"timeout": timeout_ms})
+    status, patched = run.mgmt(label, "PATCH", path, json={"timeout": timeout_ms})
     run.checkpoint(f"{label}: 200", status == 200)
+    _, fetched = run.mgmt(f"get endpoint after timeout {timeout_ms}", "GET", path)
+    run.rec.observe(
+        "endpoint timeout settings",
+        {
+            f"patch{timeout_ms}ResponseTimeout": _number(patched.get("timeout")),
+            f"patch{timeout_ms}GetTimeout": _number(fetched.get("timeout")),
+        },
+    )
 
 
 @dataclass
 class _Trial:
     """One timeout trial: its job and what the last status poll showed."""
 
+    name: str
     job_id: str
     status: str | None
     body: dict[str, Any]
@@ -1032,25 +1062,63 @@ def _timeout_trial(run: _JobRun, name: str, seconds: float, policy: dict | None)
     status, response = run.submit(f"{name} run", _sleep(seconds), policy=policy)
     job_id = _job_id(run, f"{name} run", status, response)
     seen = run.follow(name, job_id, timeout_s=TIMEOUT_FOLLOW_S)
-    return _Trial(job_id, seen[-1] if seen else None, run.last_body)
+    return _Trial(name, job_id, seen[-1] if seen else None, run.last_body)
+
+
+def _free_worker(run: _JobRun, trial: _Trial, key: str, job_seconds: float) -> None:
+    """After a `TIMED_OUT` trial, poll `/health` every second until no job is in progress
+    and no worker is running, bounded by the rest of the job's sleep (plus a margin): its
+    handler may still be running. The last health answer is a recorded step and the wait
+    an observation (`worker wait`); not reaching idle is evidence, not a failure."""
+    if trial.status != "TIMED_OUT":
+        return
+    executed_ms = _number(trial.body.get("executionTime")) or 0
+    bound_s = max(job_seconds - executed_ms / 1000, 0) + FREE_WORKER_MARGIN_S
+    path = f"/v2/{run.endpoint_id}/health"
+    start = run.ctx.clock()
+    while True:
+        response = run.target.request("jobs", "GET", path)
+        body = response.json() if _ok(response.status_code) and _is_json(response) else {}
+        body = body if isinstance(body, dict) else {}
+        jobs, workers = body.get("jobs") or {}, body.get("workers") or {}
+        idle = jobs.get("inProgress") == 0 and workers.get("running") == 0
+        waited_s = run.ctx.clock() - start
+        if idle or waited_s >= bound_s:
+            break
+        run.ctx.sleep(1)
+    run.rec.step(f"{trial.name} health after wait", response, "GET", path)
+    run.rec.observe(
+        "worker wait",
+        {
+            f"{key}Seconds": round(waited_s, 1),
+            f"{key}BoundSeconds": round(bound_s, 1),
+            f"{key}Idle": idle,
+        },
+    )
 
 
 def execution_timeout_then_retry(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
-    """Is a 10 s execution timeout enforced on a 60 s job, set by `policy.executionTimeout`
-    alone (endpoint `timeout` left at its default 0) or by the endpoint `timeout` alone?
-    Then retry a `TIMED_OUT` job with no body and follow the new attempt: its timings and
-    status changes show where the deadline of a retried job starts."""
+    """Is a 10 s execution timeout enforced on a 60 s job, set by the endpoint `timeout`
+    alone (sent at create, so no PATCH is involved) or by `policy.executionTimeout` alone
+    (after a PATCH to endpoint `timeout` 0)? Then retry a `TIMED_OUT` job with no body and
+    follow the new attempt: its timings and status changes show where the deadline of a
+    retried job starts."""
     run = _JobRun("execution_timeout_then_retry", target, rec, ctx)
-    run.setup()  # workers.max 1, warmed; endpoint timeout 0 (the probed default)
+    run.setup(timeout=TIMEOUT_LIMIT_MS)  # workers.max 1, warmed
+    rec.observe(
+        "endpoint timeout settings",
+        {"createdTimeout": _number(run.created_endpoint.get("timeout"))},
+    )
+    endpoint_only = _timeout_trial(
+        run, f"endpoint {TIMEOUT_LIMIT_MS} no policy", TIMEOUT_JOB_S, None
+    )
+    _free_worker(run, endpoint_only, "afterEndpointOnly", TIMEOUT_JOB_S)
+    _set_endpoint_timeout(run, 0)
     policy_only = _timeout_trial(
         run,
         f"policy {TIMEOUT_LIMIT_MS} endpoint 0",
         TIMEOUT_JOB_S,
         {"executionTimeout": TIMEOUT_LIMIT_MS},
-    )
-    _set_endpoint_timeout(run, TIMEOUT_LIMIT_MS)
-    endpoint_only = _timeout_trial(
-        run, f"endpoint {TIMEOUT_LIMIT_MS} no policy", TIMEOUT_JOB_S, None
     )
     rec.observe(
         "execution timeout enforcement",
@@ -1064,22 +1132,38 @@ def execution_timeout_then_retry(target: Target, rec: Recorder, ctx: ScenarioCon
         },
     )
 
-    # The endpoint still has the 10 s timeout, so either job meets the same limit again.
-    timed_out = [t for t in (endpoint_only, policy_only) if t.status == "TIMED_OUT"]
-    retried = timed_out[0] if timed_out else endpoint_only
+    # Prefer the policy-only job: its 10 s limit travels with the job. The endpoint-only
+    # job needs the endpoint's 10 s timeout back first.
+    timed_out = [t for t in (policy_only, endpoint_only) if t.status == "TIMED_OUT"]
+    retried = timed_out[0] if timed_out else policy_only
+    _free_worker(run, policy_only, "afterPolicyOnly", TIMEOUT_JOB_S)
+    if retried is endpoint_only:
+        _set_endpoint_timeout(run, TIMEOUT_LIMIT_MS)
     # With no TIMED_OUT job this meets a finished job: the response is recorded, not judged.
     retry_status, _ = run.jobs("retry", "POST", f"retry/{retried.job_id}")
-    seen: list[str] = []
+    seen: list[str | None] = []
+    requeued = False
     if _ok(retry_status):
-        seen = run.follow("retry attempt", retried.job_id, timeout_s=TIMEOUT_FOLLOW_S)
+        # The first polls may still show the first attempt's terminal status: wait (briefly,
+        # not required) for the requeue, so that status is not read as the new attempt's.
+        seen = run.follow(
+            "after retry", retried.job_id, until=ACTIVE, timeout_s=RETRY_REQUEUE_S, required=False
+        )
+        requeued = seen[-1:] in (["IN_QUEUE"], ["IN_PROGRESS"])
+        if requeued:
+            rest = run.follow("retry attempt", retried.job_id, timeout_s=TIMEOUT_FOLLOW_S)
+            seen += rest[1:] if rest[:1] == seen[-1:] else rest
     rec.observe(
         "retry after timeout",
         {
             "timedOutJobFound": bool(timed_out),
-            "retriedEndpointOnlyTrial": retried is endpoint_only,
+            "retriedPolicyOnlyTrial": retried is policy_only,
             "retryHttpStatus": retry_status,
+            "nonTerminalSeenAfterRetry": requeued,
             "firstAttempt": retried.facts(),
-            "retryAttempt": _Trial(retried.job_id, seen[-1], run.last_body).facts()
+            # The last poll's status and timings; without `nonTerminalSeenAfterRetry` they
+            # may still be the first attempt's.
+            "retryAttempt": _Trial(retried.name, retried.job_id, seen[-1], run.last_body).facts()
             if seen
             else None,
             "statusesAfterRetry": [{"status": s} for s in seen],
@@ -1090,13 +1174,18 @@ def execution_timeout_then_retry(target: Target, rec: Recorder, ctx: ScenarioCon
 def endpoint_timeout_precedence(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     """Which limit wins when both are set? A 20 s job against endpoint `timeout` 10000 with
     `policy.executionTimeout` 30000, then endpoint 30000 with policy 10000: the job finishes
-    only under the larger limit, so each terminal status names the limit that applied."""
+    only under the larger limit, so each terminal status names the limit that applied. The
+    first endpoint timeout is sent at create; only the second trial follows a PATCH."""
     run = _JobRun("endpoint_timeout_precedence", target, rec, ctx)
-    run.setup()  # workers.max 1, warmed
-    _set_endpoint_timeout(run, 10_000)
+    run.setup(timeout=10_000)  # workers.max 1, warmed
+    rec.observe(
+        "endpoint timeout settings",
+        {"createdTimeout": _number(run.created_endpoint.get("timeout"))},
+    )
     endpoint_shorter = _timeout_trial(
         run, "endpoint 10000 policy 30000", 20, {"executionTimeout": 30_000}
     )
+    _free_worker(run, endpoint_shorter, "afterEndpoint10000", 20)
     _set_endpoint_timeout(run, 30_000)
     policy_shorter = _timeout_trial(
         run, "endpoint 30000 policy 10000", 20, {"executionTimeout": 10_000}
@@ -1316,13 +1405,14 @@ SCENARIOS: dict[str, Scenario] = {
             "execution_timeout_then_retry",
             "jobs",
             execution_timeout_then_retry,
-            f"{_WARM} + ~30 s CPU worker if timeouts are enforced, up to ~3 min if not",
+            f"{_WARM} + ~40 s CPU worker if timeouts are enforced and stop the handler,"
+            " up to ~3.5 min if not",
         ),
         Scenario(
             "endpoint_timeout_precedence",
             "jobs",
             endpoint_timeout_precedence,
-            f"{_WARM} + ~30-40 s CPU worker",
+            f"{_WARM} + ~30-50 s CPU worker",
         ),
         Scenario(
             "ttl_started_job",
