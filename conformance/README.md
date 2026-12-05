@@ -96,7 +96,14 @@ Polling is bounded (`ScenarioContext.poll`, 120 s by default; 900 s for a cold s
 Management scenarios use `workers.max` 0, so no worker runs or bills. Job scenarios
 create a CPU endpoint (`cpu3c`, 2 vCPU, `workers.max` 1, or 0 for the scenarios marked
 free) from a template using `CONFORMANCE_HANDLER_IMAGE`; most first run one unrecorded echo job to wait out the
-cold start. Names are `conformance-<scenario>-<token>[-suffix]`, where `<token>` is a random hex
+cold start. The live API answers any run or runsync for a `workers.max` 0 endpoint with a
+409 `ENDPOINT_PAUSED` before validating the input (recorded by `health_shape`, and in the
+closed `code` set), so scenarios that probe validation (`run_without_input`,
+`run_oversized`) use `workers.max` 1 and checkpoint that the answer is not that pause.
+Scenarios that need jobs to stay queued (`ttl_expiry_in_queue`, `purge_queue`) warm the
+single worker, occupy it with a 90 s sleep job, then submit the queued jobs and cancel the
+occupying job at the end. Cleanup retries a DELETE once after a transport error (a server
+may close the pooled connection after the 11 MB upload) before reporting it. Names are `conformance-<scenario>-<token>[-suffix]`, where `<token>` is a random hex
 token chosen per scenario run (the real API reserves a deleted endpoint's name, so a repeated name
 would fail the next run's create; fixtures mask names, so the token is never recorded);
 inputs are synthetic.
@@ -112,7 +119,7 @@ inputs are synthetic.
 | `run_status_lifecycle` | jobs | cold start (up to ~15 min wall clock, usually 1-3) + ~10 s CPU worker |
 | `runsync_wait_expiry` | jobs | cold start + ~15 s CPU worker |
 | `runsync_retention` | jobs | cold start + 70 s wait, ~5 s CPU worker |
-| `ttl_expiry_in_queue` | jobs | free: workers.max 0, ~20 s wait |
+| `ttl_expiry_in_queue` | jobs | cold start + ~30 s CPU worker, occupying job cancelled |
 | `execution_timeout_then_retry` | jobs | cold start + ~30 s CPU worker |
 | `endpoint_timeout_precedence` | jobs | cold start + ~40 s CPU worker |
 | `cancel_in_progress` | jobs | cold start + ~15 s CPU worker |
@@ -120,9 +127,9 @@ inputs are synthetic.
 | `retry_completed` | jobs | cold start + ~5 s CPU worker |
 | `job_auth_forms` | jobs | free: no job runs, ~5 s |
 | `missing_job_status` | jobs | free: no job runs, ~5 s |
-| `run_without_input` | jobs | free: no job runs, ~5 s |
-| `run_oversized` | jobs | free: no job runs, 11 MB upload |
-| `purge_queue` | jobs | free: workers.max 0, ~5 s |
+| `run_without_input` | jobs | free if rejected: workers.max 1, no warm-up, no job runs, ~5 s |
+| `run_oversized` | jobs | free if rejected: workers.max 1, no warm-up, 11 MB upload |
+| `purge_queue` | jobs | cold start + ~15 s CPU worker, occupying job cancelled |
 | `health_shape` | jobs | free: no job runs, ~5 s |
 | `fail_status` | jobs | cold start + ~5 s CPU worker |
 | `run_retention` (slow) | jobs | 31 min wall clock |
@@ -193,7 +200,8 @@ of all new templates is recorded either way.
 | bare key vs `Bearer` on job API | `job_auth_forms` |
 | endpoint timeout vs `policy.executionTimeout` | `endpoint_timeout_precedence` |
 | deadlines on retry (origin, reset or not) | `execution_timeout_then_retry` — record `delayTime`/`executionTime` and timestamps of each status change after retry |
-| error bodies for invalid job requests | `run_without_input`, `run_oversized`, `missing_job_status`, `cancel_completed`, `retry_completed` |
+| error bodies for invalid job requests | `run_without_input`, `run_oversized` (both on `workers.max` 1), `missing_job_status`, `cancel_completed`, `retry_completed` |
+| run on a paused (`workers.max` 0) endpoint: 409 `ENDPOINT_PAUSED` | `health_shape:run on a paused endpoint` |
 
 `endpoint_timeout_precedence` reads its trials' final statuses (all jobs sleep 10 s) as:
 

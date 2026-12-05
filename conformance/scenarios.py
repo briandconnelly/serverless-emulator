@@ -767,6 +767,11 @@ def _names_endpoint(template: dict, endpoint: dict) -> bool:
 # CONFORMANCE_HANDLER_IMAGE (conformance/handler).
 
 COLD_START_TIMEOUT_S = 900
+# How long the occupying job sleeps: longer than the waits of the scenarios that use it.
+OCCUPY_S = 90
+# The live API answers a job submitted to a `workers.max` 0 endpoint with this 409, before
+# validating the input, so scenarios that probe validation or queueing use `workers.max` 1.
+PAUSED_CODE = "ENDPOINT_PAUSED"
 
 
 class _JobRun(_Run):
@@ -825,6 +830,27 @@ class _JobRun(_Run):
             interval_s=2,
         )
         self.checkpoint("warm-up job completed", final == "COMPLETED")
+
+    def occupy(self) -> str:
+        """Hold the single warmed worker with a long sleep job, so jobs submitted after it
+        stay IN_QUEUE. Returns its id; pair with `release`."""
+        status, response = self.submit("run occupying sleep", _sleep(OCCUPY_S))
+        job_id = _job_id(self, "run occupying sleep", status, response)
+        seen = self.follow("occupier", job_id, until=frozenset({"IN_PROGRESS"}) | TERMINAL)
+        self.checkpoint("occupying job reached IN_PROGRESS", seen[-1:] == ["IN_PROGRESS"])
+        return job_id
+
+    def release(self, job_id: str) -> None:
+        """Cancel the occupying job so no worker keeps running."""
+        status, _ = self.jobs("cancel occupying job", "POST", f"cancel/{job_id}")
+        self.checkpoint("cancel occupying job: 2xx", _ok(status))
+
+    def not_paused(self, label: str, status: int, response: dict) -> None:
+        """Checkpoint that a submission was judged on its merits, not refused as paused."""
+        self.checkpoint(
+            f"{label}: not the {PAUSED_CODE} pause",
+            not (status == 409 and response.get("code") == PAUSED_CODE),
+        )
 
     def _raw_status(self, job_id: str) -> str | None:
         response = self.target.request("jobs", "GET", f"/v2/{self.endpoint_id}/status/{job_id}")
@@ -924,12 +950,17 @@ def runsync_retention(target: Target, rec: Recorder, ctx: ScenarioContext) -> No
 
 def ttl_expiry_in_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("ttl_expiry_in_queue", target, rec, ctx)
-    run.setup(workers_max=0, warm=False)  # the job stays queued
+    run.setup()  # workers.max 1, warmed
+    occupier = run.occupy()  # the job below stays queued behind it
     status, response = run.submit("run with ttl 10000", _echo(), policy={"ttl": 10000})
     job_id = _job_id(run, "run with ttl 10000", status, response)
-    run.jobs("status before ttl", "GET", f"status/{job_id}")
+    before, body = run.jobs("status before ttl", "GET", f"status/{job_id}")
+    run.checkpoint(
+        "job is still IN_QUEUE before its ttl", _ok(before) and body.get("status") == "IN_QUEUE"
+    )
     ctx.wait(15)
     run.jobs("status after ttl", "GET", f"status/{job_id}")
+    run.release(occupier)
 
 
 def execution_timeout_then_retry(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
@@ -1035,24 +1066,31 @@ def missing_job_status(target: Target, rec: Recorder, ctx: ScenarioContext) -> N
 
 def run_without_input(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("run_without_input", target, rec, ctx)
-    run.setup(workers_max=0, warm=False)  # no job needs to run
-    run.jobs("run without input", "POST", "run", json={})
-    run.jobs("runsync without input", "POST", "runsync", json={})
+    # workers.max 1, not warmed: a max-0 endpoint answers 409 before validating anything.
+    run.setup(warm=False)
+    for label, suffix in (("run without input", "run"), ("runsync without input", "runsync")):
+        status, response = run.jobs(label, "POST", suffix, json={})
+        run.not_paused(label, status, response)
+        # Accepted after all: track the job (a cold-starting worker may then run it).
+        if isinstance(response.get("id"), str):
+            rec.register_id(response["id"])
 
 
 def run_oversized(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("run_oversized", target, rec, ctx)
-    run.setup(workers_max=0, warm=False)  # no job needs to run
+    run.setup(warm=False)  # workers.max 1: a max-0 endpoint answers 409 before the size check
     # 11 MB of input against the documented 10 MB `/run` limit.
     body = json.dumps({"input": _echo("a" * (11 * 1024 * 1024))}).encode()
-    _, response = run.jobs("run with 11 MB body", "POST", "run", raw_body=body)
+    status, response = run.jobs("run with 11 MB body", "POST", "run", raw_body=body)
+    run.not_paused("run with 11 MB body", status, response)
     if isinstance(response.get("id"), str):  # accepted after all: track the job
         rec.register_id(response["id"])
 
 
 def purge_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("purge_queue", target, rec, ctx)
-    run.setup(workers_max=0, warm=False)  # jobs stay queued
+    run.setup()  # workers.max 1, warmed
+    occupier = run.occupy()  # the jobs below stay queued behind it
     job_ids = []
     for n in (1, 2, 3):
         status, response = run.submit(f"run {n}", _echo(n))
@@ -1060,12 +1098,19 @@ def purge_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run.jobs("purge-queue", "POST", "purge-queue")
     run.jobs("status of purged job", "GET", f"status/{job_ids[0]}")
     run.jobs("health after purge", "GET", "health")
+    run.release(occupier)
 
 
 def health_shape(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("health_shape", target, rec, ctx)
     run.setup(workers_max=0, warm=False)  # no job needs to run
     run.jobs("health", "GET", "health")
+    # Observed live (2026-12-05): a job for a workers.max 0 endpoint is refused as paused.
+    status, response = run.submit("run on a paused endpoint", _echo())
+    run.checkpoint(
+        f"run on a paused endpoint: 409 {PAUSED_CODE}",
+        status == 409 and response.get("code") == PAUSED_CODE,
+    )
 
 
 def fail_status(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
@@ -1110,7 +1155,10 @@ SCENARIOS: dict[str, Scenario] = {
             "runsync_retention", "jobs", runsync_retention, f"{_WARM} + 70 s wait, ~5 s CPU worker"
         ),
         Scenario(
-            "ttl_expiry_in_queue", "jobs", ttl_expiry_in_queue, "free: workers.max 0, ~20 s wait"
+            "ttl_expiry_in_queue",
+            "jobs",
+            ttl_expiry_in_queue,
+            f"{_WARM} + ~30 s CPU worker, occupying job cancelled",
         ),
         Scenario(
             "execution_timeout_then_retry",
@@ -1129,9 +1177,24 @@ SCENARIOS: dict[str, Scenario] = {
         Scenario("retry_completed", "jobs", retry_completed, f"{_WARM} + ~5 s CPU worker"),
         Scenario("job_auth_forms", "jobs", job_auth_forms, "free: no job runs, ~5 s"),
         Scenario("missing_job_status", "jobs", missing_job_status, "free: no job runs, ~5 s"),
-        Scenario("run_without_input", "jobs", run_without_input, "free: no job runs, ~5 s"),
-        Scenario("run_oversized", "jobs", run_oversized, "free: no job runs, 11 MB upload"),
-        Scenario("purge_queue", "jobs", purge_queue, "free: workers.max 0, ~5 s"),
+        Scenario(
+            "run_without_input",
+            "jobs",
+            run_without_input,
+            "free if rejected: workers.max 1, no warm-up, no job runs, ~5 s",
+        ),
+        Scenario(
+            "run_oversized",
+            "jobs",
+            run_oversized,
+            "free if rejected: workers.max 1, no warm-up, 11 MB upload",
+        ),
+        Scenario(
+            "purge_queue",
+            "jobs",
+            purge_queue,
+            f"{_WARM} + ~15 s CPU worker, occupying job cancelled",
+        ),
         Scenario("health_shape", "jobs", health_shape, "free: no job runs, ~5 s"),
         Scenario("fail_status", "jobs", fail_status, f"{_WARM} + ~5 s CPU worker"),
         Scenario(

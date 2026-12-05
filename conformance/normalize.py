@@ -57,6 +57,11 @@ JOB_STATUSES = frozenset(
 )
 HTTP_TITLES = frozenset(status.phrase for status in http.HTTPStatus)
 
+# Error `code`s the live API answers with that the spec's `ConflictCode` does not list
+# (observed 2026-12-05): a job submitted to an endpoint with `workers.max` 0 gets a 409
+# with `ENDPOINT_PAUSED`, before the input is validated.
+OBSERVED_CODES = frozenset({"ENDPOINT_PAUSED"})
+
 # Path segments of the management and job APIs, kept literally in paths and URLs.
 PATH_WORDS = frozenset(
     {
@@ -102,6 +107,7 @@ def spec_allowlist(document: Mapping[str, Any]) -> tuple[frozenset[str], dict[st
         walker.walk({"$ref": f"#/components/schemas/{name}"}, keys, enums)
     enums.setdefault("status", set()).update(JOB_STATUSES)
     enums.setdefault("title", set()).update(HTTP_TITLES)
+    enums.setdefault("code", set()).update(OBSERVED_CODES)
     return frozenset(keys), {key: frozenset(values) for key, values in enums.items()}
 
 

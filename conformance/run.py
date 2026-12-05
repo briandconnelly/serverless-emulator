@@ -76,9 +76,17 @@ _KINDS = (("endpoint", "/v2/serverless", "endpoints"), ("template", "/v2/templat
 
 
 def _delete(target: Target, path: str) -> str | None:
-    """DELETE `path`; None when gone (2xx or 404), else the reason it failed."""
+    """DELETE `path`; None when gone (2xx or 404), else the reason it failed.
+
+    A transport error (e.g. the server closed a pooled connection after a large upload)
+    is retried once: httpx drops the broken connection, so the retry opens a fresh one.
+    A retry after a lost response sees 404, which counts as gone.
+    """
     try:
-        status = target.request("management", "DELETE", path).status_code
+        try:
+            status = target.request("management", "DELETE", path).status_code
+        except httpx.TransportError:
+            status = target.request("management", "DELETE", path).status_code
     except httpx.HTTPError as exc:
         return type(exc).__name__
     return None if 200 <= status < 300 or status == 404 else f"HTTP {status}"

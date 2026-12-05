@@ -236,6 +236,84 @@ def test_cleanup_failures_hide_ids_but_report_file_has_them(
     assert f"template\t{template_id}\tconformance-s\tHTTP 500" in report.read_text()
 
 
+class _FlakyDeletes:
+    """Passes requests through, except that the first `failures` DELETEs raise."""
+
+    name = "flaky-deletes"
+
+    def __init__(self, inner: EmulatorTarget, failures: int) -> None:
+        self._inner = inner
+        self.remaining = failures
+        self.deletes = 0
+
+    def request(self, api: Api, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        if method == "DELETE":
+            self.deletes += 1
+            if self.remaining:
+                self.remaining -= 1
+                raise httpx.ReadError("connection closed")
+        return self._inner.request(api, method, path, **kwargs)
+
+
+def _tracked_template(inner: EmulatorTarget) -> ScenarioContext:
+    template_id = _create_template(inner, "conformance-s")
+    ctx = ScenarioContext(handler_image="i")
+    ctx.created.append(("template", template_id))
+    ctx.names[template_id] = "conformance-s"
+    return ctx
+
+
+def test_cleanup_retries_a_delete_that_hits_a_transport_error_once(
+    config: EmulatorConfig, state: EmulatorState
+) -> None:
+    inner = EmulatorTarget(TestClient(create_api_app(config, state)))
+    target = _FlakyDeletes(inner, failures=1)
+
+    assert cleanup(target, _tracked_template(inner), "conformance-s") == []
+    assert target.deletes == 2
+    assert state.store.templates == {}
+
+
+def test_cleanup_reports_a_delete_that_fails_twice(
+    config: EmulatorConfig, state: EmulatorState
+) -> None:
+    inner = EmulatorTarget(TestClient(create_api_app(config, state)))
+    target = _FlakyDeletes(inner, failures=2)
+
+    (failure,) = cleanup(target, _tracked_template(inner), "conformance-s")
+
+    assert target.deletes == 2  # one retry, not a loop
+    assert str(failure) == "template conformance-s: ReadError"
+    assert len(state.store.templates) == 1
+
+
+def test_cleanup_does_not_retry_an_http_error_status(
+    config: EmulatorConfig, state: EmulatorState
+) -> None:
+    inner = EmulatorTarget(TestClient(create_api_app(config, state)))
+    deletes: list[str] = []
+
+    class Counting(_FailingDeletes):
+        def request(self, api: Api, method: str, path: str, **kwargs: Any) -> httpx.Response:
+            if method == "DELETE":
+                deletes.append(path)
+            return super().request(api, method, path, **kwargs)
+
+    (failure,) = cleanup(Counting(inner), _tracked_template(inner), "conformance-s")
+    assert len(deletes) == 1
+    assert failure.reason == "HTTP 500"
+
+
+def test_endpoint_paused_is_in_the_closed_code_set(spec: Spec) -> None:
+    allowed_keys, literals = spec_allowlist(spec.document)
+    assert "ENDPOINT_PAUSED" in literals["code"]
+    rec = Recorder(allowed_keys, literals)
+    body = {"title": "Conflict", "status": 409, "detail": "d", "code": "ENDPOINT_PAUSED"}
+    rec.step("paused", httpx.Response(409, json=body), "POST", "/v2/x/run")
+    assert rec.unlisted_literals() == set()
+    assert rec.fixture("s")["steps"][0]["body"]["code"] == "ENDPOINT_PAUSED"
+
+
 def test_interrupted_scenario_still_cleans_up(
     spec: Spec, config: EmulatorConfig, state: EmulatorState
 ) -> None:

@@ -27,7 +27,6 @@ class _Job:
     endpoint_id: str
     job_input: dict
     timeout_ms: int
-    queued_only: bool
     polls: int = 0
     status: str = "IN_QUEUE"
 
@@ -85,16 +84,26 @@ class ScriptedJobs:
     def _submit(
         self, endpoint_id: str, op: str, body: object, query: dict[str, list[str]]
     ) -> httpx.Response:
-        if not isinstance(body, dict) or "input" not in body:
-            return httpx.Response(400, json={"error": "input is required"})
         endpoint = self._management.request("management", "GET", f"/v2/serverless/{endpoint_id}")
         resource = endpoint.json()
+        if resource["workers"]["max"] == 0:  # refused before validation, as the live API does
+            return httpx.Response(
+                409,
+                json={
+                    "title": "Conflict",
+                    "status": 409,
+                    "detail": "endpoint is paused",
+                    "code": "ENDPOINT_PAUSED",
+                },
+                headers={"content-type": "application/problem+json"},
+            )
+        if not isinstance(body, dict) or "input" not in body:
+            return httpx.Response(400, json={"error": "input is required"})
         policy = body.get("policy") or {}
         job = _Job(
             endpoint_id,
             body["input"],
             policy.get("executionTimeout", resource["timeout"]),
-            queued_only=resource["workers"]["max"] == 0,
         )
         job_id = f"job-{len(self._jobs) + 1}"
         self._jobs[job_id] = job
@@ -110,8 +119,19 @@ class ScriptedJobs:
             200, json={"id": job_id, "status": job.status, "delayTime": 1, "executionTime": 2}
         )
 
+    def _occupied(self, job: _Job) -> bool:
+        """Whether another job holds the endpoint's single worker (a long sleep job)."""
+        return any(
+            other is not job
+            and other.endpoint_id == job.endpoint_id
+            and other.job_input.get("mode") == "sleep"
+            and other.job_input.get("seconds", 0) >= 60
+            and other.status != "CANCELLED"
+            for other in self._jobs.values()
+        )
+
     def _advance(self, job: _Job) -> None:
-        if job.queued_only or job.status in ("CANCELLED",):
+        if self._occupied(job) or job.status in ("CANCELLED",):
             return
         job.polls += 1
         if job.polls == 2:
@@ -148,3 +168,66 @@ def test_job_scenarios_run_against_scripted_jobs(
     assert state.store.templates == {}
     assert result.fixture is not None
     redact_check(result.fixture)
+
+
+def _scripted_result(name: str, spec: Spec, config: EmulatorConfig, state: EmulatorState):
+    allowed_keys, literals = spec_allowlist(spec.document)
+    target = ScriptedJobs(EmulatorTarget(TestClient(create_api_app(config, state))))
+    return run_scenario(
+        target,
+        SCENARIOS[name],
+        handler_image="conformance-handler:dev",
+        allowed_keys=allowed_keys,
+        literals=literals,
+        source="serverless-emulator",
+        sleep=lambda seconds: None,
+    )
+
+
+def _endpoint_workers_max(result) -> int:
+    (create,) = (s for s in result.raw_steps if s.label == "create endpoint")
+    assert isinstance(create.body, dict)
+    return create.body["workers"]["max"]
+
+
+@pytest.mark.parametrize("name", ["run_without_input", "run_oversized"])
+def test_validation_scenarios_observe_validation_not_the_pause(
+    name: str, spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    result = _scripted_result(name, spec, config, state)
+    assert result.error is None
+    assert _endpoint_workers_max(result) == 1
+    submitted = [s for s in result.raw_steps if s.method == "POST" and "/run" in s.path]
+    assert submitted
+    assert all(s.status != 409 for s in submitted)
+    assert any("not the ENDPOINT_PAUSED pause" in d for d, _ in result.checkpoints)
+
+
+@pytest.mark.parametrize("name", ["ttl_expiry_in_queue", "purge_queue"])
+def test_queue_scenarios_occupy_the_worker_and_release_it(
+    name: str, spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    result = _scripted_result(name, spec, config, state)
+    assert result.error is None
+    assert _endpoint_workers_max(result) == 1
+    labels = [s.label for s in result.raw_steps]
+    assert labels.index("run occupying sleep") < labels.index("cancel occupying job")
+    assert labels[-1] == "cancel occupying job"
+    occupier = next(s for s in result.raw_steps if s.label == "run occupying sleep")
+    assert occupier.status == 200
+
+
+def test_health_shape_records_the_paused_refusal(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    result = _scripted_result("health_shape", spec, config, state)
+    assert result.error is None
+    assert _endpoint_workers_max(result) == 0
+    step = next(s for s in result.raw_steps if s.label == "run on a paused endpoint")
+    assert step.status == 409
+    assert isinstance(step.body, dict)
+    assert step.body["code"] == "ENDPOINT_PAUSED"
+    assert result.unlisted_literals == set()
+    assert result.fixture is not None
+    recorded = next(s for s in result.fixture["steps"] if s["label"] == "run on a paused endpoint")
+    assert recorded["body"]["code"] == "ENDPOINT_PAUSED"
