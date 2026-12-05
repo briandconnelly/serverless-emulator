@@ -18,12 +18,34 @@ curl localhost:8001/_emulator/v1/health
 ```
 
 The image is not published yet; build it locally with `docker build -t serverless-emulator:dev .`.
+The build fetches the pinned OpenAPI document and checks its SHA-256. To build from a copy
+you already have, fetch it once and pass its directory as the `spec` build context:
+
+```sh
+uv run python scripts/fetch_spec.py --dest .cache/spec/openapi.json
+docker build --build-context spec=.cache/spec -t serverless-emulator:dev .
+```
+
+## Configuration
+
+Environment variables, all optional:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EMULATOR_API_KEY` | unset | If set, the bearer token must equal it. Unset: any well-formed `Authorization: Bearer <token>` is accepted. |
+| `EMULATOR_PUBLIC_URL` | unset | Base of the `requestUrls` the emulator returns (trailing `/` stripped). Unset: built from the request's `Host` header. |
+| `EMULATOR_STRICT` | on | Strict mode. Only `0` or `false` (any case) turn it off. |
+| `EMULATOR_CLOCK` | `real` | `real` or `manual`; any other value exits at startup. Nothing uses the clock until the job API exists. |
+| `EMULATOR_CONTROL_TOKEN` | unset | If set, control API calls (port 8001) must send it in `X-Emulator-Control-Token`. |
+| `EMULATOR_SPEC_PATH` | unset (the image sets `/opt/spec/openapi.json`) | Read the OpenAPI document from this file instead of the cache; its digest is still checked. |
+| `EMULATOR_CACHE_DIR` | `~/.cache/serverless-emulator` | Where the verified OpenAPI document is cached when `EMULATOR_SPEC_PATH` is unset. |
 
 ## Compatibility
 
-Unsupported features return `501` in strict mode (and always for the blocking rows) and
-otherwise succeed with an `X-Emulator-Warning` header. Regenerate the table with
-`uv run python scripts/render_matrix.py`.
+Unsupported management features return `501` in strict mode (and always for the blocking
+rows) and otherwise succeed with an `X-Emulator-Warning` header. Every job API operation
+returns `501`, whatever the strict setting, until the job API exists. Regenerate the table
+with `uv run python scripts/render_matrix.py`.
 
 `management.rule.*` rows are request rules the Runpod API states in prose (listed with
 their spec sentences in [docs/design.md](docs/design.md#management-prose-rules)). The
