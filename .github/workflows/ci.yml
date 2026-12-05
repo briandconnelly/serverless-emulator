@@ -15,6 +15,7 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run ty check
+      # Includes tests/conformance: the emulator replayed against the committed fixtures.
       - run: uv run pytest -v
 
   spec-drift:
@@ -23,6 +24,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compare live OpenAPI digest with spec-pin.json
         run: |
+          # pipefail: a failed fetch must fail the job, not hash an empty body.
+          set -euo pipefail
           url=$(python3 -c "import json; print(json.load(open('spec-pin.json'))['url'])")
           old=$(python3 -c "import json; print(json.load(open('spec-pin.json'))['sha256'])")
           new=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
