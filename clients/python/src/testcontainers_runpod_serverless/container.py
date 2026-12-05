@@ -1,0 +1,126 @@
+"""`RunpodServerlessEmulator`: the emulator image as a Testcontainers container."""
+
+import os
+import secrets
+import time
+from typing import Any, Literal
+
+import httpx
+from testcontainers.core.container import DockerContainer
+
+from testcontainers_runpod_serverless.control import TOKEN_HEADER, V1, EmulatorControl
+
+DEFAULT_IMAGE = "ghcr.io/briandconnelly/serverless-emulator:0.1.0"
+IMAGE_ENV = "SERVERLESS_EMULATOR_IMAGE"
+
+API_PORT = 8000
+CONTROL_PORT = 8001
+READY_TIMEOUT_S = 30.0
+
+
+class RunpodServerlessEmulator(DockerContainer):
+    """The serverless emulator in Docker, with a typed client for its control API.
+
+    The API port (8000) is published normally. The control port (8001) is published to
+    `127.0.0.1` only, on a Docker-assigned port, so with a remote Docker host it is
+    unreachable by design.
+    """
+
+    def __init__(
+        self,
+        image: str | None = None,
+        *,
+        api_key: str = "test-key",
+        clock: Literal["manual", "real"] = "manual",
+        strict: bool = True,
+        control_token: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        if control_token == "":
+            raise ValueError("control_token must not be empty; pass None to generate one")
+        super().__init__(image or os.environ.get(IMAGE_ENV) or DEFAULT_IMAGE, **kwargs)
+        self._api_key = api_key
+        self._control_token = control_token or secrets.token_urlsafe(16)
+        self._control: EmulatorControl | None = None
+        loopback_only: dict[str, Any] = {f"{CONTROL_PORT}/tcp": ("127.0.0.1", None)}
+        self.ports[f"{API_PORT}/tcp"] = None
+        self.ports.update(loopback_only)
+        self.with_env("EMULATOR_API_KEY", api_key)
+        self.with_env("EMULATOR_CLOCK", clock)
+        self.with_env("EMULATOR_STRICT", "1" if strict else "0")
+        self.with_env("EMULATOR_CONTROL_TOKEN", self._control_token)
+
+    @property
+    def api_key(self) -> str:
+        return self._api_key
+
+    @property
+    def management_url(self) -> str:
+        return f"http://{self.get_container_host_ip()}:{self.get_exposed_port(API_PORT)}"
+
+    @property
+    def jobs_url(self) -> str:
+        return f"{self.management_url}/v2"
+
+    @property
+    def control_url(self) -> str:
+        return f"http://{self.get_container_host_ip()}:{self.get_exposed_port(CONTROL_PORT)}"
+
+    @property
+    def control(self) -> EmulatorControl:
+        if self._control is None:
+            self._control = EmulatorControl(self.control_url, self._control_token)
+        return self._control
+
+    def start(self) -> "RunpodServerlessEmulator":
+        super().start()
+        self._wait_until_ready()
+        return self
+
+    def stop(self, force: bool = True, delete_volume: bool = True) -> None:
+        if self._control is not None:
+            self._control.close()
+            self._control = None
+        super().stop(force=force, delete_volume=delete_volume)
+
+    def _wait_until_ready(self) -> None:
+        url = f"{self.control_url}{V1}/health"
+        headers = {TOKEN_HEADER: self._control_token}
+        deadline = time.monotonic() + READY_TIMEOUT_S
+        last_error = "no response"
+        while time.monotonic() < deadline:
+            try:
+                response = httpx.get(url, headers=headers, timeout=2.0)
+                if response.status_code == 200:
+                    return
+                last_error = f"HTTP {response.status_code}"
+            except httpx.HTTPError as exc:
+                last_error = repr(exc)
+            time.sleep(0.2)
+        logs = self.get_wrapped_container().logs().decode(errors="replace")
+        raise TimeoutError(
+            f"The emulator was not ready after {READY_TIMEOUT_S:.0f} s ({last_error}).\n{logs}"
+        )
+
+    def configure_sdk(self) -> None:
+        """Point the Runpod SDK at this emulator.
+
+        Sets `RUNPOD_API_KEY`, `RUNPOD_API_BASE_URL` and `RUNPOD_ENDPOINT_BASE_URL` in
+        `os.environ`, plus the `runpod.api_key` and `runpod.endpoint_url_base` module globals.
+        Call it before constructing any `runpod.Endpoint`: an existing client keeps its old
+        URL. The change is process-wide and is not undone.
+        """
+        try:
+            import runpod
+        except ImportError as exc:
+            raise ImportError(
+                "configure_sdk() needs the Runpod SDK: install "
+                "`testcontainers-runpod-serverless[sdk]`."
+            ) from exc
+        management_url = self.management_url
+        jobs_url = f"{management_url}/v2"
+        os.environ["RUNPOD_API_KEY"] = self._api_key
+        os.environ["RUNPOD_API_BASE_URL"] = management_url
+        os.environ["RUNPOD_ENDPOINT_BASE_URL"] = jobs_url
+        runpod.api_key = self._api_key
+        runpod.endpoint_url_base = jobs_url

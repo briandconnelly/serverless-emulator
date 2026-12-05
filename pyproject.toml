@@ -15,7 +15,13 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "ruff", "ty"]
+dev = ["pytest", "ruff", "ty", "testcontainers-runpod-serverless[sdk]", "runpod==2.4.1"]
+
+[tool.uv.workspace]
+members = ["clients/python"]
+
+[tool.uv.sources]
+testcontainers-runpod-serverless = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
@@ -41,6 +47,11 @@ filterwarnings = [
 # The conformance handler runs in its own image with the pinned runpod SDK
 # (conformance/handler/Dockerfile), which is not a dependency of this project.
 exclude = ["conformance/handler"]
+
+[tool.ty.analysis]
+# The dev group installs runpod, which depends on httpx2, so Starlette's TestClient switches
+# to httpx2's types while this repo's code is typed against httpx. Treat httpx2 as Any.
+replace-imports-with-any = ["httpx2", "httpx2.**"]
 
 [tool.ruff]
 line-length = 100
