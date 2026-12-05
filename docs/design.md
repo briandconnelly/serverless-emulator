@@ -166,7 +166,8 @@ off, such fields are accepted, recorded, ignored, and flagged with `X-Emulator-W
   (`templateId` snapshot plus overrides), PATCH merge and clear rules. The **resulting
   resource** is validated against the schema and every prose rule before it is stored.
 - The builder enumerates the spec's prose rules into the feature registry; each is
-  implemented or marked `unsupported` (a known gap).
+  implemented or, when it needs Runpod's catalog or account state, marked `ignored` (a
+  known gap, flagged with `X-Emulator-Warning`; see "Management prose rules").
 - Status codes and `application/problem+json` bodies per the spec's documented responses
   for each operation.
 - GPU, CPU-flavor and datacenter ids are checked only against spec enums; others are
@@ -191,7 +192,7 @@ tests follow this table.
 | `image` | request | copied |
 | `args` | request+transform | `args` as sent, if sent. Otherwise, if `entrypoint` or `cmd` is sent, the compact JSON object `{"entrypoint":[...],"cmd":[...]}` holding only the non-empty lists of the two (spec: "the field `entrypoint` and `cmd` encode into"; exact encoding **assumed**). Otherwise `""` (**assumed**; the spec's examples return `""`). On PATCH, sending `entrypoint`/`cmd` without `args` replaces that half of the stored command and re-encodes. |
 | `entrypoint` | request+transform | always returned, deconstructed from `args` (spec: "Responses always return both representations"). JSON-object `args` → its `entrypoint` list; shell-string `args` → `[]`; `""` → `[]` (empty-list form **assumed**). |
-| `cmd` | request+transform | always returned, deconstructed from `args`. JSON-object `args` → its `cmd` list; shell-string `args` → split into arguments with POSIX shell rules (spec: "treated as CMD and split into arguments"; splitting rules **assumed**; unsplittable string → 400, **assumed**); `""` → `[]`. |
+| `cmd` | request+transform | always returned, deconstructed from `args`. JSON-object `args` → its `cmd` list; shell-string `args` → split into arguments with POSIX shell rules (spec: "treated as CMD and split into arguments"; splitting rules **assumed**; unsplittable string → 400, **assumed**); `""` → `[]`. An `args` string that parses as a JSON object of any other form (other keys, or values that are not lists of strings, e.g. `{"foo":1}`) is a 400 rather than a shell string (spec: "Two shapes are accepted"; reading **assumed**; rule `args-shape`). |
 | `disk` | request / default | copied; when omitted `50` (**assumed**; the spec gives no default, `50` is its example) |
 | `mounts` | request / default | copied; when omitted `{}` (**assumed**; `TemplateMounts` allows an empty object and has no default) |
 | `ports` | request / default | copied; when omitted `[]` (**assumed**) |
@@ -204,9 +205,9 @@ tests follow this table.
 | `startJupyter` | default | `true` (spec default) unless sent |
 | `allowedCudaVersions` | request+transform | copied; when omitted `[]` (spec: "Omit to accept any version" on create, "Empty means any version" on the resource) |
 
-Not implemented here (prose rules and PATCH semantics, Task 8): rejecting `args` sent with
-a different `entrypoint`/`cmd`; `mounts: {}` on PATCH leaving the stored mount unchanged
-(until then PATCH is a shallow merge); rejecting DELETE of a template an endpoint uses.
+PATCH merges per the "PATCH merge table" below; the resulting template is checked against
+the "Management prose rules". DELETE of a template bound to an endpoint is a 400 (rule
+`template-delete-bound`; see "Bound template").
 
 #### Request-to-resource mapping: Endpoint
 
@@ -217,7 +218,10 @@ The implementation (`to_endpoint_resource`) and its tests follow this table.
 
 Order on create: validate the raw body; resolve the endpoint kind from `type`; apply the
 operation defaults (conditional defaults below); resolve `templateId`; fold
-`entrypoint`/`cmd` into `args`; validate the resulting resource against `Endpoint`.
+`entrypoint`/`cmd` into `args`; check the "Management prose rules"; validate the resulting
+resource against `Endpoint`. Order on PATCH: validate the raw body; resolve `templateId`
+into body fields; merge per the "PATCH merge table"; fold `entrypoint`/`cmd`; re-evaluate
+conditional defaults; check the prose rules; validate the resource.
 
 | Property | Source | Value / rule |
 |---|---|---|
@@ -234,7 +238,7 @@ operation defaults (conditional defaults below); resolve `templateId`; fold
 | `cpu` | request+transform | CPU endpoints only; omitted on GPU endpoints ("omitted for GPU endpoints"). Each entry keeps `id` and `vcpuCount` in submitted order and gains `memory` = `vcpuCount` × the flavor's GB per vCPU (spec: "derived from the selected flavor's catalog RAM multiplier"). Multipliers from the public CPU types table at <https://docs.runpod.io/sdk/configuration/cpu-types>: `cpu3c` 2, `cpu5c` 2, `cpu3g` 4. Any other flavor (including `cpu5g`, used in the spec's examples) is accepted with an `X-Emulator-Warning` and uses 4 GB per vCPU (**assumed**). The spec's own CPU example (`cpu5c`, 4 vCPU, `memory: 16`) disagrees with the docs table; the docs table wins until the probe observes the real value |
 | `workers.min` | request / default | copied; default `0` (spec default) |
 | `workers.max` | request / default | copied; default `3` (spec default) |
-| `workers.idleTimeout` | request / conditional default | copied; default `10` (spec default) except for a `QUEUE` endpoint scaling on `REQUEST_COUNT`, where it is never defaulted, explicitly sending it is a 400, and a stored value is omitted from responses (`EndpointWorkers.idleTimeout`: "rejected on create/update and omitted from responses for that combination") |
+| `workers.idleTimeout` | request / conditional default | copied; default `10` (spec default) except for a `QUEUE` endpoint scaling on `REQUEST_COUNT`, where it is never defaulted and explicitly sending it is a 400 (`EndpointWorkers.idleTimeout`: "rejected on create/update and omitted from responses for that combination"). A PATCH switching to `REQUEST_COUNT` drops a defaulted value and is a 400 if the value was set explicitly (forbidden-after-merge; **assumed**, since the spec defines no way to clear it). A PATCH switching back to `QUEUE_DELAY` with no value applies the default `10` again: it was absent only because it was forbidden (**assumed**) |
 | `workers.initTimeout` | request / default | copied; `null` when unset ("the endpoint setting, or null if none is set") |
 | `scaling` | request | copied (required on create; replaced whole on PATCH) |
 | `dataCenterIds` | request / default | copied; `[]` when omitted ("Omit or pass an empty array to let the scheduler choose"; the spec's CPU example returns `[]`) |
@@ -246,7 +250,9 @@ operation defaults (conditional defaults below); resolve `templateId`; fold
 | `costCenter`, `tags`, `userId`, `version` | none | omitted (each is documented as absent or omitted when unavailable or unknown) |
 
 **Conditional defaults.** `workers.idleTimeout` (above) is the only schema default with a
-prose rule forbidding it in some configurations.
+prose rule forbidding it in some configurations. Endpoint records keep
+`defaulted_fields`, the dotted paths filled by defaults rather than sent; a PATCH that sends
+a path removes it from the set, so a default the client later restates counts as explicit.
 
 **Template resolution** (`templateId` on `CreateEndpointRequest`). Unknown id → 404
 `template not found`; a template with `serverless: false` → 422. The template's `image`,
@@ -268,20 +274,119 @@ create time", "later template edits do not affect the endpoint", and on PATCH "n
 the template is retained". So the bound template is one created for the endpoint: on
 create the emulator stores a serverless template named `<endpoint name> (endpoint <id>)`
 (name **assumed**) holding the endpoint's resolved container settings, records its id as
-`bound_template_id`, keeps its container settings in step on PATCH, and deletes it with
-the endpoint. It is an ordinary template, so it appears in `GET /v2/templates`
-(**assumed**). A source template referenced by `templateId` is never deleted.
+`bound_template_id`, keeps its name and container settings in step on PATCH (so the name
+follows an endpoint rename, **assumed**), and deletes it with the endpoint. It is an
+ordinary template, so it appears in `GET /v2/templates` (**assumed**). A source template
+referenced by `templateId` is never deleted with the endpoint. `deleteTemplate` is
+"Rejected if the template is currently referenced by a pod ... or bound to a serverless
+endpoint" (400, "Template is in use by a pod or serverless endpoint and cannot be
+deleted"): since a source template is copied, not linked, only a bound template is ever
+in use, so `DELETE /v2/templates/<bound id>` is a 400 while its endpoint exists and
+deleting a source template succeeds (rule `template-delete-bound`).
 
 **Catalog ids.** The spec enumerates no GPU pool, GPU type, CPU flavor or data center ids,
 so every sent `gpu.pools`, `gpu.excludedTypes`, `cpu[].id` and `dataCenterIds` value is
 accepted with the `management.endpoints.catalog-ids` warning.
 
-Not implemented here (prose rules and PATCH semantics, Task 8): exactly one of `gpu`/`cpu`
-on create and compute family on PATCH (400); `allowedCudaVersions`/`minCudaVersion`
-exclusion and PATCH clears (`minCudaVersion: ""`); `pools` without `excludedTypes`
-clearing exclusions on PATCH; `excludedTypes` outside `pools`; `networkVolumes` agreeing
-with `mounts.network`; network and global mounts together; CPU disk limits. Until then a
-PATCH replaces top-level fields and merges one level into `workers`, `gpu` and `mounts`.
+PATCH merges per the "PATCH merge table"; compute family, CUDA, mount and command
+constraints are "Management prose rules". `excludedTypes` values are stored as sent; the
+spec's whitespace trimming ("Surrounding whitespace is trimmed") is not applied.
+
+#### PATCH merge table
+
+How each field of `UpdateEndpointRequest` and `UpdateTemplateRequest` combines with the
+stored record (`management/merge.py`; `test_merge_table_covers_update_schemas` keeps the
+two in step). Both operations: "This is a PATCH: only the fields present in the body are
+changed; omitted fields are left untouched", so every rule leaves omitted fields, at any
+depth, unchanged. Rules:
+
+- `replace`: the sent value replaces the stored one. Arrays are always replaced whole;
+  their items are never merged.
+- `merge-object`: recurse; the object's own fields follow their rows.
+- `clear-on:<sentinel>`: as `replace`, except that sending the sentinel removes the field,
+  so the resource shows its unset value (`[]`, `null` or `""` per the mapping tables).
+- `group-anchor:<anchor>`: the field and `<anchor>` are one selection. Sending the anchor
+  without the field clears the field; sending only the field replaces it and keeps the
+  anchor (unreachable for `gpu.excludedTypes`, whose schema `dependentRequired` makes it a
+  422).
+
+No field is merged per key: `env` is replaced (`UpdateEndpointRequest.templateId`: "per
+PATCH semantics, replaces the endpoint's env").
+
+**`UpdateEndpointRequest`**
+
+| Path | Rule | Source |
+|---|---|---|
+| `name`, `image`, `disk`, `ports`, `registry`, `flashboot`, `timeout` | `replace` | updateEndpoint: "only the fields present in the body are changed" |
+| `env` | `replace` | `templateId`: "per PATCH semantics, replaces the endpoint's env" |
+| `args` | `clear-on:""` | `BaseContainerConfig.args`: "Send `""` to clear, omit to leave unchanged." |
+| `entrypoint` | `clear-on:[]` | `BaseContainerConfig.entrypoint`: "Send `[]` to clear, omit to leave unchanged." |
+| `cmd` | `clear-on:[]` | `BaseContainerConfig.cmd`: "Send `[]` to clear, omit to leave unchanged." |
+| `templateId` | `replace` | resolved into container fields before the merge and never stored: "applied as if they were provided in this PATCH body" |
+| `cpu` | `replace` | "Complete replacement CPU selection." |
+| `dataCenterIds` | `clear-on:[]` | "Omit or pass an empty array to let the scheduler choose." |
+| `gpu` | `merge-object` | `UpdateEndpointGpuConfig`: "every field is optional and an omitted one is left unchanged" |
+| `gpu.pools` | `replace` | `pools`: "`pools` and `excludedTypes` are one selection and are replaced together" |
+| `gpu.excludedTypes` | `group-anchor:pools` | `excludedTypes`: "a `PATCH` sending `pools` **without `excludedTypes`** **clears** them ... A `PATCH` that omits `pools` leaves both the pools and the exclusions untouched" |
+| `gpu.count` | `replace` | `pools`: "Changing only `count` or a CUDA constraint — omit `pools`" |
+| `gpu.allowedCudaVersions` | `clear-on:[]` | "An explicit `[]` clears the constraint; omitting the field leaves it unchanged." |
+| `gpu.minCudaVersion` | `clear-on:""` | "An explicit `""` clears the floor; omitting the field leaves it unchanged." |
+| `networkVolumes` | `clear-on:[]` | "Network volume IDs. Pass `[]` to detach." (stored as `mounts.network`) |
+| `mounts` | `merge-object` | `EndpointMountsInput`: "an omitted list is left unchanged" |
+| `mounts.network`, `mounts.global`, `mounts.external` | `clear-on:[]` | "A `network` or `global` list that is present replaces the endpoint's current list of that kind; an empty list detaches it"; `external`: "present replaces, `[]` detaches, omitted leaves it" |
+| `scaling` | `replace` | `EndpointScaling`: a discriminated union that "can be switched on update" |
+| `workers` | `merge-object` | updateEndpoint: "omitted fields are left untouched" |
+| `workers.min`, `workers.max`, `workers.idleTimeout` | `replace` | as above |
+| `workers.initTimeout` | `clear-on:null` | "In PATCH, null clears the endpoint setting so the platform default applies." |
+
+**`UpdateTemplateRequest`**
+
+| Path | Rule | Source |
+|---|---|---|
+| `name`, `image`, `disk`, `ports`, `env`, `registry`, `category`, `public`, `serverless`, `startJupyter`, `startSsh` | `replace` | updateTemplate: "only the fields present in the body are changed" |
+| `args` | `clear-on:""` | as for endpoints |
+| `entrypoint`, `cmd` | `clear-on:[]` | as for endpoints |
+| `allowedCudaVersions` | `clear-on:[]` | "An explicit `[]` clears the constraint; omitting the field leaves it unchanged." |
+| `mounts` | `merge-object` | `TemplateMounts`: "omitting `mounts` or sending `{}` leaves the existing mount unchanged" |
+| `mounts.persistent` | `replace` | `PersistentMount` requires both `size` and `path`, so it is always sent whole |
+
+#### Management prose rules
+
+Constraints the spec states only in prose, enumerated from every description reachable
+from `CreateEndpointRequest`, `UpdateEndpointRequest`, `CreateTemplateRequest` and
+`UpdateTemplateRequest` and from the ten template/serverless operation descriptions. Each
+has a registry row `management.rule.<slug>` and lives in `management/rules.py` (except
+`template-delete-bound`, checked by the DELETE route). Supported rules answer 400 with
+the detail shown; the slug, trigger and detail are stable (Task 9 conformance steps
+exercise each). Ignored rules need Runpod's catalog or account state: the request
+succeeds and `X-Emulator-Warning` names the skipped check. They are `ignored` rather than
+`unsupported` because a skipped check is not a feature the client uses; `unsupported`
+would turn every CPU endpoint create into a 501 under strict mode.
+
+| Slug | Status | Applies to | Trigger | 400 detail | Spec |
+|---|---|---|---|---|---|
+| `compute-exactly-one` | supported | endpoint create | body has both or neither of `gpu`, `cpu` | `Specify exactly one of gpu or cpu.` | createEndpoint: "Callers specify exactly one of `gpu` or `cpu`; neither or both returns 400." |
+| `compute-family-immutable` | supported | endpoint PATCH | body has `gpu` for a CPU endpoint, `cpu` for a GPU endpoint, or both | `Endpoint compute family cannot be changed: send gpu only to a GPU endpoint and cpu only to a CPU endpoint, never both.` | updateEndpoint: "compute family is immutable. `gpu` on CPU, `cpu` on GPU, or both fields returns 400." |
+| `cuda-exclusive` | supported | endpoint create, PATCH | resulting `gpu` has a non-empty `allowedCudaVersions` and a `minCudaVersion` | `A non-empty gpu.allowedCudaVersions and gpu.minCudaVersion are mutually exclusive; on PATCH, clear the one the endpoint already carries in the same request.` | "A non-empty set is mutually exclusive with minCudaVersion (400 if both are sent)."; "Setting one does not clear the other — clear it explicitly in the same patch if the endpoint already carries it." |
+| `idle-timeout-request-count` | supported | endpoint create, PATCH | resulting endpoint is `QUEUE` scaling on `REQUEST_COUNT` and has an explicitly set `workers.idleTimeout` (sent now or earlier) | `workers.idleTimeout does not apply to a QUEUE endpoint scaling on REQUEST_COUNT.` | `EndpointWorkers.idleTimeout`: "Not applicable to queue-based endpoints scaling on `requestCount` — rejected on create/update" |
+| `cpu-vcpu-power-of-two` | supported | endpoint create, PATCH | a resulting `cpu[].vcpuCount` is not a power of two | `cpu[].vcpuCount must be a power of two.` | `BaseCpuConfig.vcpuCount`: "must be a power of two" |
+| `mounts-one-kind` | supported | endpoint create, PATCH | more than one of the resulting `mounts.network`, `mounts.global`, `mounts.external` is non-empty | `An endpoint can carry only one kind of volume (network, global or external); to switch kinds, send [] for the current kind and the new list in the same request.` | `EndpointMountsInput`: "Both kinds cannot be present on the endpoint at once"; `external`: "it cannot be on the endpoint together with a network or global volume" |
+| `network-volumes-agree` | supported | endpoint create, PATCH | body has `networkVolumes` and `mounts.network` with different volume ids | `mounts.network and the deprecated networkVolumes must agree exactly when sent together.` | "`network` may accompany the deprecated `networkVolumes` field only if the two agree exactly." |
+| `args-shape` | supported | template and endpoint create, PATCH | resulting `args` is an unsplittable shell string, or a JSON object not of the `entrypoint`/`cmd` form | `args is not a valid shell command string.` / `args must be a shell command string or a JSON object of the form {"entrypoint":[...],"cmd":[...]} holding lists of strings.` | `BaseContainerConfig.args`: "Two shapes are accepted." |
+| `args-command-agree` | supported | template and endpoint create, PATCH | body has `args` and an `entrypoint` or `cmd` that differs from `args` deconstructed | `args and entrypoint/cmd must describe the same command when sent together.` | "Supplying `args` together with `entrypoint` or `cmd` is allowed only when they describe the same command" |
+| `template-delete-bound` | supported | template DELETE | the template is an endpoint's bound template | `Template is in use by a serverless endpoint and cannot be deleted.` | deleteTemplate: "Rejected if the template is currently referenced by a pod ... or bound to a serverless endpoint." |
+| `gpu-excluded-types-catalog` | ignored | endpoint create, PATCH | body has `gpu.excludedTypes` | — | "Rejected with 400 if a value is not a GPU type in one of `pools`"; createEndpoint: "a selection that leaves none is rejected" |
+| `cpu-vcpu-flavor` | ignored | endpoint create, PATCH | body has `cpu` | — | `vcpuCount`: "Must be valid for the selected CPU flavor" |
+| `cpu-disk-limit` | ignored | endpoint create, PATCH | CPU endpoint, on create (also with `disk` omitted) or when the PATCH sends `disk`, `cpu` or `templateId` | — | `BaseContainerConfig.disk`: "On CPU, bounded by the selected vCPU count times `maxContainerDiskGbPerVcpu` ...; a larger value is a 400." |
+| `network-volume-per-data-center` | ignored | endpoint create, PATCH | body sets more than one network volume | — | `EndpointMountsInput.network`: "at most one per data center" |
+| `ecr-delegation` | ignored | endpoint create, PATCH | resulting image is in a private Amazon ECR registry with no `registry`, on create or when the PATCH sends `image`, `registry` or `templateId` | — | createEndpoint: "must be covered by one of your ECR delegations ...; otherwise the create returns 400"; updateEndpoint: "a patch that changes neither `image` nor `registry` is not" |
+| `flashboot-tier-limit` | ignored | endpoint create, PATCH | the request turns FlashBoot on | — | createEndpoint/updateEndpoint 409: "the account is at a usage tier limit on endpoints with FlashBoot enabled" |
+
+Not rules here: duplicate `cpu` entries ("Exact duplicate configurations are rejected") and
+`excludedTypes` without `pools` are enforced by the schema (`uniqueItems`,
+`dependentRequired`; 422). Template resolution's 404/422 is in "Template resolution".
+Ownership (public catalog templates → 404 on PATCH/DELETE), pods and organization roles
+(403) have no emulator counterpart.
 
 ### Job API (v1: run, runsync, status, cancel, retry, purge-queue, health)
 
