@@ -179,5 +179,14 @@ def test_control_open_without_token(control_client: TestClient) -> None:
     assert control_client.get("/_emulator/v1/health").status_code == 200
 
 
-def test_control_app_does_not_require_bearer(control_client: TestClient) -> None:
-    assert control_client.get("/_emulator/v1/health").status_code == 200
+def test_control_app_does_not_require_bearer(state: EmulatorState) -> None:
+    client = TestClient(create_control_app(EmulatorConfig(control_token="s3"), state))
+    # Correct control token, no Authorization header.
+    ok = client.get("/_emulator/v1/health", headers={"X-Emulator-Control-Token": "s3"})
+    assert ok.status_code == 200
+
+
+def test_deeply_nested_json_body_400(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    response = client.post("/t", content="[" * 100000, headers=AUTH)
+    _assert_problem(response, 400, "Bad Request")
