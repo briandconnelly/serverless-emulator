@@ -48,11 +48,11 @@ otherwise succeed with an `X-Emulator-Warning` header. Regenerate the table with
 | `management.endpoints.list.filters` | management | unsupported |
 | `management.endpoints.type.LOAD_BALANCER` | management | unsupported |
 | `management.endpoints.update` | management | unsupported |
-| `management.templates.create` | management | unsupported |
-| `management.templates.delete` | management | unsupported |
-| `management.templates.get` | management | unsupported |
-| `management.templates.list` | management | unsupported |
-| `management.templates.update` | management | unsupported |
+| `management.templates.create` | management | supported |
+| `management.templates.delete` | management | supported |
+| `management.templates.get` | management | supported |
+| `management.templates.list` | management | supported |
+| `management.templates.update` | management | supported |
 <!-- matrix:end -->
 
 ## License

@@ -5,6 +5,7 @@ from fastapi import Depends, FastAPI
 from serverless_emulator.auth import require_bearer, require_control_token
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.errors import install_error_handlers
+from serverless_emulator.management import templates
 from serverless_emulator.spec import Spec
 from serverless_emulator.store import Store
 
@@ -31,6 +32,7 @@ def create_api_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
     app.state.config = config
     app.state.emulator = state
     install_error_handlers(app)
+    app.include_router(templates.router)
     return app
 
 

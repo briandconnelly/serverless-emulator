@@ -25,7 +25,7 @@ class Feature:
     blocking: bool = False
 
 
-def _crud(resource: str, noun: str) -> tuple[Feature, ...]:
+def _crud(resource: str, noun: str, status: Status) -> tuple[Feature, ...]:
     verbs = {
         "create": "creating",
         "get": "getting",
@@ -34,7 +34,7 @@ def _crud(resource: str, noun: str) -> tuple[Feature, ...]:
         "delete": "deleting",
     }
     return tuple(
-        Feature(f"management.{resource}.{op}", "management", f"{verb} {noun}", Status.UNSUPPORTED)
+        Feature(f"management.{resource}.{op}", "management", f"{verb} {noun}", status)
         for op, verb in verbs.items()
     )
 
@@ -50,8 +50,8 @@ _JOB_OPERATIONS = {
 }
 
 FEATURES: tuple[Feature, ...] = (
-    *_crud("templates", "templates"),
-    *_crud("endpoints", "endpoints"),
+    *_crud("templates", "templates", Status.SUPPORTED),
+    *_crud("endpoints", "endpoints", Status.UNSUPPORTED),
     Feature(
         "management.endpoints.type.LOAD_BALANCER",
         "management",
