@@ -7,8 +7,8 @@ This is an exploration, not an official Runpod project. See [docs/design.md](doc
 
 ## Status
 
-Early scaffold. The API app (port 8000) and the control app (port 8001) start; the
-management and job APIs are not implemented yet.
+Early. The management API for templates and queue-based endpoints works; the job API is
+not implemented yet.
 
 ## Quickstart
 
