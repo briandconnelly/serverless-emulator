@@ -602,7 +602,8 @@ def management_rules(target: Target, rec: Recorder, ctx: ScenarioContext) -> Non
             mounts={"network": [{"volumeId": "conformancevol2"}]},
         ),
     )
-    # The design marks the trigger assumed ("reading assumed"), so no checkpoint.
+    # Probed: no args-shape rule exists, and args of neither shape is a 201 (design,
+    # Template mapping `args`). The registry cites this step for templates.create.
     run.create(
         "rule args-shape: create template with args of neither shape",
         "template",
@@ -671,7 +672,8 @@ def cuda_patch_conflict(target: Target, rec: Recorder, ctx: ScenarioContext) -> 
 
 def template_delete_bound(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     """Discover which template deleteEndpoint's "bound template" is, and whether DELETE
-    of a referenced template is rejected (design: "Bound template", all assumed)."""
+    of a referenced template is rejected. The probe found the bound template hidden and
+    the DELETE a 204 (design: "Bound template")."""
     run = _Run("template_delete_bound", target, rec, ctx)
 
     def list_templates(label: str) -> list[dict]:
@@ -738,9 +740,9 @@ def template_delete_bound(target: Target, rec: Recorder, ctx: ScenarioContext) -
     after_b = list_templates("list templates after endpoint without template")
     bound_b = appeared(after_rename, after_b, without, "templates after endpoint b")
 
-    # deleteTemplate: rejected while "bound to a serverless endpoint". Recorded, not
-    # checked: which template is bound is what this scenario discovers. The source-template
-    # step always runs, so it is the stable fixture step for the template-delete-bound row.
+    # deleteTemplate: the spec says it is rejected while "bound to a serverless endpoint".
+    # Recorded, not checked: which template is bound is what this scenario discovers. The
+    # source-template step always runs, so the registry cites it for templates.delete.
     if bound:
         run.mgmt(
             "delete bound template while endpoint exists",
