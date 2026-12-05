@@ -26,6 +26,14 @@ packages = ["src/serverless_emulator"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+    # Starlette deprecates its httpx-based TestClient in favor of httpx2; FastAPI's
+    # TestClient still re-exports it. Drop once the tests move to httpx2.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated:starlette.exceptions.StarletteDeprecationWarning",
+    # FastAPI's telemetry module imports opentelemetry._logs, deprecated upstream; not
+    # our code.
+    "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
+]
 
 [tool.ruff]
 line-length = 100
