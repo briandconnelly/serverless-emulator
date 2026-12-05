@@ -68,7 +68,6 @@ The control port is not authenticated beyond the token, so never publish it beyo
 Without `EMULATOR_CLOCK=manual` the clock is real and jobs finish after their `executionMs`
 of wall-clock time.
 
-The image build fetches the pinned OpenAPI document and checks its SHA-256.
 The build fetches the pinned OpenAPI document and checks its SHA-256. To build from a copy
 you already have, fetch it once and pass its directory as the `spec` build context:
 
@@ -104,7 +103,7 @@ an unknown endpoint or job id is 404, an invalid body is 422.
 | `GET /endpoints/{id}/jobs` | `{"jobs": [...]}`: request (`s3Config` redacted), history, attempt, removal. |
 | `GET /clock` | `{"mode", "nowMs", "pendingRunsync"}`; wait for `pendingRunsync` before advancing. |
 | `POST /clock/advance` | Body `{"ms": n}`; manual clock only (409 otherwise). |
-| `POST /reset` | Clear templates, endpoints, jobs and scripted behaviors (204). |
+| `POST /reset` | Clear templates, endpoints, jobs and scripted behaviors (204). The clock keeps its time. |
 
 A behavior is `{"queueDelayMs", "executionMs", "outcome": "COMPLETED"|"FAILED", "output",
 "error"}`, every key optional. With nothing scripted, a job completes at once and echoes its
