@@ -105,8 +105,12 @@ occupying job at the end. The timeout and ttl probes (`execution_timeout_then_re
 `endpoint_timeout_precedence`, `ttl_started_job`) run their trials one after another on
 the single warmed worker. A timed-out job's handler may keep the worker busy, so after a
 `TIMED_OUT` trial the next one first polls `/health` until no job is in progress and no
-worker runs, bounded by the rest of the job's sleep plus 5 s (step `<trial> health after
-wait`, observation `worker wait`); `delayTime` shows any queueing left. The first trial of
+worker runs (or a worker is idle: `running` may count an idle warm worker), bounded by the
+rest of the job's sleep plus 5 s (step `<trial> health after wait`, observation `worker
+wait`); `delayTime` shows any queueing left. The two timeout scenarios set `idleTimeout`
+120, above that wait, so the warmed worker does not scale down between trials (the
+endpoint is deleted when the scenario ends, so the longer idle timeout bills nothing
+extra), and each follow there also allows a cold start (900 s + 180 s). The first trial of
 each timeout scenario uses the endpoint `timeout` sent at create; later trials follow a
 PATCH, whose response and a GET are recorded (observation `endpoint timeout settings`),
 but a warm worker that kept the old value would still look like that trial's limit. In
@@ -131,8 +135,8 @@ inputs are synthetic.
 | `runsync_wait_expiry` | jobs | cold start + ~15 s CPU worker |
 | `runsync_retention` | jobs | cold start + 70 s wait, ~5 s CPU worker |
 | `ttl_expiry_in_queue` | jobs | cold start + ~30 s CPU worker, occupying job cancelled |
-| `execution_timeout_then_retry` | jobs | cold start + ~40 s CPU worker if timeouts are enforced and stop the handler, up to ~3.5 min if not |
-| `endpoint_timeout_precedence` | jobs | cold start + ~30-50 s CPU worker |
+| `execution_timeout_then_retry` | jobs | cold start + ~40 s CPU worker if timeouts are enforced and stop the handler, up to ~3.5 min if not; `idleTimeout` 120 |
+| `endpoint_timeout_precedence` | jobs | cold start + ~30-50 s CPU worker; `idleTimeout` 120 |
 | `ttl_started_job` | jobs | cold start + ~30 s CPU worker, job cancelled |
 | `cancel_in_progress` | jobs | cold start + ~15 s CPU worker |
 | `cancel_completed` | jobs | cold start + ~5 s CPU worker |

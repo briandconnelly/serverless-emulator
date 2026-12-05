@@ -804,7 +804,9 @@ class _JobRun(_Run):
         # The create endpoint response.
         self.created_endpoint: dict[str, Any] = {}
 
-    def setup(self, *, workers_max: int = 1, warm: bool = True, **endpoint: Any) -> str:
+    def setup(
+        self, *, workers_max: int = 1, warm: bool = True, idle_timeout: int = 30, **endpoint: Any
+    ) -> str:
         """Create the scenario's template and endpoint (`endpoint` adds body fields);
         optionally wait out a cold start."""
         template_id = self.template("create template", serverless=True)
@@ -813,7 +815,7 @@ class _JobRun(_Run):
             self.endpoint_body(
                 templateId=template_id,
                 # A longer idle timeout keeps the warmed worker for the whole scenario.
-                workers={"min": 0, "max": workers_max, "idleTimeout": 30},
+                workers={"min": 0, "max": workers_max, "idleTimeout": idle_timeout},
                 **endpoint,
             ),
         )
@@ -1006,7 +1008,12 @@ def ttl_expiry_in_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> 
 # timed-out job's handler, so the next trial first waits for the worker to be free.
 TIMEOUT_LIMIT_MS = 10_000
 TIMEOUT_JOB_S = 60
-TIMEOUT_FOLLOW_S = 180
+# Each follow also covers a cold start, should the worker have scaled down meanwhile; it
+# costs nothing otherwise, and `delayTime` shows one.
+TIMEOUT_FOLLOW_S = COLD_START_TIMEOUT_S + 180
+# Above the longest worker-free wait (a 60 s sleep's rest plus the margin), so the warmed
+# worker does not scale down between trials.
+TIMEOUT_IDLE_S = 120
 # After POST /retry, how long the status may keep showing the first attempt's terminal
 # status before the requeue shows.
 RETRY_REQUEUE_S = 15
@@ -1081,7 +1088,10 @@ def _free_worker(run: _JobRun, trial: _Trial, key: str, job_seconds: float) -> N
         body = response.json() if _ok(response.status_code) and _is_json(response) else {}
         body = body if isinstance(body, dict) else {}
         jobs, workers = body.get("jobs") or {}, body.get("workers") or {}
-        idle = jobs.get("inProgress") == 0 and workers.get("running") == 0
+        # `running` may count a warm worker that is idle, so an idle worker also counts.
+        idle = jobs.get("inProgress") == 0 and (
+            workers.get("running") == 0 or (_number(workers.get("idle")) or 0) >= 1
+        )
         waited_s = run.ctx.clock() - start
         if idle or waited_s >= bound_s:
             break
@@ -1104,7 +1114,7 @@ def execution_timeout_then_retry(target: Target, rec: Recorder, ctx: ScenarioCon
     follow the new attempt: its timings and status changes show where the deadline of a
     retried job starts."""
     run = _JobRun("execution_timeout_then_retry", target, rec, ctx)
-    run.setup(timeout=TIMEOUT_LIMIT_MS)  # workers.max 1, warmed
+    run.setup(timeout=TIMEOUT_LIMIT_MS, idle_timeout=TIMEOUT_IDLE_S)  # workers.max 1, warmed
     rec.observe(
         "endpoint timeout settings",
         {"createdTimeout": _number(run.created_endpoint.get("timeout"))},
@@ -1177,7 +1187,7 @@ def endpoint_timeout_precedence(target: Target, rec: Recorder, ctx: ScenarioCont
     only under the larger limit, so each terminal status names the limit that applied. The
     first endpoint timeout is sent at create; only the second trial follows a PATCH."""
     run = _JobRun("endpoint_timeout_precedence", target, rec, ctx)
-    run.setup(timeout=10_000)  # workers.max 1, warmed
+    run.setup(timeout=10_000, idle_timeout=TIMEOUT_IDLE_S)  # workers.max 1, warmed
     rec.observe(
         "endpoint timeout settings",
         {"createdTimeout": _number(run.created_endpoint.get("timeout"))},
@@ -1406,13 +1416,13 @@ SCENARIOS: dict[str, Scenario] = {
             "jobs",
             execution_timeout_then_retry,
             f"{_WARM} + ~40 s CPU worker if timeouts are enforced and stop the handler,"
-            " up to ~3.5 min if not",
+            " up to ~3.5 min if not; idleTimeout 120",
         ),
         Scenario(
             "endpoint_timeout_precedence",
             "jobs",
             endpoint_timeout_precedence,
-            f"{_WARM} + ~30-50 s CPU worker",
+            f"{_WARM} + ~30-50 s CPU worker; idleTimeout 120",
         ),
         Scenario(
             "ttl_started_job",

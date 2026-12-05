@@ -316,7 +316,11 @@ class _PolicyIgnored(ScriptedJobs):
 
 
 class _WorkerAlwaysRunning(ScriptedJobs):
-    """`/health` always shows one running worker."""
+    """`/health` always shows one running worker (and, if `idle`, also one idle one)."""
+
+    def __init__(self, management: EmulatorTarget, idle: int = 0) -> None:
+        super().__init__(management)
+        self._idle = idle
 
     def request(
         self,
@@ -332,6 +336,7 @@ class _WorkerAlwaysRunning(ScriptedJobs):
         if api == "jobs" and path.endswith("/health"):
             body = response.json()
             body["workers"]["running"] = 1
+            body["workers"]["idle"] = self._idle
             return httpx.Response(200, json=body)
         return response
 
@@ -441,6 +446,31 @@ def test_worker_wait_is_bounded_and_recorded(
     assert wait["afterEndpointOnlyIdle"] is False
     assert wait["afterEndpointOnlyBoundSeconds"] == 65
     assert wait["afterEndpointOnlySeconds"] >= 65
+
+
+def test_an_idle_worker_counts_as_free_even_if_running(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    target = _WorkerAlwaysRunning(EmulatorTarget(TestClient(create_api_app(config, state))), 1)
+    result = _run_on(target, "execution_timeout_then_retry", spec)
+    assert result.error is None
+    assert result.fixture is not None
+    wait = result.fixture["observations"]["worker wait"]
+    assert wait["afterEndpointOnlyIdle"] is True
+    assert wait["afterEndpointOnlySeconds"] == 0
+
+
+@pytest.mark.parametrize("name", ["execution_timeout_then_retry", "endpoint_timeout_precedence"])
+def test_timeout_probes_keep_the_worker_past_the_longest_wait(
+    name: str, spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    result = _scripted_result(name, spec, config, state)
+    assert result.error is None
+    (create,) = (s for s in result.raw_steps if s.label == "create endpoint")
+    assert isinstance(create.body, dict)
+    # Longer than a worker-free wait (rest of a 60 s sleep + 5 s), so no scale-down.
+    assert create.body["workers"]["idleTimeout"] > 65
+    assert create.body["timeout"] == 10000
 
 
 def test_retry_of_the_endpoint_only_job_restores_the_endpoint_timeout(
