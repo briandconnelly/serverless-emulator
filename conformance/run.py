@@ -266,7 +266,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {selected}", file=sys.stderr)
         return 2
     try:
-        spec = load_spec(pin=REPO / "spec-pin.json", cache_dir=REPO / ".cache")
+        spec = load_spec()
     except SpecError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

@@ -26,8 +26,9 @@ jobs:
         run: |
           # pipefail: a failed fetch must fail the job, not hash an empty body.
           set -euo pipefail
-          url=$(python3 -c "import json; print(json.load(open('spec-pin.json'))['url'])")
-          old=$(python3 -c "import json; print(json.load(open('spec-pin.json'))['sha256'])")
+          pin=src/serverless_emulator/spec-pin.json
+          url=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['url'])" "$pin")
+          old=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))['sha256'])" "$pin")
           new=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
           if [ "$old" != "$new" ]; then
             echo "::error::OpenAPI document changed: pinned sha256 $old, live sha256 $new"

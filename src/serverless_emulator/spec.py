@@ -3,7 +3,10 @@
 import copy
 import hashlib
 import json
+import os
 from collections.abc import Iterable
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +16,9 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 SPEC_URI = "urn:runpod:openapi"
+# The single source of truth for the pinned spec's URL and digest, shipped in the package
+# so the emulator starts from any directory.
+PIN = files("serverless_emulator") / "spec-pin.json"
 
 
 class SpecError(Exception):
@@ -102,13 +108,27 @@ def _format_path(path: Iterable[str | int]) -> str:
     return out
 
 
+def default_cache_dir() -> Path:
+    """`EMULATOR_CACHE_DIR` if set, else `~/.cache/serverless-emulator`; never cwd-relative."""
+    configured = os.environ.get("EMULATOR_CACHE_DIR")
+    return Path(configured) if configured else Path.home() / ".cache" / "serverless-emulator"
+
+
+def read_pin(pin: Traversable = PIN) -> tuple[str, str]:
+    """The pinned `(url, sha256)`; an unreadable or malformed pin is a SpecError."""
+    try:
+        pin_data = json.loads(pin.read_text())
+        return pin_data["url"], pin_data["sha256"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SpecError(f"cannot read the OpenAPI pin {pin}: {type(exc).__name__}") from exc
+
+
 def load_spec(
-    pin: Path = Path("spec-pin.json"),
+    pin: Traversable = PIN,
     path: Path | None = None,
-    cache_dir: Path = Path(".cache"),
+    cache_dir: Path | None = None,
 ) -> Spec:
-    pin_data = json.loads(pin.read_text())
-    url, expected = pin_data["url"], pin_data["sha256"]
+    url, expected = read_pin(pin)
     where = f"pinned OpenAPI document {url} (expected sha256 {expected})"
 
     if path is not None:
@@ -117,6 +137,7 @@ def load_spec(
         except OSError as exc:
             raise SpecError(f"cannot read {path} for {where}: {exc.strerror}") from exc
     else:
+        cache_dir = default_cache_dir() if cache_dir is None else cache_dir
         cached = cache_dir / f"openapi-{expected}.json"
         if cached.exists():
             raw = cached.read_bytes()
@@ -128,8 +149,13 @@ def load_spec(
                 raise SpecError(f"cannot download {where}: {type(exc).__name__}") from exc
             raw = response.content
             if hashlib.sha256(raw).hexdigest() == expected:
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                cached.write_bytes(raw)
+                try:
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    cached.write_bytes(raw)
+                except OSError as exc:
+                    raise SpecError(
+                        f"cannot cache {where} at {cached} (set EMULATOR_CACHE_DIR): {exc.strerror}"
+                    ) from exc
 
     actual = hashlib.sha256(raw).hexdigest()
     if actual != expected:

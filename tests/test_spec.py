@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from serverless_emulator.spec import Spec, SpecError, load_spec
+from serverless_emulator.spec import Spec, SpecError, default_cache_dir, load_spec, read_pin
 
 TEMPLATE = "#/components/schemas/CreateTemplateRequest"
 ENDPOINT = "#/components/schemas/CreateEndpointRequest"
@@ -137,6 +137,42 @@ def test_main_exits_cleanly_without_spec() -> None:
     assert result.returncode == 2
     assert len(result.stderr.strip().splitlines()) == 1
     assert "api.runpod.io/v2/openapi.json" in result.stderr
+
+
+def test_main_exits_cleanly_outside_repo(tmp_path: Path) -> None:
+    # The pin ships in the package, so startup does not depend on the working directory.
+    url, digest = read_pin()
+    env = {**os.environ, "EMULATOR_SPEC_PATH": str(tmp_path / "missing.json")}
+    result = subprocess.run(
+        [sys.executable, "-m", "serverless_emulator"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2, result.stderr
+    assert len(result.stderr.strip().splitlines()) == 1
+    assert url in result.stderr
+    assert digest in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_bad_pin_raises_spec_error(tmp_path: Path) -> None:
+    pin = tmp_path / "spec-pin.json"
+    for content in (None, "{", '{"url": "https://example.invalid/o.json"}'):
+        if content is not None:
+            pin.write_text(content)
+        with pytest.raises(SpecError):
+            load_spec(pin=pin, path=tmp_path / "openapi.json")
+
+
+def test_default_cache_dir_ignores_cwd(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("EMULATOR_CACHE_DIR", raising=False)
+    assert default_cache_dir() == Path.home() / ".cache" / "serverless-emulator"
+    monkeypatch.setenv("EMULATOR_CACHE_DIR", str(tmp_path / "cache"))
+    assert default_cache_dir() == tmp_path / "cache"
 
 
 def test_main_exits_cleanly_on_bad_clock() -> None:

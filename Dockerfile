@@ -6,7 +6,7 @@ WORKDIR /app
 
 ENV UV_LINK_MODE=copy
 
-COPY pyproject.toml uv.lock README.md LICENSE spec-pin.json ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
 COPY scripts ./scripts
 RUN uv sync --frozen --no-dev
