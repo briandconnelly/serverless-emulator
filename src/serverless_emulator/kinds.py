@@ -1,4 +1,5 @@
-"""Endpoint kinds: per endpoint `type`, the strategy that builds `requestUrls`."""
+"""Endpoint kinds: per endpoint `type`, the strategy that builds `requestUrls` and the job
+operations it serves."""
 
 from typing import Protocol
 
@@ -11,6 +12,8 @@ class EndpointKind(Protocol):
     type: str
     # Registry row gating creation of endpoints of this kind.
     feature_id: str
+    # Job operations (path segments under `/v2/{endpoint_id}/`) endpoints of this kind serve.
+    job_operations: frozenset[str]
 
     def request_urls(self, base_url: str, endpoint_id: str) -> dict[str, str]: ...
 
@@ -18,6 +21,9 @@ class EndpointKind(Protocol):
 class QueueKind:
     type = "QUEUE"
     feature_id = "management.endpoints.create"
+    job_operations = frozenset(
+        {"run", "runsync", "status", "cancel", "retry", "purge-queue", "health"}
+    )
 
     def request_urls(self, base_url: str, endpoint_id: str) -> dict[str, str]:
         base = f"{base_url}/v2/{endpoint_id}"

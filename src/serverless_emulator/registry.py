@@ -23,6 +23,8 @@ class Feature:
     fixture_steps: tuple[str, ...] = ()
     # Rejected with 501 even when strict mode is off.
     blocking: bool = False
+    # Supported by a rule the live probe did not settle (docs/design.md, "Probed rules").
+    assumed: bool = False
 
 
 def _crud(
@@ -73,14 +75,39 @@ _ENDPOINT_STEPS = {
 }
 
 
-_JOB_OPERATIONS = {
-    "run": "the /run operation",
-    "runsync": "the /runsync operation",
-    "status": "the /status operation",
-    "cancel": "the /cancel operation",
-    "retry": "the /retry operation",
-    "purge-queue": "the /purge-queue operation",
-    "health": "the endpoint /health operation",
+# Job operations: (description, fixture steps, assumed). /retry is assumed: only the
+# rejection of a COMPLETED job is fixtured, never a retry of a FAILED or TIMED_OUT one.
+_JOB_OPERATIONS: dict[str, tuple[str, tuple[str, ...], bool]] = {
+    "run": (
+        "the /run operation",
+        ("run_status_lifecycle:run sleep 5", "fail_status:run mode fail"),
+        False,
+    ),
+    "runsync": (
+        "the /runsync operation",
+        ("retry_completed:runsync echo", "runsync_wait_expiry:runsync sleep 10 wait 2000"),
+        False,
+    ),
+    "status": (
+        "the /status operation",
+        (
+            "run_status_lifecycle:lifecycle status 2 COMPLETED",
+            "missing_job_status:status of unknown job",
+        ),
+        False,
+    ),
+    "cancel": (
+        "the /cancel operation",
+        ("cancel_in_progress:cancel", "cancel_completed:cancel completed job"),
+        False,
+    ),
+    "retry": ("the /retry operation", ("retry_completed:retry completed job",), True),
+    "purge-queue": ("the /purge-queue operation", ("purge_queue:purge-queue",), False),
+    "health": (
+        "the endpoint /health operation",
+        ("health_shape:health", "job_auth_forms:health with bare key"),
+        False,
+    ),
 }
 
 # Spec prose rules and observed rules (management/rules.py; docs/design.md "Management
@@ -217,8 +244,34 @@ FEATURES: tuple[Feature, ...] = (
         for slug, description, status, steps in _MANAGEMENT_RULES
     ),
     *(
-        Feature(f"jobs.{op}", "jobs", description, Status.UNSUPPORTED)
-        for op, description in _JOB_OPERATIONS.items()
+        Feature(f"jobs.{op}", "jobs", description, Status.SUPPORTED, steps, assumed=assumed)
+        for op, (description, steps, assumed) in _JOB_OPERATIONS.items()
+    ),
+    # The execution timeout was never enforced live (docs/design.md, "Probed rules").
+    Feature(
+        "jobs.policy.executionTimeout",
+        "jobs",
+        "the policy.executionTimeout job field",
+        Status.SUPPORTED,
+        assumed=True,
+    ),
+    # Only expiry of a queued job is probed; expiry of a started job is assumed.
+    Feature(
+        "jobs.policy.ttl",
+        "jobs",
+        "the policy.ttl job field",
+        Status.SUPPORTED,
+        ("ttl_expiry_in_queue:status after ttl",),
+        assumed=True,
+    ),
+    # Only /runsync retention is probed; /run retention (30 min) is assumed from the docs.
+    Feature(
+        "jobs.retention",
+        "jobs",
+        "removing finished jobs after their retention period",
+        Status.SUPPORTED,
+        ("runsync_retention:status after 70 s",),
+        assumed=True,
     ),
     Feature("jobs.stream", "jobs", "the /stream operation", Status.UNSUPPORTED, blocking=True),
     Feature(
@@ -264,5 +317,12 @@ def check_feature(feature_id: str, strict: bool) -> str | None:
 def render_matrix() -> str:
     rows = sorted(FEATURES, key=lambda f: (f.surface, f.id))
     lines = ["| Feature | Surface | Status |", "| --- | --- | --- |"]
-    lines += [f"| `{f.id}` | {f.surface} | {f.status} |" for f in rows]
+    lines += [
+        f"| `{f.id}` | {f.surface} | {f.status}{' (assumed)' if f.assumed else ''} |" for f in rows
+    ]
+    lines += [
+        "",
+        "*(assumed)*: supported by a rule the live probe did not settle; see "
+        "[Probed rules](docs/design.md#probed-rules).",
+    ]
     return "\n".join(lines)

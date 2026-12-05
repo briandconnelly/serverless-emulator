@@ -1,75 +1,68 @@
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
-from fastapi import APIRouter, Depends, FastAPI
+from fastapi import Depends, FastAPI
 
-from serverless_emulator.auth import require_bearer, require_control_token
+from serverless_emulator.auth import require_bearer, require_control_token, require_job_auth
+from serverless_emulator.clock import Clock, ManualClock, make_clock
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.errors import install_error_handlers
+from serverless_emulator.jobs import routes as job_routes
+from serverless_emulator.jobs.behaviors import BehaviorSelector, ScriptedBehaviors
+from serverless_emulator.jobs.scheduler import Scheduler
 from serverless_emulator.management import endpoints, templates
-from serverless_emulator.registry import check_feature
 from serverless_emulator.spec import Spec
 from serverless_emulator.store import Store
 
 
 @dataclass
 class EmulatorState:
-    """Mutable server state. Every field must have a default."""
+    """Mutable server state. Every init field must have a default; the scheduler is built
+    over this state's clock, store and behaviors."""
 
     spec: Spec | None = None
     store: Store = field(default_factory=Store)
+    clock: Clock = field(default_factory=ManualClock)
+    behaviors: BehaviorSelector = field(default_factory=ScriptedBehaviors)
+    scheduler: Scheduler = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.scheduler = Scheduler(self.clock, self.store, self.behaviors)
+
+    @classmethod
+    def create(
+        cls,
+        config: EmulatorConfig,
+        spec: Spec | None,
+        *,
+        behaviors: BehaviorSelector | None = None,
+    ) -> "EmulatorState":
+        """State for a server: the clock `config.clock` names, the given behavior selector
+        (scripted behaviors by default)."""
+        return cls(
+            spec=spec,
+            clock=make_clock(config.clock),
+            behaviors=ScriptedBehaviors() if behaviors is None else behaviors,
+        )
 
 
 def create_api_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
-    # App-level dependencies attach to every route registered afterwards, so future
-    # routers get bearer auth automatically. Unknown paths match no route and 404
-    # before any dependency runs.
+    # Auth is per router: management is bearer-only, the job API also takes the bare key.
+    # Unknown paths match no route and 404 before any dependency runs.
     app = FastAPI(
         title="serverless-emulator API",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
-        dependencies=[Depends(require_bearer(config))],
     )
     app.state.config = config
     app.state.emulator = state
     install_error_handlers(app)
-    app.include_router(templates.router)
+    bearer = [Depends(require_bearer(config))]
+    app.include_router(templates.router, dependencies=bearer)
     # Management routes first, so `/v2/serverless/...` never matches a job route.
-    app.include_router(endpoints.router)
-    app.include_router(_job_stub_router())
+    app.include_router(endpoints.router, dependencies=bearer)
+    app.include_router(job_routes.router, dependencies=[Depends(require_job_auth(config))])
     return app
-
-
-# (method, path under /v2/{endpoint_id}, registry row) for each documented job operation.
-_JOB_ROUTES = (
-    ("POST", "run", "jobs.run"),
-    ("POST", "runsync", "jobs.runsync"),
-    ("GET", "status/{job_id}", "jobs.status"),
-    ("GET", "status-sync/{job_id}", "jobs.status-sync"),
-    ("GET", "stream/{job_id}", "jobs.stream"),
-    ("POST", "cancel/{job_id}", "jobs.cancel"),
-    ("POST", "retry/{job_id}", "jobs.retry"),
-    ("POST", "purge-queue", "jobs.purge-queue"),
-    ("GET", "health", "jobs.health"),
-)
-
-
-def _job_stub_router() -> APIRouter:
-    """Answer each documented job operation with 501 until the job API exists."""
-    router = APIRouter()
-    for method, path, feature_id in _JOB_ROUTES:
-        router.add_api_route(f"/v2/{{endpoint_id}}/{path}", _job_stub(feature_id), methods=[method])
-    return router
-
-
-def _job_stub(feature_id: str) -> Callable[[], Awaitable[None]]:
-    async def stub() -> None:
-        # Strict regardless of config: the operation cannot run at all yet.
-        check_feature(feature_id, strict=True)
-        raise RuntimeError(f"{feature_id} is supported but has no route")
-
-    return stub
 
 
 def create_control_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:

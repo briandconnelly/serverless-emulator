@@ -26,14 +26,22 @@ def test_supported_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_unsupported_strict_raises_501() -> None:
     with pytest.raises(ProblemError) as exc:
-        check_feature("jobs.run", strict=True)
+        check_feature("jobs.stream", strict=True)
     assert exc.value.status == 501
     assert exc.value.title == "Not Implemented"
     assert exc.value.code == "emulator_unsupported"
     assert exc.value.detail == (
-        f"The emulator does not support {get_feature('jobs.run').description} yet. "
+        f"The emulator does not support {get_feature('jobs.stream').description} yet. "
         "See the compatibility matrix in the README."
     )
+
+
+def test_assumed_rows_are_marked_in_the_matrix() -> None:
+    matrix = render_matrix()
+    assert get_feature("jobs.retry").assumed
+    assert "| `jobs.retry` | jobs | supported (assumed) |" in matrix
+    assert "| `jobs.run` | jobs | supported |" in matrix
+    assert "docs/design.md#probed-rules" in matrix
 
 
 def test_unsupported_non_strict_returns_warning() -> None:

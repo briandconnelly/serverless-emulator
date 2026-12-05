@@ -22,16 +22,14 @@ def _parse_float(text: str) -> float:
     return value
 
 
-async def json_body(request: Request) -> object:
-    """Parse the request body as JSON of any type; malformed JSON is a 422.
+def parse_json(raw: bytes) -> object:
+    """Parse `raw` as JSON of any type; malformed JSON is a 422.
 
     Non-finite numbers (`NaN`, `Infinity`, `-Infinity`, or a float that overflows to `inf`)
     are not JSON and are treated as malformed.
     """
     try:
-        return json.loads(
-            await request.body(), parse_constant=_reject_constant, parse_float=_parse_float
-        )
+        return json.loads(raw, parse_constant=_reject_constant, parse_float=_parse_float)
     except (ValueError, RecursionError):  # ValueError covers JSONDecodeError, UnicodeDecodeError
         raise ProblemError(
             422,
@@ -41,9 +39,9 @@ async def json_body(request: Request) -> object:
         ) from None
 
 
-async def json_object_body(request: Request) -> dict:
-    """Parse the request body as a JSON object; anything else is a 422."""
-    body = await json_body(request)
+def parse_json_object(raw: bytes) -> dict:
+    """Parse `raw` as a JSON object; anything else is a 422."""
+    body = parse_json(raw)
     if not isinstance(body, dict):
         raise ProblemError(
             422,
@@ -52,3 +50,13 @@ async def json_object_body(request: Request) -> dict:
             errors=["$: request body is not a JSON object"],
         )
     return body
+
+
+async def json_body(request: Request) -> object:
+    """The request body as JSON of any type (see `parse_json`)."""
+    return parse_json(await request.body())
+
+
+async def json_object_body(request: Request) -> dict:
+    """The request body as a JSON object (see `parse_json_object`)."""
+    return parse_json_object(await request.body())

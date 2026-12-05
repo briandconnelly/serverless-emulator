@@ -1,5 +1,9 @@
 import asyncio
+import signal
+import socket
 import sys
+from collections.abc import Callable
+from types import FrameType
 
 import uvicorn
 
@@ -11,17 +15,79 @@ API_PORT = 8000
 CONTROL_PORT = 8001
 
 
+class EmulatorServer(uvicorn.Server):
+    """A uvicorn server whose exit request runs `on_exit` on its serving loop.
+
+    `handle_exit` runs in a signal handler, so it does no work itself: it schedules one
+    callback on the loop (plan, Concurrency contract, "Shutdown").
+    """
+
+    def __init__(self, config: uvicorn.Config, on_exit: Callable[[int], None]) -> None:
+        super().__init__(config)
+        self._on_exit = on_exit
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    async def serve(self, sockets: list[socket.socket] | None = None) -> None:
+        self._loop = asyncio.get_running_loop()
+        await super().serve(sockets)
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        if self._loop is None:  # not serving yet: nothing to drain
+            self.should_exit = True
+            return
+        self._loop.call_soon_threadsafe(self._on_exit, sig)
+
+
+class Emulator:
+    """Both servers and the scheduler they share; `serve` runs them until an exit signal."""
+
+    def __init__(
+        self,
+        config: EmulatorConfig,
+        spec: Spec,
+        *,
+        host: str = "0.0.0.0",
+        api_port: int = API_PORT,
+        control_port: int = CONTROL_PORT,
+    ) -> None:
+        self.state = EmulatorState.create(config, spec)
+        self.api_server = EmulatorServer(
+            uvicorn.Config(create_api_app(config, self.state), host=host, port=api_port),
+            self._request_exit,
+        )
+        self.control_server = EmulatorServer(
+            uvicorn.Config(create_control_app(config, self.state), host=host, port=control_port),
+            self._request_exit,
+        )
+        self._exiting = False
+
+    def _request_exit(self, sig: int) -> None:
+        """On the serving loop: stop the scheduler, then let both servers drain and exit.
+
+        Shutting the scheduler down first answers every pending /runsync with 503, so a
+        waiter on the manual clock cannot hold uvicorn's drain.
+        """
+        servers = (self.api_server, self.control_server)
+        if self._exiting:
+            if sig == signal.SIGINT:  # a second Ctrl-C skips the drain, as in uvicorn
+                for server in servers:
+                    server.force_exit = True
+            return
+        self._exiting = True
+        self.state.scheduler.shutdown()
+        for server in servers:
+            server.should_exit = True
+
+    async def serve(self) -> None:
+        self.state.scheduler.start()
+        try:
+            await asyncio.gather(self.api_server.serve(), self.control_server.serve())
+        finally:
+            self.state.scheduler.shutdown()
+
+
 async def serve(config: EmulatorConfig, spec: Spec) -> None:
-    state = EmulatorState(spec=spec)
-    servers = [
-        uvicorn.Server(
-            uvicorn.Config(create_api_app(config, state), host="0.0.0.0", port=API_PORT)
-        ),
-        uvicorn.Server(
-            uvicorn.Config(create_control_app(config, state), host="0.0.0.0", port=CONTROL_PORT)
-        ),
-    ]
-    await asyncio.gather(*(server.serve() for server in servers))
+    await Emulator(config, spec).serve()
 
 
 def main() -> None:

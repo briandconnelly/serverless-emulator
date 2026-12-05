@@ -1,10 +1,11 @@
 from typing import Annotated
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from serverless_emulator.app import EmulatorState, create_api_app, create_control_app
+from serverless_emulator.auth import require_bearer, require_job_auth
 from serverless_emulator.bodies import json_object_body
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.errors import ProblemError
@@ -14,7 +15,14 @@ PROBLEM = "application/problem+json"
 
 def _api(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
     app = create_api_app(config, state)
+    # Auth is per router; test routes get the management (bearer-only) dependency.
+    router = APIRouter(dependencies=[Depends(require_bearer(config))])
+    _test_routes(router)
+    app.include_router(router)
+    return app
 
+
+def _test_routes(app: APIRouter) -> None:
     @app.get("/t")
     async def get_t() -> dict[str, bool]:
         return {"ok": True}
@@ -38,8 +46,6 @@ def _api(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
     @app.get("/problem-bare")
     async def problem_bare() -> None:
         raise ProblemError(400, "Bad Request", "bad")
-
-    return app
 
 
 def _assert_problem(response, status: int, title: str) -> dict:
@@ -201,6 +207,48 @@ def test_non_finite_json_is_422(api_client: TestClient, raw: bytes) -> None:
     body = _assert_problem(response, 422, "Unprocessable Entity")
     assert body["detail"] == "Request body is not valid JSON."
     assert len(body["errors"]) == 1
+
+
+def _job_auth_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
+    app = create_api_app(config, state)
+    router = APIRouter(dependencies=[Depends(require_job_auth(config))])
+
+    @router.get("/j")
+    async def get_j() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.include_router(router)
+    return app
+
+
+@pytest.mark.parametrize(
+    ("api_key", "header", "status"),
+    [
+        (None, "Bearer anything", 200),
+        (None, "anything", 200),
+        (None, "bearer tok", 200),
+        (None, None, 401),
+        (None, "", 401),
+        (None, "Bearer ", 401),
+        (None, "Basic abc", 401),
+        (None, "a b", 401),
+        (None, " tok", 401),
+        ("right", "Bearer right", 200),
+        ("right", "right", 200),
+        ("right", "wrong", 401),
+        ("right", "Bearer wrong", 401),
+    ],
+)
+def test_job_auth_forms(
+    state: EmulatorState, api_key: str | None, header: str | None, status: int
+) -> None:
+    client = TestClient(_job_auth_app(EmulatorConfig(api_key=api_key), state))
+    headers = {} if header is None else {"Authorization": header}
+    response = client.get("/j", headers=headers)
+    if status == 401:
+        _assert_problem(response, 401, "Unauthorized")
+    else:
+        assert response.status_code == 200
 
 
 def test_deeply_nested_json_body_422(config: EmulatorConfig, state: EmulatorState) -> None:

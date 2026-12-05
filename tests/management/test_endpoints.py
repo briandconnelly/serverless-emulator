@@ -177,12 +177,12 @@ def test_request_urls_use_public_url_when_set(config: EmulatorConfig, state: Emu
 
 def test_request_url_reaches_emulator(client: TestClient) -> None:
     created = create(client, GPU_BODY)
-    response = client.get(created["requestUrls"]["health"])
-    body = assert_problem(response, 501)
-    assert body["code"] == "emulator_unsupported"
-    assert "/health" in body["detail"]
+    health = client.get(created["requestUrls"]["health"])
+    assert health.status_code == 200, health.text
+    assert set(health.json()) == {"jobs", "workers"}
     run = client.post(created["requestUrls"]["run"], json={"input": {}})
-    assert "/run" in assert_problem(run, 501)["detail"]
+    assert run.status_code == 200, run.text
+    assert run.json() == {"id": run.json()["id"], "status": "IN_QUEUE"}
 
 
 def test_management_405_preserved(client: TestClient) -> None:

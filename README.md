@@ -7,8 +7,8 @@ This is an exploration, not an official Runpod project. See [docs/design.md](doc
 
 ## Status
 
-Early. The management API for templates and queue-based endpoints works; the job API is
-not implemented yet.
+Early. The management API for templates and queue-based endpoints works. The job API
+works for queue endpoints; see the matrix.
 
 ## Quickstart
 
@@ -35,7 +35,7 @@ Environment variables, all optional:
 | `EMULATOR_API_KEY` | unset | If set, the bearer token must equal it. Unset: any well-formed `Authorization: Bearer <token>` is accepted. |
 | `EMULATOR_PUBLIC_URL` | unset | Base of the `requestUrls` the emulator returns (trailing `/` stripped). Unset: built from the request's `Host` header. |
 | `EMULATOR_STRICT` | on | Strict mode. Only `0` or `false` (any case) turn it off. |
-| `EMULATOR_CLOCK` | `real` | `real` or `manual`; any other value exits at startup. Nothing uses the clock until the job API exists. |
+| `EMULATOR_CLOCK` | `real` | `real` or `manual`; any other value exits at startup. `manual`: time moves only via the control API's `clock/advance`. |
 | `EMULATOR_CONTROL_TOKEN` | unset | If set, control API calls (port 8001) must send it in `X-Emulator-Control-Token`. |
 | `EMULATOR_SPEC_PATH` | unset (the image sets `/opt/spec/openapi.json`) | Read the OpenAPI document from this file instead of the cache; its digest is still checked. |
 | `EMULATOR_CACHE_DIR` | `~/.cache/serverless-emulator` | Where the verified OpenAPI document is cached when `EMULATOR_SPEC_PATH` is unset. |
@@ -57,16 +57,19 @@ so the emulator accepts requests that Runpod may reject with 400 or 409 and says
 <!-- matrix:start -->
 | Feature | Surface | Status |
 | --- | --- | --- |
-| `jobs.cancel` | jobs | unsupported |
+| `jobs.cancel` | jobs | supported |
 | `jobs.field.lowPriority` | jobs | unsupported |
 | `jobs.field.s3Config` | jobs | unsupported |
 | `jobs.field.webhook` | jobs | unsupported |
-| `jobs.health` | jobs | unsupported |
-| `jobs.purge-queue` | jobs | unsupported |
-| `jobs.retry` | jobs | unsupported |
-| `jobs.run` | jobs | unsupported |
-| `jobs.runsync` | jobs | unsupported |
-| `jobs.status` | jobs | unsupported |
+| `jobs.health` | jobs | supported |
+| `jobs.policy.executionTimeout` | jobs | supported (assumed) |
+| `jobs.policy.ttl` | jobs | supported (assumed) |
+| `jobs.purge-queue` | jobs | supported |
+| `jobs.retention` | jobs | supported (assumed) |
+| `jobs.retry` | jobs | supported (assumed) |
+| `jobs.run` | jobs | supported |
+| `jobs.runsync` | jobs | supported |
+| `jobs.status` | jobs | supported |
 | `jobs.status-sync` | jobs | unsupported |
 | `jobs.stream` | jobs | unsupported |
 | `management.endpoints.catalog-ids` | management | ignored |
@@ -97,6 +100,8 @@ so the emulator accepts requests that Runpod may reject with 400 or 409 and says
 | `management.templates.get` | management | supported |
 | `management.templates.list` | management | supported |
 | `management.templates.update` | management | supported |
+
+*(assumed)*: supported by a rule the live probe did not settle; see [Probed rules](docs/design.md#probed-rules).
 <!-- matrix:end -->
 
 ## License

@@ -20,6 +20,7 @@ from serverless_emulator.management.common import (
     command_fields,
     ensure_valid_resource,
     gate,
+    get_scheduler,
     get_spec,
     get_store,
     no_content,
@@ -223,7 +224,9 @@ async def create_endpoint(request: Request, response: Response) -> dict:
         record["createdAt"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         _catalog_warnings(request, response, body)
         resource = _resource(request, spec, record)
-        store.add("endpoints", record["id"], record)
+        get_scheduler(request).endpoint_write(
+            record["id"], lambda: store.add("endpoints", record["id"], record)
+        )
     return resource
 
 
@@ -280,7 +283,11 @@ async def update_endpoint(endpoint_id: str, request: Request, response: Response
         _check_name_reserved(store, record, previous)
         _catalog_warnings(request, response, body)
         resource = _resource(request, spec, record)
-        store.endpoints[endpoint_id] = record
+
+        def apply() -> None:
+            store.endpoints[endpoint_id] = record
+
+        get_scheduler(request).endpoint_write(endpoint_id, apply)
     return resource
 
 
@@ -290,6 +297,10 @@ async def delete_endpoint(endpoint_id: str, request: Request, response: Response
     store = get_store(request)
     with store.lock:
         record = _get_record(store, endpoint_id)
-        store.remove("endpoints", endpoint_id)
-        store.reserved_endpoint_names.add(record["name"])
+
+        def apply() -> None:
+            store.remove("endpoints", endpoint_id)
+            store.reserved_endpoint_names.add(record["name"])
+
+        get_scheduler(request).endpoint_write(endpoint_id, apply, deleted=True)
     return no_content(response)

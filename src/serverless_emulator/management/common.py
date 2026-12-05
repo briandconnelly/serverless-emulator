@@ -7,6 +7,7 @@ from fastapi import Request, Response
 
 from serverless_emulator.bodies import json_body
 from serverless_emulator.errors import ProblemError
+from serverless_emulator.jobs.scheduler import Scheduler
 from serverless_emulator.registry import check_feature
 from serverless_emulator.spec import Spec
 from serverless_emulator.store import Store
@@ -22,6 +23,10 @@ def get_spec(request: Request) -> Spec:
 
 def get_store(request: Request) -> Store:
     return request.app.state.emulator.store
+
+
+def get_scheduler(request: Request) -> Scheduler:
+    return request.app.state.emulator.scheduler
 
 
 def _header_safe(text: str) -> str:
