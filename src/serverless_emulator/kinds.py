@@ -41,8 +41,13 @@ def base_url_for(request: Request, config: EmulatorConfig) -> str:
     """The base URL clients reach the emulator on, for `requestUrls`.
 
     Without `EMULATOR_PUBLIC_URL`, the request's own `Host` header, so URLs work behind
-    Docker's randomly mapped ports.
+    Docker's randomly mapped ports. A missing or empty `Host` (HTTP/1.0 clients) falls back
+    to the address the server is listening on.
     """
     if config.public_url:
         return config.public_url.rstrip("/")
-    return f"{request.url.scheme}://{request.headers['host']}"
+    host = request.headers.get("host")
+    if not host:
+        server = request.scope.get("server")
+        host = f"{server[0]}:{server[1]}" if server else "localhost"
+    return f"{request.url.scheme}://{host}"
