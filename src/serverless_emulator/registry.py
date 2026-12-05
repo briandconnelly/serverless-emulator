@@ -25,7 +25,9 @@ class Feature:
     blocking: bool = False
 
 
-def _crud(resource: str, noun: str, status: Status) -> tuple[Feature, ...]:
+def _crud(
+    resource: str, noun: str, status: Status, steps: dict[str, tuple[str, ...]]
+) -> tuple[Feature, ...]:
     verbs = {
         "create": "creating",
         "get": "getting",
@@ -34,9 +36,41 @@ def _crud(resource: str, noun: str, status: Status) -> tuple[Feature, ...]:
         "delete": "deleting",
     }
     return tuple(
-        Feature(f"management.{resource}.{op}", "management", f"{verb} {noun}", status)
+        Feature(f"management.{resource}.{op}", "management", f"{verb} {noun}", status, steps[op])
         for op, verb in verbs.items()
     )
+
+
+# Fixture steps per CRUD operation (conformance/README.md, "Management registry coverage").
+_TEMPLATE_STEPS = {
+    "create": (
+        "template_crud:create template",
+        "management_rules:rule args-shape: create template with args of neither shape",
+    ),
+    "get": ("template_crud:get template", "template_crud:get template after delete"),
+    "list": ("template_crud:list templates",),
+    "update": (
+        "template_crud:patch template name and env",
+        "template_crud:patch template entrypoint and cmd",
+        "template_crud:patch template args shell string",
+        "template_crud:patch template clear args",
+    ),
+    "delete": (
+        "template_crud:delete template",
+        "template_delete_bound:delete referenced source template while endpoint exists",
+    ),
+}
+_ENDPOINT_STEPS = {
+    "create": ("endpoint_crud_queue:create endpoint from template",),
+    "get": ("endpoint_crud_queue:get endpoint", "endpoint_crud_queue:get endpoint after delete"),
+    "list": ("endpoint_crud_queue:list endpoints",),
+    "update": (
+        "endpoint_crud_queue:patch endpoint name",
+        "endpoint_crud_queue:patch scaling to REQUEST_COUNT",
+        "endpoint_crud_queue:patch scaling back to QUEUE_DELAY",
+    ),
+    "delete": ("endpoint_crud_queue:delete endpoint",),
+}
 
 
 _JOB_OPERATIONS = {
@@ -50,74 +84,115 @@ _JOB_OPERATIONS = {
 }
 
 # Spec prose rules and observed rules (management/rules.py; docs/design.md "Management
-# prose rules"). The ignored rows need Runpod's catalog or account state: the request is
-# accepted with a warning, never rejected with 501, because only a check is skipped.
-_MANAGEMENT_RULES = (
+# prose rules"), with the fixture steps of the supported ones. The ignored rows need
+# Runpod's catalog or account state: the request is accepted with a warning, never
+# rejected with 501, because only a check is skipped.
+_MANAGEMENT_RULES: tuple[tuple[str, str, Status, tuple[str, ...]], ...] = (
     (
         "compute-exactly-one",
         "rejecting endpoint creates with both or neither of gpu and cpu",
         Status.SUPPORTED,
+        (
+            "management_rules:rule compute-exactly-one: create with gpu and cpu",
+            "management_rules:rule compute-exactly-one: create with neither gpu nor cpu",
+        ),
     ),
     (
         "compute-family-immutable",
         "rejecting a PATCH that changes an endpoint's compute family",
         Status.SUPPORTED,
+        ("management_rules:rule compute-family-immutable: patch cpu endpoint with gpu",),
     ),
     (
         "cuda-exclusive",
         "rejecting allowedCudaVersions together with minCudaVersion",
         Status.SUPPORTED,
+        (
+            "management_rules:rule cuda-exclusive: create with allowedCudaVersions and "
+            "minCudaVersion",
+            "cuda_patch_conflict:patch allowedCudaVersions without clearing minCudaVersion",
+        ),
     ),
     (
         "idle-timeout-request-count",
         "rejecting workers.idleTimeout on queue endpoints scaling on REQUEST_COUNT",
         Status.SUPPORTED,
+        (
+            "management_rules:rule idle-timeout-request-count: create with idleTimeout on "
+            "REQUEST_COUNT",
+        ),
     ),
-    ("cpu-vcpu-power-of-two", "rejecting a vcpuCount that is not a power of two", Status.SUPPORTED),
-    ("mounts-one-kind", "rejecting more than one kind of volume on an endpoint", Status.SUPPORTED),
+    (
+        "cpu-vcpu-power-of-two",
+        "rejecting a vcpuCount that is not a power of two",
+        Status.SUPPORTED,
+        ("management_rules:rule cpu-vcpu-power-of-two: create with vcpuCount 6",),
+    ),
+    (
+        "mounts-one-kind",
+        "rejecting more than one kind of volume on an endpoint",
+        Status.SUPPORTED,
+        ("management_rules:rule mounts-one-kind: create with network and global volumes",),
+    ),
     (
         "network-volumes-agree",
         "rejecting mounts.network that disagrees with networkVolumes",
         Status.SUPPORTED,
+        ("management_rules:rule network-volumes-agree: create with disagreeing networkVolumes",),
     ),
-    ("args-command-agree", "rejecting args that disagree with entrypoint or cmd", Status.SUPPORTED),
-    # Observed live, not in the spec: a deleted endpoint's name stays reserved.
+    (
+        "args-command-agree",
+        "rejecting args that disagree with entrypoint or cmd",
+        Status.SUPPORTED,
+        (
+            "management_rules:rule args-command-agree: create template with args disagreeing "
+            "with cmd",
+        ),
+    ),
+    # Observed live, not in the spec: a deleted endpoint's name stays reserved. No fixture
+    # yet: the endpoint_name_reserved scenario records it on the next live run.
     (
         "endpoint-name-reserved",
         "rejecting an endpoint name that a deleted endpoint used",
         Status.SUPPORTED,
+        (),
     ),
     (
         "gpu-excluded-types-catalog",
         "checking gpu.excludedTypes against the GPU catalog",
         Status.IGNORED,
+        (),
     ),
     (
         "cpu-vcpu-flavor",
         "checking each vcpuCount against its CPU flavor in the catalog",
         Status.IGNORED,
+        (),
     ),
     (
         "cpu-disk-limit",
         "checking a CPU endpoint's disk against the catalog's per-vCPU limit",
         Status.IGNORED,
+        (),
     ),
     (
         "network-volume-per-data-center",
         "checking that network volumes are at most one per data center",
         Status.IGNORED,
+        (),
     ),
     (
         "ecr-delegation",
         "checking private Amazon ECR images against your ECR delegations",
         Status.IGNORED,
+        (),
     ),
-    ("flashboot-tier-limit", "FlashBoot usage-tier limits (409)", Status.IGNORED),
+    ("flashboot-tier-limit", "FlashBoot usage-tier limits (409)", Status.IGNORED, ()),
 )
 
 FEATURES: tuple[Feature, ...] = (
-    *_crud("templates", "templates", Status.SUPPORTED),
-    *_crud("endpoints", "endpoints", Status.SUPPORTED),
+    *_crud("templates", "templates", Status.SUPPORTED, _TEMPLATE_STEPS),
+    *_crud("endpoints", "endpoints", Status.SUPPORTED, _ENDPOINT_STEPS),
     Feature(
         "management.endpoints.type.LOAD_BALANCER",
         "management",
@@ -138,8 +213,8 @@ FEATURES: tuple[Feature, ...] = (
         Status.IGNORED,
     ),
     *(
-        Feature(f"management.rule.{slug}", "management", description, status)
-        for slug, description, status in _MANAGEMENT_RULES
+        Feature(f"management.rule.{slug}", "management", description, status, steps)
+        for slug, description, status, steps in _MANAGEMENT_RULES
     ),
     *(
         Feature(f"jobs.{op}", "jobs", description, Status.UNSUPPORTED)

@@ -114,6 +114,7 @@ inputs are synthetic.
 | `endpoint_crud_queue` | management | free: workers.max 0, ~5 s wall clock |
 | `management_errors` | management | free: workers.max 0, ~5 s wall clock |
 | `management_rules` | management | free: workers.max 0, ~5 s wall clock |
+| `endpoint_name_reserved` | management | free: workers.max 0, ~5 s wall clock |
 | `cuda_patch_conflict` | management | free: GPU, workers.max 0 |
 | `template_delete_bound` | management | free: workers.max 0, ~5 s wall clock |
 | `run_status_lifecycle` | jobs | cold start (up to ~15 min wall clock, usually 1-3) + ~10 s CPU worker |
@@ -161,7 +162,7 @@ in the `management_rules` scenario, except `cuda-exclusive` on PATCH
 | `management.rule.mounts-one-kind` | `management_rules:rule mounts-one-kind: create with network and global volumes` |
 | `management.rule.network-volumes-agree` | `management_rules:rule network-volumes-agree: create with disagreeing networkVolumes` |
 | `management.rule.args-command-agree` | `management_rules:rule args-command-agree: create template with args disagreeing with cmd` |
-| `management.rule.endpoint-name-reserved` | none yet: observed live, not fixtured (design, "Probed rules") |
+| `management.rule.endpoint-name-reserved` | none yet: observed live, not fixtured (design, "Probed rules"). `endpoint_name_reserved:rule endpoint-name-reserved: create endpoint with a deleted endpoint's name` records it on the next live run |
 
 The probe removed two rows (design, "Probed rules"): `args-shape`, whose step
 `management_rules:rule args-shape: create template with args of neither shape` is a 201
@@ -172,6 +173,25 @@ template, so `delete bound template while endpoint exists` never runs.
 
 `tests/conformance/test_harness_offline.py::test_rule_steps_hit_their_rule` checks that
 each rule step provokes that rule's 400 on the emulator, not some other rejection.
+
+## Offline check against fixtures
+
+`tests/conformance/test_fixtures.py` runs in CI with the rest of the tests. It replays
+every management scenario that has a fixture on a fresh in-process emulator
+(`conformance.compare.replay`) and requires `conformance.compare.compare` to find no
+difference: the same steps in the same order, and per step the same method, normalized
+path, status, content type and normalized body (list lengths and `_droppedKeys`
+included). `elapsedMs`, `timings` and `observations` are not compared (the `createdAt`
+observation differs and is inconclusive; design, "Probed rules"). Job fixtures are not
+replayed until the job API exists (Plan 2).
+
+It also checks that every supported `management.*` registry row cites fixture steps that
+exist and replay cleanly. `endpoint-name-reserved` is the one exemption
+(`LIVE_ONLY_UNFIXTURED`): it was observed live only. Its step is in its own scenario,
+`endpoint_name_reserved`, which has no fixture yet and so is not replayed; adding it to
+`management_rules` would have made that committed fixture stop matching. After the next
+live run, promote `endpoint_name_reserved`, fill the row's `fixture_steps` and remove the
+exemption.
 
 ## Assumed values observed
 
