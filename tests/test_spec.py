@@ -74,6 +74,57 @@ def test_apply_defaults_keeps_supplied_values(spec: Spec) -> None:
     assert filled["flashboot"] == "FLASHBOOT"
 
 
+DEFAULTS_DOC = {
+    "components": {
+        "schemas": {
+            "Root": {
+                "allOf": [
+                    {"$ref": "#/components/schemas/Base"},
+                    {
+                        "type": "object",
+                        "properties": {
+                            "viaRef": {"$ref": "#/components/schemas/Colour"},
+                            "viaAllOf": {"allOf": [{"$ref": "#/components/schemas/Colour"}]},
+                            "own": {
+                                "allOf": [{"$ref": "#/components/schemas/Colour"}],
+                                "default": "red",
+                            },
+                            "nested": {"$ref": "#/components/schemas/Nested"},
+                            "absentNested": {"$ref": "#/components/schemas/Nested"},
+                            "defaultedNested": {"$ref": "#/components/schemas/DefaultedNested"},
+                        },
+                    },
+                ]
+            },
+            "Base": {"type": "object", "properties": {"base": {"type": "integer", "default": 1}}},
+            "Colour": {"type": "string", "default": "blue"},
+            "Nested": {
+                "type": "object",
+                "properties": {"inner": {"type": "boolean", "default": True}},
+            },
+            "DefaultedNested": {
+                "type": "object",
+                "default": {},
+                "properties": {"inner": {"type": "boolean", "default": False}},
+            },
+        }
+    }
+}
+
+
+def test_apply_defaults_resolves_ref_and_allof() -> None:
+    filled = Spec(DEFAULTS_DOC).apply_defaults("#/components/schemas/Root", {"nested": {}})
+    assert filled == {
+        "base": 1,
+        "viaRef": "blue",
+        "viaAllOf": "blue",
+        "own": "red",
+        "nested": {"inner": True},
+        # Absent objects are created only when the spec defaults them.
+        "defaultedNested": {"inner": False},
+    }
+
+
 def test_main_exits_cleanly_without_spec() -> None:
     env = {**os.environ, "EMULATOR_SPEC_PATH": "/nonexistent"}
     result = subprocess.run(

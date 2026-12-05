@@ -56,11 +56,28 @@ class Spec:
             self._fill(member, target)
         for name, prop in schema.get("properties", {}).items():
             if name not in target:
-                if "default" in prop:
-                    target[name] = copy.deepcopy(prop["default"])
-                continue
+                # Only the spec's own defaults create values; an absent object without
+                # a default stays absent rather than being invented to hold child defaults.
+                found, default = self._default(prop)
+                if not found:
+                    continue
+                target[name] = copy.deepcopy(default)
             if isinstance(target[name], dict):
                 self._fill(prop, target[name])
+
+    def _default(self, schema: dict[str, Any]) -> tuple[bool, Any]:
+        """Return the schema's `default`, looking through `$ref` and `allOf` members."""
+        if "default" in schema:
+            return True, schema["default"]
+        if "$ref" in schema:
+            found, default = self._default(self._lookup(schema["$ref"]))
+            if found:
+                return True, default
+        for member in schema.get("allOf", []):
+            found, default = self._default(member)
+            if found:
+                return True, default
+        return False, None
 
 
 def _flatten(errors: Iterable[ValidationError]) -> list[ValidationError]:
