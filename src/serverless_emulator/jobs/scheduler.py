@@ -13,6 +13,7 @@ applies (the job moved on, was retried, removed, or the waiter left) is skipped 
 import asyncio
 import copy
 import heapq
+import itertools
 import threading
 import uuid
 from collections.abc import Callable
@@ -127,6 +128,9 @@ class Scheduler:
         self._cond = threading.Condition(store.lock)
         self._thread: threading.Thread | None = None
         self._shut_down = False
+        # Waiter ids never restart, not even on reset: a released waiter's done-callback
+        # can still be pending on its loop.
+        self._waiter_ids = itertools.count(1)
         self._clear()
 
     def _clear(self) -> None:
@@ -145,7 +149,7 @@ class Scheduler:
         self._timers: list[_Timer] = []
         self._waiters: dict[int, _Waiter] = {}
         self._waiters_by_job: dict[str, set[int]] = {}
-        self._seq = 0  # one counter for submit_seq, queue_seq, timer and waiter ids
+        self._seq = 0  # one counter for submit_seq, queue_seq and timer insertion order
 
     # --- public surface -------------------------------------------------------------
 
@@ -172,11 +176,11 @@ class Scheduler:
             now = self._begin()
             job = self._enqueue_new(endpoint_id, body, True, now)
             future: asyncio.Future[dict | None] = loop.create_future()
-            waiter_id = self._next_seq()
+            waiter_id = next(self._waiter_ids)
             self._waiters[waiter_id] = _Waiter(job.id, loop, future)
             self._waiters_by_job.setdefault(job.id, set()).add(waiter_id)
             self._push(job.enqueued_ms + wait_ms, _Kind.WAIT_EXPIRY, job, waiter_id)
-            future.add_done_callback(lambda _: self._drop_waiter(waiter_id))
+            future.add_done_callback(lambda done: self._drop_waiter(waiter_id, done))
             self._finish_op(now)
             return future
 
@@ -612,10 +616,16 @@ class Scheduler:
             # The waiter's loop is closed, so nothing can await its future any more.
             pass
 
-    def _drop_waiter(self, waiter_id: int) -> None:
-        """Done-callback: a cancelled (or resolved) future no longer needs its waiter."""
+    def _drop_waiter(self, waiter_id: int, future: asyncio.Future) -> None:
+        """Done-callback: a cancelled (or resolved) future no longer needs its waiter.
+
+        The callback runs later on the waiter's loop, so the id may by then belong to
+        another waiter; detach only if the registered waiter still owns this future.
+        """
         with self._cond:
-            self._detach(waiter_id)
+            waiter = self._waiters.get(waiter_id)
+            if waiter is not None and waiter.future is future:
+                self._detach(waiter_id)
 
     def _detach(self, waiter_id: int) -> _Waiter | None:
         waiter = self._waiters.pop(waiter_id, None)

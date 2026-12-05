@@ -541,6 +541,24 @@ def test_waiters_released_on_reset(env: Env) -> None:
         env.scheduler.status("e1", job_id)
 
 
+def test_stale_done_callback_after_reset_keeps_new_waiter(env: Env) -> None:
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        env.behaviors.queue("e1", [Behavior(executionMs=10_000)])
+        old = env.scheduler.submit_and_wait("e1", {"input": 1}, 90_000, loop)
+        env.scheduler.reset()
+        env.behaviors.queue("e1", [Behavior(executionMs=10_000)])
+        new = env.scheduler.submit_and_wait("e1", {"input": 2}, 2000, loop)
+        assert await asyncio.wait_for(old, 5) is None  # its done-callback has now run
+        assert env.scheduler.pending_waiters() == 1
+        env.scheduler.advance(2000)
+        body = await asyncio.wait_for(new, 5)
+        assert body is not None
+        assert body["status"] == "IN_PROGRESS"
+
+    asyncio.run(main())
+
+
 def test_waiters_released_on_endpoint_delete(env: Env) -> None:
     env.behaviors.queue("e1", [Behavior(executionMs=10_000)])
 
@@ -757,15 +775,19 @@ def test_real_clock_driver_completes_job() -> None:
     behaviors.set_default("e1", Behavior(executionMs=50, output="real"))
     scheduler = Scheduler(RealClock(), store, behaviors)
     scheduler.start()
+
+    async def main() -> dict | None:
+        # Only the driver can settle the FINISH timer: awaiting the future makes no
+        # scheduler call (status() would settle timers itself).
+        loop = asyncio.get_running_loop()
+        future = scheduler.submit_and_wait("e1", {"input": 1}, 90_000, loop)
+        return await asyncio.wait_for(future, 2)
+
     try:
-        job_id = scheduler.submit("e1", {"input": 1}, sync=False)["id"]
-        deadline = time.monotonic() + 2
-        status = scheduler.status("e1", job_id)
-        while status["status"] != "COMPLETED" and time.monotonic() < deadline:
-            time.sleep(0.01)  # permitted: this test runs on the real clock
-            status = scheduler.status("e1", job_id)
-        assert status["status"] == "COMPLETED"
-        assert status["output"] == "real"
+        body = asyncio.run(main())
+        assert body is not None
+        assert body["status"] == "COMPLETED"
+        assert body["output"] == "real"
     finally:
         began = time.monotonic()
         scheduler.shutdown()
