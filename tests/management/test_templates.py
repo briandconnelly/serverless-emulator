@@ -224,6 +224,7 @@ def test_delete_then_404(client: TestClient) -> None:
     response = client.delete(url)
     assert response.status_code == 204
     assert response.content == b""
+    assert "content-type" not in response.headers
     for method, kwargs in (("GET", {}), ("PATCH", {"json": {"name": "x"}}), ("DELETE", {})):
         response = client.request(method, url, **kwargs)
         assert response.status_code == 404, method

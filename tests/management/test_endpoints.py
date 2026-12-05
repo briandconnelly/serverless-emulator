@@ -317,7 +317,10 @@ def test_non_object_body_400(client: TestClient, raw: str) -> None:
 def test_delete_then_404(client: TestClient) -> None:
     created = create(client, GPU_BODY)
     url = f"/v2/serverless/{created['id']}"
-    assert client.delete(url).status_code == 204
+    deleted = client.delete(url)
+    assert deleted.status_code == 204
+    assert deleted.content == b""
+    assert "content-type" not in deleted.headers
     for method, kwargs in (("GET", {}), ("PATCH", {"json": {"name": "x"}}), ("DELETE", {})):
         problem = assert_problem(client.request(method, url, **kwargs), 404)
         assert problem["detail"] == "endpoint not found"

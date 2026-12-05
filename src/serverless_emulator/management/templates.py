@@ -18,6 +18,7 @@ from serverless_emulator.management.common import (
     gate,
     get_spec,
     get_store,
+    no_content,
     parse_command,
     validate_request,
 )
@@ -120,8 +121,8 @@ async def update_template(template_id: str, request: Request, response: Response
     return resource
 
 
-@router.delete("/v2/templates/{template_id}", status_code=204)
-async def delete_template(template_id: str, request: Request, response: Response) -> None:
+@router.delete("/v2/templates/{template_id}", status_code=204, response_class=Response)
+async def delete_template(template_id: str, request: Request, response: Response) -> Response:
     gate(request, response, "management.templates.delete")
     store = get_store(request)
     with store.lock:
@@ -131,3 +132,4 @@ async def delete_template(template_id: str, request: Request, response: Response
         if any(e["bound_template_id"] == template_id for e in store.endpoints.values()):
             raise ProblemError(400, "Bad Request", TEMPLATE_DELETE_BOUND_DETAIL)
         store.remove("templates", template_id)
+    return no_content(response)

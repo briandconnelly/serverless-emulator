@@ -29,6 +29,17 @@ def add_warning(response: Response, warning: str) -> None:
     response.headers[WARNING_HEADER] = f"{current}; {warning}" if current else warning
 
 
+def no_content(response: Response) -> Response:
+    """A 204 with no body and no content type, keeping `response`'s warning header.
+
+    Returning None from a `status_code=204` route still gets `application/json`.
+    """
+    no_body = Response(status_code=204)
+    if WARNING_HEADER in response.headers:
+        no_body.headers[WARNING_HEADER] = response.headers[WARNING_HEADER]
+    return no_body
+
+
 def gate(request: Request, response: Response, feature_id: str) -> None:
     """Apply strict mode for `feature_id`, turning a returned warning into a header."""
     warning = check_feature(feature_id, request.app.state.config.strict)

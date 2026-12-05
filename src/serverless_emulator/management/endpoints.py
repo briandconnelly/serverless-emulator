@@ -22,6 +22,7 @@ from serverless_emulator.management.common import (
     gate,
     get_spec,
     get_store,
+    no_content,
     parse_command,
     validate_request,
 )
@@ -292,8 +293,8 @@ async def update_endpoint(endpoint_id: str, request: Request, response: Response
     return resource
 
 
-@router.delete("/v2/serverless/{endpoint_id}", status_code=204)
-async def delete_endpoint(endpoint_id: str, request: Request, response: Response) -> None:
+@router.delete("/v2/serverless/{endpoint_id}", status_code=204, response_class=Response)
+async def delete_endpoint(endpoint_id: str, request: Request, response: Response) -> Response:
     gate(request, response, "management.endpoints.delete")
     store = get_store(request)
     with store.lock:
@@ -302,3 +303,4 @@ async def delete_endpoint(endpoint_id: str, request: Request, response: Response
         # Cascade to the endpoint's bound template only (mapping table), never to a
         # template referenced by `templateId`.
         store.remove("templates", record["bound_template_id"])
+    return no_content(response)
