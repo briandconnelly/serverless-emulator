@@ -159,6 +159,48 @@ def test_supported_features_have_fixture_steps() -> None:
     assert ASSUMED_UNFIXTURED <= {f.id for f in supported if f.assumed}
 
 
+# --- timeout and ttl probes (Task 11) ---------------------------------------------------
+
+
+def _replayed_observations(name: str) -> dict:
+    """Run a probe scenario on the emulator; its checkpoints must hold there too."""
+    result = replay_jobs(name, _spec())
+    assert result.error is None, f"{name}: {result.error}"
+    assert result.checkpoints
+    assert all(ok for _, ok in result.checkpoints)
+    assert result.cleanup_failures == []
+    assert result.fixture is not None
+    return result.fixture["observations"]
+
+
+def test_timeout_probe_reads_the_emulator_rules() -> None:
+    observed = _replayed_observations("execution_timeout_then_retry")
+    enforcement = observed["execution timeout enforcement"]
+    assert enforcement["policyOnlyTimedOut"] and enforcement["endpointOnlyTimedOut"]
+    assert enforcement["policyOnly"]["executionTime"] == 10_000
+    retry = observed["retry after timeout"]
+    assert retry["timedOutJobFound"] and retry["retryHttpStatus"] == 200
+    # The emulator restarts the deadline on each attempt (design, assumed).
+    assert retry["retryAttempt"] == {"status": "TIMED_OUT", "delayTime": 0, "executionTime": 10_000}
+    assert retry["statusesAfterRetry"][-1] == {"status": "TIMED_OUT"}
+
+
+def test_precedence_probe_reads_policy_wins_on_the_emulator() -> None:
+    precedence = _replayed_observations("endpoint_timeout_precedence")["timeout precedence"]
+    assert precedence["endpoint10000Policy30000"]["status"] == "COMPLETED"
+    assert precedence["endpoint30000Policy10000"]["status"] == "TIMED_OUT"
+    verdicts = ("jobPolicyWins", "endpointWins", "shorterWins", "longerWinsOrNoneEnforced")
+    assert [precedence[v] for v in verdicts] == [True, False, False, False]
+
+
+def test_started_ttl_probe_sees_the_emulator_remove_the_job() -> None:
+    ttl = _replayed_observations("ttl_started_job")["ttl on a started job"]
+    assert ttl["inProgressBeforeTtl"] and not ttl["inconclusive"]
+    # The emulator counts ttl from submission, also for a running job (design, assumed).
+    assert ttl["httpStatusAtRead"] == 404
+    assert ttl["atRead"] == {"status": None}
+
+
 # --- handler behaviors -----------------------------------------------------------------
 
 

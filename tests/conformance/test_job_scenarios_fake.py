@@ -122,13 +122,14 @@ class ScriptedJobs:
         )
 
     def _occupied(self, job: _Job) -> bool:
-        """Whether another job holds the endpoint's single worker (a long sleep job)."""
+        """Whether another job holds the endpoint's single worker (an unfinished long sleep
+        job)."""
         return any(
             other is not job
             and other.endpoint_id == job.endpoint_id
             and other.job_input.get("mode") == "sleep"
             and other.job_input.get("seconds", 0) >= 60
-            and other.status != "CANCELLED"
+            and other.status in ("IN_QUEUE", "IN_PROGRESS")
             for other in self._jobs.values()
         )
 
@@ -233,3 +234,101 @@ def test_health_shape_records_the_paused_refusal(
     assert result.fixture is not None
     recorded = next(s for s in result.fixture["steps"] if s["label"] == "run on a paused endpoint")
     assert recorded["body"]["code"] == "ENDPOINT_PAUSED"
+
+
+class _VirtualClock:
+    """Scenario time that moves only when the scenario sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def clock(self) -> float:
+        return self.now
+
+
+class _NoTimeouts(ScriptedJobs):
+    """No execution timeout is enforced (as the first live probe saw) and, as live, a retry
+    of a COMPLETED job is refused."""
+
+    def _advance(self, job: _Job) -> None:
+        super()._advance(job)
+        if job.status == "TIMED_OUT":
+            job.status = "COMPLETED"
+
+    def request(
+        self,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        raw_body: bytes | None = None,
+    ) -> httpx.Response:
+        if api == "jobs":
+            _, _, _, op, *rest = urlsplit(path).path.split("/")
+            if op == "retry" and self._jobs[rest[0]].status == "COMPLETED":
+                return httpx.Response(400, json={"title": "Bad Request", "status": 400})
+        return super().request(api, method, path, json=json, headers=headers, raw_body=raw_body)
+
+
+class _SleepNeverStarts(ScriptedJobs):
+    """Sleep jobs stay IN_QUEUE (e.g. a worker that never picks them up)."""
+
+    def _advance(self, job: _Job) -> None:
+        if job.job_input.get("mode") != "sleep":
+            super()._advance(job)
+
+
+def _run_on(target: ScriptedJobs, name: str, spec: Spec):
+    allowed_keys, literals = spec_allowlist(spec.document)
+    time = _VirtualClock()
+    return run_scenario(
+        target,
+        SCENARIOS[name],
+        handler_image="conformance-handler:dev",
+        allowed_keys=allowed_keys,
+        literals=literals,
+        source="serverless-emulator",
+        sleep=time.sleep,
+        clock=time.clock,
+    )
+
+
+def test_timeout_probe_records_no_timeout_without_failing(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    target = _NoTimeouts(EmulatorTarget(TestClient(create_api_app(config, state))))
+    result = _run_on(target, "execution_timeout_then_retry", spec)
+    assert result.error is None
+    assert result.fixture is not None
+    observed = result.fixture["observations"]
+    enforcement = observed["execution timeout enforcement"]
+    assert not enforcement["policyOnlyTimedOut"] and not enforcement["endpointOnlyTimedOut"]
+    retry = observed["retry after timeout"]
+    assert not retry["timedOutJobFound"]
+    assert retry["retriedEndpointOnlyTrial"]
+    assert retry["retryHttpStatus"] == 400
+    assert retry["retryAttempt"] is None and retry["statusesAfterRetry"] == []
+    labels = [s.label for s in result.raw_steps]
+    assert labels[-1] == "retry"
+
+
+def test_started_ttl_probe_is_inconclusive_when_the_job_never_starts(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    target = _SleepNeverStarts(EmulatorTarget(TestClient(create_api_app(config, state))))
+    result = _run_on(target, "ttl_started_job", spec)
+    assert result.error is None
+    assert all(ok for _, ok in result.checkpoints)
+    assert result.fixture is not None
+    ttl = result.fixture["observations"]["ttl on a started job"]
+    assert ttl["inconclusive"] and not ttl["inProgressBeforeTtl"]
+    assert ttl["secondsToInProgress"] is None
+    assert ttl["atRead"] == {"status": "IN_QUEUE"}
+    assert ttl["secondsAtRead"] == 30.0
+    labels = [s.label for s in result.raw_steps]
+    assert labels[-2:] == ["status at 30 s", "cancel job"]

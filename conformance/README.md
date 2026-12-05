@@ -101,7 +101,10 @@ closed `code` set), so scenarios that probe validation (`run_without_input`,
 `run_oversized`) use `workers.max` 1 and checkpoint that the answer is not that pause.
 Scenarios that need jobs to stay queued (`ttl_expiry_in_queue`, `purge_queue`) warm the
 single worker, occupy it with a 90 s sleep job, then submit the queued jobs and cancel the
-occupying job at the end. Cleanup retries a DELETE once after a transport error (a server
+occupying job at the end. The timeout and ttl probes (`execution_timeout_then_retry`,
+`endpoint_timeout_precedence`, `ttl_started_job`) run their trials one after another on
+the single warmed worker; each status step's `elapsedMs` and `timings` show whether a job
+waited behind a worker still busy with the previous trial. Cleanup retries a DELETE once after a transport error (a server
 may close the pooled connection after the 11 MB upload) before reporting it. Names are `conformance-<scenario>-<token>[-suffix]`, where `<token>` is a random hex
 token chosen per scenario run (the real API reserves a deleted endpoint's name, so a repeated name
 would fail the next run's create; fixtures mask names, so the token is never recorded);
@@ -120,8 +123,9 @@ inputs are synthetic.
 | `runsync_wait_expiry` | jobs | cold start + ~15 s CPU worker |
 | `runsync_retention` | jobs | cold start + 70 s wait, ~5 s CPU worker |
 | `ttl_expiry_in_queue` | jobs | cold start + ~30 s CPU worker, occupying job cancelled |
-| `execution_timeout_then_retry` | jobs | cold start + ~30 s CPU worker |
-| `endpoint_timeout_precedence` | jobs | cold start + ~40 s CPU worker |
+| `execution_timeout_then_retry` | jobs | cold start + ~30 s CPU worker if timeouts are enforced, up to ~3 min if not |
+| `endpoint_timeout_precedence` | jobs | cold start + ~30-40 s CPU worker |
+| `ttl_started_job` | jobs | cold start + ~30 s CPU worker, job cancelled |
 | `cancel_in_progress` | jobs | cold start + ~15 s CPU worker |
 | `cancel_completed` | jobs | cold start + ~5 s CPU worker |
 | `retry_completed` | jobs | cold start + ~5 s CPU worker |
@@ -251,19 +255,28 @@ Each row's verdict (settled or inconclusive) is in the design's "Probed rules".
 |---|---|
 | `/runsync` response when `wait` expires | `runsync_wait_expiry` |
 | completeness of status list | all job scenarios (union of observed statuses) |
-| response after retention / ttl expiry | `runsync_retention`, `run_retention`, `ttl_expiry_in_queue` |
+| response after retention / ttl expiry | `runsync_retention`, `run_retention`, `ttl_expiry_in_queue` (queued job) |
+| ttl on a started job (origin: submission or start) | `ttl_started_job` — `policy.ttl` 20000 on a 60 s job that must be `IN_PROGRESS` before 20 s (else observation `inconclusive`); step `status at 30 s` |
 | bare key vs `Bearer` on job API | `job_auth_forms` |
-| endpoint timeout vs `policy.executionTimeout` | `endpoint_timeout_precedence` |
-| deadlines on retry (origin, reset or not) | `execution_timeout_then_retry` — record `delayTime`/`executionTime` and timestamps of each status change after retry |
+| execution timeout enforced at all | `execution_timeout_then_retry` — 60 s jobs against `policy.executionTimeout` 10000 alone and endpoint `timeout` 10000 alone; observation `execution timeout enforcement` |
+| endpoint timeout vs `policy.executionTimeout` | `endpoint_timeout_precedence`, read with `execution_timeout_then_retry` (table below) |
+| deadlines on retry (origin, reset or not) | `execution_timeout_then_retry` — `POST /retry` without a body on the first `TIMED_OUT` job, followed to a terminal status; `delayTime`/`executionTime` per attempt and the status steps' `elapsedMs` (observation `retry after timeout`; `timedOutJobFound` false means no trial timed out and the retry met a finished job) |
 | error bodies for invalid job requests | `run_without_input`, `run_oversized` (both on `workers.max` 1), `missing_job_status`, `cancel_completed`, `retry_completed` |
 | run on a paused (`workers.max` 0) endpoint: 409 `ENDPOINT_PAUSED` | `health_shape:run on a paused endpoint` |
 
-`endpoint_timeout_precedence` reads its trials' final statuses (all jobs sleep 10 s) as:
+`endpoint_timeout_precedence` reads its trials' final statuses (both jobs sleep 20 s) as
+below (observation `timeout precedence`). Its two trials cannot tell "longer wins" from
+"no limit enforced"; `execution_timeout_then_retry: execution timeout enforcement` (60 s
+jobs, one 10 s limit each) settles that:
 
-| Rule | endpoint 5000, no policy | endpoint 5000, policy 20000 | endpoint 20000, policy 5000 |
+| Rule | endpoint 10000, policy 30000 | endpoint 30000, policy 10000 | enforcement trials (policy alone, endpoint alone) |
 |---|---|---|---|
-| job policy wins | TIMED_OUT | COMPLETED | TIMED_OUT |
-| endpoint wins | TIMED_OUT | TIMED_OUT | COMPLETED |
-| shorter wins | TIMED_OUT | TIMED_OUT | TIMED_OUT |
-| longer wins | TIMED_OUT | COMPLETED | COMPLETED |
-| endpoint timeout ignored | COMPLETED | COMPLETED | TIMED_OUT |
+| job policy wins | COMPLETED | TIMED_OUT | TIMED_OUT, TIMED_OUT |
+| endpoint wins | TIMED_OUT | COMPLETED | TIMED_OUT, TIMED_OUT |
+| shorter wins | TIMED_OUT | TIMED_OUT | TIMED_OUT, TIMED_OUT |
+| longer wins | COMPLETED | COMPLETED | TIMED_OUT, TIMED_OUT |
+| no limit enforced | COMPLETED | COMPLETED | COMPLETED, COMPLETED |
+
+A mix (one enforcement trial `TIMED_OUT`, the other `COMPLETED`) means only that source
+of the limit is enforced; read the precedence trials with that in mind. The `executionTime`
+of a `TIMED_OUT` trial (about 10000) shows which limit cut it.
