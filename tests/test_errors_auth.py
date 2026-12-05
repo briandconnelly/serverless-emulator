@@ -1,0 +1,183 @@
+from typing import Annotated
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+
+from serverless_emulator.app import EmulatorState, create_api_app, create_control_app
+from serverless_emulator.bodies import json_object_body
+from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.errors import ProblemError
+
+PROBLEM = "application/problem+json"
+
+
+def _api(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
+    app = create_api_app(config, state)
+
+    @app.get("/t")
+    async def get_t() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.post("/t")
+    async def post_t(body: Annotated[dict, Depends(json_object_body)]) -> dict:
+        return body
+
+    @app.get("/t/int/{n}")
+    async def get_int(n: int) -> dict[str, int]:
+        return {"n": n}
+
+    @app.get("/boom")
+    async def boom() -> None:
+        raise RuntimeError("secret internal detail")
+
+    @app.get("/problem")
+    async def problem() -> None:
+        raise ProblemError(409, "Conflict", "clash", errors=["a"], code="X")
+
+    @app.get("/problem-bare")
+    async def problem_bare() -> None:
+        raise ProblemError(400, "Bad Request", "bad")
+
+    return app
+
+
+def _assert_problem(response, status: int, title: str) -> dict:
+    assert response.status_code == status
+    assert response.headers["content-type"].startswith(PROBLEM)
+    body = response.json()
+    assert body["title"] == title
+    assert body["status"] == status
+    assert "detail" in body
+    return body
+
+
+def test_no_auth_401(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    body = _assert_problem(client.get("/t"), 401, "Unauthorized")
+    assert body["detail"] == "Missing or malformed bearer token."
+
+
+@pytest.mark.parametrize(
+    "header", ["Bearer ", "Bearer", "Basic abc", "Bearer  tok", "Bearer a b", "abc"]
+)
+def test_bearer_empty_401(config: EmulatorConfig, state: EmulatorState, header: str) -> None:
+    client = TestClient(_api(config, state))
+    _assert_problem(client.get("/t", headers={"Authorization": header}), 401, "Unauthorized")
+
+
+def test_any_token_ok_without_api_key(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    assert client.get("/t", headers={"Authorization": "Bearer anything"}).status_code == 200
+
+
+def test_scheme_case_insensitive(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    assert client.get("/t", headers={"Authorization": "bearer tok"}).status_code == 200
+
+
+def test_api_key_mismatch_401(state: EmulatorState) -> None:
+    client = TestClient(_api(EmulatorConfig(api_key="right"), state))
+    _assert_problem(
+        client.get("/t", headers={"Authorization": "Bearer wrong"}), 401, "Unauthorized"
+    )
+
+
+def test_api_key_match_ok(state: EmulatorState) -> None:
+    client = TestClient(_api(EmulatorConfig(api_key="right"), state))
+    assert client.get("/t", headers={"Authorization": "Bearer right"}).status_code == 200
+
+
+def test_unknown_route_is_404_even_without_auth(api_client: TestClient) -> None:
+    _assert_problem(api_client.get("/nope"), 404, "Not Found")
+
+
+AUTH = {"Authorization": "Bearer tok"}
+
+
+@pytest.mark.parametrize("raw", [b"[]", b'"x"', b"null", b"", b"{"])
+def test_non_object_body_400(config: EmulatorConfig, state: EmulatorState, raw: bytes) -> None:
+    client = TestClient(_api(config, state))
+    response = client.post("/t", content=raw, headers=AUTH)
+    body = _assert_problem(response, 400, "Bad Request")
+    assert body["detail"] == "Request body must be a JSON object."
+
+
+def test_object_body_ok(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    assert client.post("/t", json={"a": 1}, headers=AUTH).json() == {"a": 1}
+
+
+def test_405_problem_json(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    _assert_problem(client.delete("/t", headers=AUTH), 405, "Method Not Allowed")
+
+
+def test_validation_error_422(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    body = _assert_problem(client.get("/t/int/abc", headers=AUTH), 422, "Unprocessable Entity")
+    assert isinstance(body["errors"], list)
+    assert all(isinstance(e, str) for e in body["errors"])
+
+
+def test_problem_error_renders_all_fields(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    body = _assert_problem(client.get("/problem", headers=AUTH), 409, "Conflict")
+    assert body == {
+        "title": "Conflict",
+        "status": 409,
+        "detail": "clash",
+        "errors": ["a"],
+        "code": "X",
+    }
+
+
+def test_problem_error_omits_none_fields(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state))
+    body = _assert_problem(client.get("/problem-bare", headers=AUTH), 400, "Bad Request")
+    assert "errors" not in body
+    assert "code" not in body
+
+
+def test_unexpected_exception_500_no_leak(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = TestClient(_api(config, state), raise_server_exceptions=False)
+    response = client.get("/boom", headers=AUTH)
+    body = _assert_problem(response, 500, "Internal Server Error")
+    assert "secret" not in response.text
+    assert "RuntimeError" not in response.text
+    assert body["detail"]
+
+
+def test_nonstandard_http_status_has_fallback_title(
+    config: EmulatorConfig, state: EmulatorState
+) -> None:
+    from starlette.exceptions import HTTPException
+
+    app = _api(config, state)
+
+    @app.get("/weird")
+    async def weird() -> None:
+        raise HTTPException(status_code=499, detail="odd")
+
+    body = _assert_problem(TestClient(app).get("/weird", headers=AUTH), 499, "Error")
+    assert body["detail"] == "odd"
+
+
+def test_control_token_enforced(state: EmulatorState) -> None:
+    client = TestClient(create_control_app(EmulatorConfig(control_token="s3"), state))
+    _assert_problem(client.get("/_emulator/v1/health"), 401, "Unauthorized")
+    _assert_problem(
+        client.get("/_emulator/v1/health", headers={"X-Emulator-Control-Token": "bad"}),
+        401,
+        "Unauthorized",
+    )
+    ok = client.get("/_emulator/v1/health", headers={"X-Emulator-Control-Token": "s3"})
+    assert ok.status_code == 200
+
+
+def test_control_open_without_token(control_client: TestClient) -> None:
+    assert control_client.get("/_emulator/v1/health").status_code == 200
+
+
+def test_control_app_does_not_require_bearer(control_client: TestClient) -> None:
+    assert control_client.get("/_emulator/v1/health").status_code == 200

@@ -1,14 +1,11 @@
 from dataclasses import dataclass
-from http import HTTPStatus
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
-from starlette.exceptions import HTTPException as StarletteHTTPException
+from fastapi import Depends, FastAPI
 
+from serverless_emulator.auth import require_bearer, require_control_token
 from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.errors import install_error_handlers
 from serverless_emulator.spec import Spec
-
-PROBLEM_JSON = "application/problem+json"
 
 
 @dataclass
@@ -18,32 +15,33 @@ class EmulatorState:
     spec: Spec | None = None
 
 
-async def _problem(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-    # Task 4 generalizes this into a shared problem+json error handler.
-    return JSONResponse(
-        {
-            "title": HTTPStatus(exc.status_code).phrase,
-            "status": exc.status_code,
-            "detail": str(exc.detail),
-        },
-        status_code=exc.status_code,
-        media_type=PROBLEM_JSON,
-    )
-
-
 def create_api_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
-    app = FastAPI(title="serverless-emulator API", docs_url=None, redoc_url=None, openapi_url=None)
+    # App-level dependencies attach to every route registered afterwards, so future
+    # routers get bearer auth automatically. Unknown paths match no route and 404
+    # before any dependency runs.
+    app = FastAPI(
+        title="serverless-emulator API",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        dependencies=[Depends(require_bearer(config))],
+    )
     app.state.config = config
     app.state.emulator = state
-    # Starlette's handler type takes `Exception`; ty rejects a handler typed with a subclass.
-    app.add_exception_handler(StarletteHTTPException, _problem)  # ty: ignore[invalid-argument-type]
+    install_error_handlers(app)
     return app
 
 
 def create_control_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
-    app = FastAPI(title="serverless-emulator control", docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="serverless-emulator control",
+        docs_url=None,
+        redoc_url=None,
+        dependencies=[Depends(require_control_token(config))],
+    )
     app.state.config = config
     app.state.emulator = state
+    install_error_handlers(app)
 
     @app.get("/_emulator/v1/health")
     async def health() -> dict[str, str]:
