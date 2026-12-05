@@ -9,21 +9,20 @@ from typing import Any
 
 from fastapi import APIRouter, Query, Request, Response
 
-from serverless_emulator.bodies import json_object_body
 from serverless_emulator.errors import ProblemError
 from serverless_emulator.ids import new_id
 from serverless_emulator.management.common import (
     apply_command,
+    command_fields,
     ensure_valid_resource,
     gate,
     get_spec,
     get_store,
     no_content,
-    parse_command,
-    validate_request,
+    request_body,
 )
 from serverless_emulator.management.merge import TEMPLATE_MERGE_TABLE, merge_patch
-from serverless_emulator.management.rules import TEMPLATE_DELETE_BOUND_DETAIL, enforce_rules
+from serverless_emulator.management.rules import enforce_rules
 from serverless_emulator.pagination import MAX_LIMIT, paginate
 from serverless_emulator.store import Store
 
@@ -31,17 +30,19 @@ CREATE_REQUEST = "#/components/schemas/CreateTemplateRequest"
 UPDATE_REQUEST = "#/components/schemas/UpdateTemplateRequest"
 TEMPLATE = "#/components/schemas/Template"
 
-# Mapping-table values for Template fields the spec requires but gives no default for.
-# All are assumed until the conformance probe observes the real values.
-_ASSUMED_DEFAULTS: dict[str, Any] = {
+# Mapping-table values for Template fields the spec requires but gives no default for,
+# as observed live (fixture `template_crud`, observation "template defaults").
+_DEFAULTS: dict[str, Any] = {
     "args": "",
-    "disk": 50,
+    "disk": 0,
     "mounts": {},
     "ports": [],
     "env": {},
     "registry": None,
     "allowedCudaVersions": [],
 }
+# The live default disk 0 breaks the spec's own `Template.disk` minimum of 1.
+TOLERATED_ERRORS = frozenset({"$.disk: 0 is less than the minimum of 1"})
 
 router = APIRouter()
 
@@ -52,9 +53,8 @@ def _not_found() -> ProblemError:
 
 def to_template_resource(stored: dict) -> dict:
     """Project an internal template record onto the `Template` schema."""
-    resource = {**copy.deepcopy(_ASSUMED_DEFAULTS), **copy.deepcopy(stored)}
-    resource["entrypoint"], resource["cmd"] = parse_command(resource["args"])
-    return resource
+    resource = {**copy.deepcopy(_DEFAULTS), **copy.deepcopy(stored)}
+    return {**resource, **command_fields(resource["args"])}
 
 
 def get_template_record(store: Store, template_id: str) -> dict:
@@ -68,13 +68,12 @@ def get_template_record(store: Store, template_id: str) -> dict:
 async def create_template(request: Request, response: Response) -> dict:
     gate(request, response, "management.templates.create")
     spec = get_spec(request)
-    body = await json_object_body(request)
-    validate_request(spec, CREATE_REQUEST, body)
+    body = await request_body(request, spec, CREATE_REQUEST)
     record = spec.apply_defaults(CREATE_REQUEST, body)
     apply_command(record, body)
     enforce_rules(request, response, "template", record, None, body)
     record["id"] = new_id()
-    resource = ensure_valid_resource(spec, TEMPLATE, to_template_resource(record))
+    resource = ensure_valid_resource(spec, TEMPLATE, to_template_resource(record), TOLERATED_ERRORS)
     get_store(request).add("templates", record["id"], record)
     return resource
 
@@ -109,14 +108,15 @@ async def update_template(template_id: str, request: Request, response: Response
     gate(request, response, "management.templates.update")
     spec = get_spec(request)
     store = get_store(request)
-    body = await json_object_body(request)
-    validate_request(spec, UPDATE_REQUEST, body)
+    body = await request_body(request, spec, UPDATE_REQUEST)
     with store.lock:
         previous = get_template_record(store, template_id)
         record = merge_patch(previous, body, TEMPLATE_MERGE_TABLE)
         apply_command(record, body)
         enforce_rules(request, response, "template", record, previous, body)
-        resource = ensure_valid_resource(spec, TEMPLATE, to_template_resource(record))
+        resource = ensure_valid_resource(
+            spec, TEMPLATE, to_template_resource(record), TOLERATED_ERRORS
+        )
         store.templates[template_id] = record
     return resource
 
@@ -127,9 +127,9 @@ async def delete_template(template_id: str, request: Request, response: Response
     store = get_store(request)
     with store.lock:
         get_template_record(store, template_id)
-        # deleteTemplate: "Rejected if the template is ... bound to a serverless endpoint."
-        # Only an endpoint's own bound template is; a `templateId` source was copied.
-        if any(e["bound_template_id"] == template_id for e in store.endpoints.values()):
-            raise ProblemError(400, "Bad Request", TEMPLATE_DELETE_BOUND_DETAIL)
+        # deleteTemplate rejects a template "bound to a serverless endpoint", but an
+        # endpoint's bound template is hidden: never listed, its id never returned. A
+        # `templateId` source is copied, so deleting it succeeds (fixture
+        # `template_delete_bound`); the emulator has no reachable bound template.
         store.remove("templates", template_id)
     return no_content(response)

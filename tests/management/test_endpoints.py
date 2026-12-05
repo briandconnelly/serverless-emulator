@@ -74,12 +74,16 @@ def test_create_queue_endpoint_cpu(client: TestClient, spec: Spec) -> None:
     ]
     assert "gpu" not in created
     assert created["workers"] == {"min": 0, "max": 3, "idleTimeout": 10, "initTimeout": None}
-    assert created["timeout"] == 300000
+    # Probed defaults (fixture endpoint_crud_queue): timeout 0, disk 10; unset ports, env,
+    # registry, entrypoint and cmd omitted; tags, userId and version present.
+    assert created["timeout"] == 0
     assert created["flashboot"] == "OFF"
     assert created["dataCenterIds"] == []
     assert created["networkVolumes"] == []
-    assert (created["args"], created["disk"], created["ports"], created["env"]) == ("", 20, [], {})
-    assert created["registry"] is None
+    assert (created["args"], created["disk"]) == ("", 10)
+    assert not {"ports", "env", "registry", "entrypoint", "cmd"} & created.keys()
+    assert (created["tags"], created["version"]) == ([], 1)
+    assert isinstance(created["userId"], str)
 
 
 def test_create_queue_endpoint_gpu(client: TestClient, spec: Spec) -> None:
@@ -305,13 +309,13 @@ def test_patch_merges_workers(client: TestClient, spec: Spec) -> None:
 
 
 @pytest.mark.parametrize("raw", ["[]", '"x"', "null", ""])
-def test_non_object_body_400(client: TestClient, raw: str) -> None:
+def test_non_object_body_422(client: TestClient, raw: str) -> None:
     created = create(client, GPU_BODY)
     for method, url in (("POST", "/v2/serverless"), ("PATCH", f"/v2/serverless/{created['id']}")):
         response = client.request(
             method, url, content=raw, headers={"content-type": "application/json"}
         )
-        assert_problem(response, 400)
+        assert_problem(response, 422)
 
 
 def test_delete_then_404(client: TestClient) -> None:
@@ -327,15 +331,10 @@ def test_delete_then_404(client: TestClient) -> None:
     assert client.get("/v2/serverless").json()["endpoints"] == []
 
 
-def test_delete_cascades_bound_template(client: TestClient, state: EmulatorState) -> None:
-    created = create(client, GPU_BODY)
-    bound_id = state.store.endpoints[created["id"]]["bound_template_id"]
-    bound = client.get(f"/v2/templates/{bound_id}")
-    assert bound.status_code == 200
-    assert bound.json()["image"] == GPU_BODY["image"]
-    assert bound.json()["serverless"] is True
-    assert client.delete(f"/v2/serverless/{created['id']}").status_code == 204
-    assert client.get(f"/v2/templates/{bound_id}").status_code == 404
+def test_no_bound_template_is_listed(client: TestClient) -> None:
+    # Fixture template_delete_bound: creating endpoints adds no template to the list.
+    create(client, GPU_BODY)
+    assert client.get("/v2/templates").json()["templates"] == []
 
 
 def test_delete_keeps_source_template(client: TestClient) -> None:
@@ -343,6 +342,29 @@ def test_delete_keeps_source_template(client: TestClient) -> None:
     created = create(client, {**GPU_BODY, "templateId": template_id})
     assert client.delete(f"/v2/serverless/{created['id']}").status_code == 204
     assert client.get(f"/v2/templates/{template_id}").status_code == 200
+
+
+def test_template_disk_zero_does_not_fill(client: TestClient) -> None:
+    # Fixture endpoint_crud_queue: a template with the default disk 0 gives disk 10.
+    template_id = create_template(client, {"name": "t", "image": "i", "serverless": True})
+    body = {key: value for key, value in GPU_BODY.items() if key != "image"}
+    assert create(client, {**body, "templateId": template_id})["disk"] == 10
+
+
+def test_deleted_endpoint_name_is_reserved(client: TestClient) -> None:
+    # Observed live, not fixtured: the name stays reserved after delete.
+    detail = (
+        "endpoint template names must be unique. check that you do not already have an "
+        "endpoint with a similar template."
+    )
+    created = create(client, GPU_BODY)
+    assert client.delete(f"/v2/serverless/{created['id']}").status_code == 204
+    assert assert_problem(client.post("/v2/serverless", json=GPU_BODY), 400)["detail"] == detail
+    other = create(client, {**GPU_BODY, "name": "other"})
+    url = f"/v2/serverless/{other['id']}"
+    renamed = client.patch(url, json={"name": GPU_BODY["name"]})
+    assert assert_problem(renamed, 400)["detail"] == detail
+    assert client.patch(url, json={"name": "other", "disk": 20}).status_code == 200
 
 
 def test_conditional_default_not_applied(client: TestClient, spec: Spec) -> None:

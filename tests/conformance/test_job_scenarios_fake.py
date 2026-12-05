@@ -103,7 +103,9 @@ class ScriptedJobs:
         job = _Job(
             endpoint_id,
             body["input"],
-            policy.get("executionTimeout", resource["timeout"]),
+            # An endpoint timeout of 0 (the live default) sets none: the documented
+            # 600000 ms executionTimeout default applies.
+            policy.get("executionTimeout", resource["timeout"] or 600000),
         )
         job_id = f"job-{len(self._jobs) + 1}"
         self._jobs[job_id] = job

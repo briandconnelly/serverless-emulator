@@ -13,6 +13,8 @@ class Store:
     endpoints: dict[str, dict] = field(default_factory=dict)
     # id -> immutable creation sequence number, from a store-wide counter.
     seq: dict[str, int] = field(default_factory=dict)
+    # Names of deleted endpoints, which stay reserved (management.rule.endpoint-name-reserved).
+    reserved_endpoint_names: set[str] = field(default_factory=set)
     lock: threading.RLock = field(default_factory=threading.RLock)
     _counter: int = 0
 
@@ -32,4 +34,5 @@ class Store:
             self.templates.clear()
             self.endpoints.clear()
             self.seq.clear()
+            self.reserved_endpoint_names.clear()
             self._counter = 0

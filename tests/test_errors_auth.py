@@ -96,11 +96,17 @@ AUTH = {"Authorization": "Bearer tok"}
 
 
 @pytest.mark.parametrize("raw", [b"[]", b'"x"', b"null", b"", b"{"])
-def test_non_object_body_400(config: EmulatorConfig, state: EmulatorState, raw: bytes) -> None:
+def test_non_object_body_422(config: EmulatorConfig, state: EmulatorState, raw: bytes) -> None:
+    # Observed live for malformed JSON and `[]` (fixture management_errors); the other
+    # non-object bodies are inferred to match.
     client = TestClient(_api(config, state))
     response = client.post("/t", content=raw, headers=AUTH)
-    body = _assert_problem(response, 400, "Bad Request")
-    assert body["detail"] == "Request body must be a JSON object."
+    body = _assert_problem(response, 422, "Unprocessable Entity")
+    malformed = raw in (b"", b"{")
+    assert body["detail"] == (
+        "Request body is not valid JSON." if malformed else "Request body must be a JSON object."
+    )
+    assert len(body["errors"]) == 1
 
 
 def test_object_body_ok(config: EmulatorConfig, state: EmulatorState) -> None:
@@ -186,7 +192,7 @@ def test_control_app_does_not_require_bearer(state: EmulatorState) -> None:
     assert ok.status_code == 200
 
 
-def test_deeply_nested_json_body_400(config: EmulatorConfig, state: EmulatorState) -> None:
+def test_deeply_nested_json_body_422(config: EmulatorConfig, state: EmulatorState) -> None:
     client = TestClient(_api(config, state))
     response = client.post("/t", content="[" * 100000, headers=AUTH)
-    _assert_problem(response, 400, "Bad Request")
+    _assert_problem(response, 422, "Unprocessable Entity")

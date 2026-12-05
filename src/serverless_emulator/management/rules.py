@@ -18,17 +18,18 @@ from typing import Literal
 from fastapi import Request, Response
 
 from serverless_emulator.errors import ProblemError
-from serverless_emulator.management.common import command_error, gate, parse_command
+from serverless_emulator.management.common import gate, parse_command
 from serverless_emulator.registry import Status, get_feature
 
 type Resource = Literal["template", "endpoint"]
 type Check = Callable[[dict, dict | None, dict], str | None]
 type Trigger = Callable[[dict, dict | None, dict], bool]
 
-# management.rule.template-delete-bound, checked by the DELETE route itself.
-# deleteTemplate's documented 400 description, verbatim.
-TEMPLATE_DELETE_BOUND_DETAIL = (
-    "Template is in use by a pod or serverless endpoint and cannot be deleted"
+# management.rule.endpoint-name-reserved, checked by the endpoint routes (they need the
+# store). The live API's detail, verbatim (observed live, not fixtured).
+ENDPOINT_NAME_RESERVED_DETAIL = (
+    "endpoint template names must be unique. check that you do not already have an "
+    "endpoint with a similar template."
 )
 
 # Registry host of a private Amazon ECR image.
@@ -113,16 +114,12 @@ def _network_volumes_agree(result: dict, previous: dict | None, body: dict) -> s
 
 
 def _args_command_agree(result: dict, previous: dict | None, body: dict) -> str | None:
-    if "args" not in body or command_error(body["args"]):
-        return None  # args-shape reports a malformed args
+    if "args" not in body:
+        return None
     entrypoint, cmd = parse_command(body["args"])
     if body.get("entrypoint", entrypoint) != entrypoint or body.get("cmd", cmd) != cmd:
         return "args and entrypoint/cmd must describe the same command when sent together."
     return None
-
-
-def _args_shape(result: dict, previous: dict | None, body: dict) -> str | None:
-    return command_error(result.get("args", ""))
 
 
 def _excluded_types_sent(result: dict, previous: dict | None, body: dict) -> bool:
@@ -168,9 +165,7 @@ RULES: tuple[Rule, ...] = (
     Rule(_id("cpu-vcpu-power-of-two"), "endpoint", check=_cpu_vcpu_power_of_two),
     Rule(_id("mounts-one-kind"), "endpoint", check=_mounts_one_kind),
     Rule(_id("network-volumes-agree"), "endpoint", check=_network_volumes_agree),
-    # `BaseContainerConfig` is shared, so its rules apply to both resources.
-    Rule(_id("args-shape"), "template", check=_args_shape),
-    Rule(_id("args-shape"), "endpoint", check=_args_shape),
+    # `BaseContainerConfig` is shared, so its rule applies to both resources.
     Rule(_id("args-command-agree"), "template", check=_args_command_agree),
     Rule(_id("args-command-agree"), "endpoint", check=_args_command_agree),
     Rule(_id("gpu-excluded-types-catalog"), "endpoint", trigger=_excluded_types_sent),

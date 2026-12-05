@@ -1,4 +1,7 @@
-"""Spec prose rules (`management.rule.*`): one test per supported rule, plus warnings."""
+"""Spec prose rules (`management.rule.*`): one test per supported rule, plus warnings.
+
+`endpoint-name-reserved` is tested with the endpoints API (tests/management/test_endpoints.py).
+"""
 
 import dataclasses
 
@@ -59,8 +62,8 @@ def test_every_rule_has_registry_row() -> None:
         assert rule.feature_id.startswith("management.rule.")
         get_feature(rule.feature_id)
     rule_rows = {f.id for f in FEATURES if f.id.startswith("management.rule.")}
-    # Every rule row is checked by RULES, except template deletion (checked in DELETE).
-    assert rule_rows - {r.feature_id for r in RULES} == {"management.rule.template-delete-bound"}
+    # Every rule row is checked by RULES, except name reservation (needs the store).
+    assert rule_rows - {r.feature_id for r in RULES} == {"management.rule.endpoint-name-reserved"}
 
 
 # --- CUDA ----------------------------------------------------------------------------
@@ -235,7 +238,7 @@ def test_rule_args_command_agree(client: TestClient, resource: str) -> None:
     assert problem(client.post(url, json=entry)) == detail
     # A read-modify-write client sends back what it received.
     created = client.post(url, json={**base, "args": "python main.py"}).json()
-    echo = {"args": created["args"], "entrypoint": created["entrypoint"], "cmd": created["cmd"]}
+    echo = {key: created[key] for key in ("args", "entrypoint", "cmd") if key in created}
     assert client.patch(f"{url}/{created['id']}", json=echo).status_code == 200
     stale = {"args": "python new.py", "cmd": created["cmd"]}
     assert problem(client.patch(f"{url}/{created['id']}", json=stale)) == detail
@@ -245,31 +248,30 @@ def test_rule_args_command_agree(client: TestClient, resource: str) -> None:
 @pytest.mark.parametrize(
     "args", ['{"foo":1}', '{"cmd":"serve"}', '{"entrypoint":[1]}'], ids=["key", "str", "int"]
 )
-def test_rule_args_shape(client: TestClient, resource: str, args: str) -> None:
+def test_args_of_any_shape_accepted(client: TestClient, resource: str, args: str) -> None:
+    # Fixture management_rules: `{"foo": 1}` is accepted live (no args-shape rule) and
+    # shows neither entrypoint nor cmd.
     base = TEMPLATE if resource == "templates" else GPU_BODY
-    assert problem(client.post(f"/v2/{resource}", json={**base, "args": args})) == (
-        "args must be a shell command string or a JSON object of the form "
-        '{"entrypoint":[...],"cmd":[...]} holding lists of strings.'
-    )
-    unsplittable = problem(client.post(f"/v2/{resource}", json={**base, "args": "echo 'x"}))
-    assert unsplittable == "args is not a valid shell command string."
+    response = client.post(f"/v2/{resource}", json={**base, "args": args})
+    assert response.status_code == 201, response.text
+    assert response.json()["args"] == args
+    assert not {"entrypoint", "cmd"} & response.json().keys()
+    # Unsplittable shell string: whitespace split (inferred, not probed).
+    body = {**base, "name": "unsplittable", "args": "echo 'x"}
+    unsplittable = client.post(f"/v2/{resource}", json=body)
+    assert unsplittable.status_code == 201, unsplittable.text
+    assert unsplittable.json()["cmd"] == ["echo", "'x"]
 
 
 # --- template deletion ---------------------------------------------------------------
 
 
-def test_rule_template_delete_bound(client: TestClient, state: EmulatorState) -> None:
+def test_delete_referenced_source_template(client: TestClient) -> None:
+    # Fixture template_delete_bound: a source template is copied, not bound, so deleting it
+    # while the endpoint exists succeeds.
     source = client.post("/v2/templates", json={**TEMPLATE, "serverless": True}).json()
-    created = create(client, {**GPU_BODY, "templateId": source["id"]})
-    bound_id = state.store.endpoints[created["id"]]["bound_template_id"]
-    detail = "Template is in use by a pod or serverless endpoint and cannot be deleted"
-    assert problem(client.delete(f"/v2/templates/{bound_id}")) == detail
-    assert client.get(f"/v2/templates/{bound_id}").status_code == 200
-    # The source template was copied, not bound.
+    create(client, {**GPU_BODY, "templateId": source["id"]})
     assert client.delete(f"/v2/templates/{source['id']}").status_code == 204
-    # Deleting the endpoint deletes its bound template.
-    assert client.delete(f"/v2/serverless/{created['id']}").status_code == 204
-    assert client.get(f"/v2/templates/{bound_id}").status_code == 404
 
 
 # --- unchecked rules -----------------------------------------------------------------

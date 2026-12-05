@@ -67,14 +67,10 @@ RULE_STEPS = {
         "rule cpu-vcpu-power-of-two: create with vcpuCount 6": "power of two",
         "rule mounts-one-kind: create with network and global volumes": "one kind of volume",
         "rule network-volumes-agree: create with disagreeing networkVolumes": "must agree",
-        "rule args-shape: create template with args of neither shape": "args must be",
         "rule args-command-agree: create template with args disagreeing with cmd": "same command",
     },
     "cuda_patch_conflict": {
         "patch allowedCudaVersions without clearing minCudaVersion": "mutually exclusive",
-    },
-    "template_delete_bound": {
-        "delete bound template while endpoint exists": "in use by a pod or serverless endpoint",
     },
 }
 

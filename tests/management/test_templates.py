@@ -3,6 +3,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from serverless_emulator.management.templates import TOLERATED_ERRORS
 from serverless_emulator.spec import Spec
 
 TEMPLATE = "#/components/schemas/Template"
@@ -35,7 +36,8 @@ def create(client: TestClient, body: dict) -> dict:
 
 
 def assert_valid(spec: Spec, ref: str, instance: object) -> None:
-    assert spec.validate(ref, instance) == []
+    # The live default disk 0 breaks the spec's own minimum (Probed rules).
+    assert set(spec.validate(ref, instance)) <= TOLERATED_ERRORS
 
 
 def test_minimal_template_roundtrip(client: TestClient, spec: Spec) -> None:
@@ -43,11 +45,10 @@ def test_minimal_template_roundtrip(client: TestClient, spec: Spec) -> None:
     assert_valid(spec, TEMPLATE, created)
     assert created["name"] == "t"
     assert created["image"] == "example/worker:1"
-    # Mapping-table values for omitted fields.
+    # Probed values for omitted fields (fixture template_crud).
     assert created["args"] == ""
-    assert created["entrypoint"] == []
-    assert created["cmd"] == []
-    assert created["disk"] == 50
+    assert not {"entrypoint", "cmd"} & created.keys()
+    assert created["disk"] == 0
     assert created["ports"] == []
     assert created["env"] == {}
     assert created["registry"] is None
@@ -81,19 +82,21 @@ def test_maximal_template_roundtrip(client: TestClient, spec: Spec) -> None:
             ["python -u main.py"],
         ),
         ({"args": ""}, "", [], []),
+        # Encoded as a JSON object, not compact (fixture template_crud); Python's default
+        # separators are inferred.
         (
             {"entrypoint": ["/bin/bash", "-c"], "cmd": ["python -u main.py"]},
-            '{"entrypoint":["/bin/bash","-c"],"cmd":["python -u main.py"]}',
+            '{"entrypoint": ["/bin/bash", "-c"], "cmd": ["python -u main.py"]}',
             ["/bin/bash", "-c"],
             ["python -u main.py"],
         ),
         (
             {"cmd": ["serve", "--port", "80"]},
-            '{"cmd":["serve","--port","80"]}',
+            '{"cmd": ["serve", "--port", "80"]}',
             [],
             ["serve", "--port", "80"],
         ),
-        ({"entrypoint": ["/start.sh"]}, '{"entrypoint":["/start.sh"]}', ["/start.sh"], []),
+        ({"entrypoint": ["/start.sh"]}, '{"entrypoint": ["/start.sh"]}', ["/start.sh"], []),
     ],
 )
 def test_command_roundtrip(
@@ -106,7 +109,10 @@ def test_command_roundtrip(
 ) -> None:
     created = create(client, {**MINIMAL, **command})
     assert_valid(spec, TEMPLATE, created)
-    assert (created["args"], created["entrypoint"], created["cmd"]) == (args, entrypoint, cmd)
+    # An empty half is omitted (fixture template_crud).
+    shown = (created["args"], created.get("entrypoint", []), created.get("cmd", []))
+    assert shown == (args, entrypoint, cmd)
+    assert [] not in (created.get("entrypoint"), created.get("cmd"))
     if args.startswith("{"):
         assert json.loads(created["args"]) == json.loads(args)
     assert client.get(f"/v2/templates/{created['id']}").json() == created
@@ -118,13 +124,7 @@ def test_patch_cmd_reencodes_args(client: TestClient) -> None:
     assert response.status_code == 200
     body = response.json()
     assert (body["entrypoint"], body["cmd"]) == (["/start.sh"], ["--fast"])
-    assert body["args"] == '{"entrypoint":["/start.sh"],"cmd":["--fast"]}'
-
-
-def test_unsplittable_args_400(client: TestClient) -> None:
-    response = client.post("/v2/templates", json={**MINIMAL, "args": "echo 'unterminated"})
-    assert response.status_code == 400
-    assert response.headers["content-type"] == PROBLEM
+    assert body["args"] == '{"entrypoint": ["/start.sh"], "cmd": ["--fast"]}'
 
 
 def test_nested_defaults_filled(client: TestClient) -> None:
@@ -155,18 +155,21 @@ def test_create_missing_required_422(client: TestClient) -> None:
 
 
 @pytest.mark.parametrize("raw", ["[]", '"x"', "null", ""])
-def test_non_object_body_400(client: TestClient, raw: str) -> None:
+def test_non_object_body_422(client: TestClient, raw: str) -> None:
     created = create(client, MINIMAL)
     for method, url in (("POST", "/v2/templates"), ("PATCH", f"/v2/templates/{created['id']}")):
         response = client.request(
             method, url, content=raw, headers={"content-type": "application/json"}
         )
-        assert response.status_code == 400, (method, raw)
+        assert response.status_code == 422, (method, raw)
+        # Fixture management_errors: one error for malformed JSON, three for `[]`.
+        if raw in ("", "[]"):
+            assert len(response.json()["errors"]) == (1 if raw == "" else 3), (method, raw)
         assert response.headers["content-type"] == PROBLEM
 
 
 def test_list_paginates(client: TestClient, spec: Spec) -> None:
-    ids = [create(client, {**MINIMAL, "name": f"t{i}"})["id"] for i in range(5)]
+    ids = [create(client, {**MINIMAL, "name": f"t{i}", "disk": 20})["id"] for i in range(5)]
     seen: list[str] = []
     cursor = None
     pages = 0
@@ -190,7 +193,7 @@ def test_list_paginates(client: TestClient, spec: Spec) -> None:
 
 
 def test_list_default_limit_and_bad_cursor(client: TestClient, spec: Spec) -> None:
-    create(client, MINIMAL)
+    create(client, {**MINIMAL, "disk": 20})
     body = client.get("/v2/templates").json()
     assert_valid(spec, LIST, body)
     assert len(body["templates"]) == 1

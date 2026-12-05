@@ -10,7 +10,6 @@ from typing import Any
 
 from fastapi import APIRouter, Query, Request, Response
 
-from serverless_emulator.bodies import json_object_body
 from serverless_emulator.errors import ProblemError
 from serverless_emulator.ids import new_id
 from serverless_emulator.kinds import KINDS, EndpointKind, base_url_for
@@ -18,16 +17,20 @@ from serverless_emulator.management import templates
 from serverless_emulator.management.common import (
     add_warning,
     apply_command,
+    command_fields,
     ensure_valid_resource,
     gate,
     get_spec,
     get_store,
     no_content,
-    parse_command,
-    validate_request,
+    request_body,
 )
 from serverless_emulator.management.merge import ENDPOINT_MERGE_TABLE, merge_patch
-from serverless_emulator.management.rules import enforce_rules, idle_timeout_not_applicable
+from serverless_emulator.management.rules import (
+    ENDPOINT_NAME_RESERVED_DETAIL,
+    enforce_rules,
+    idle_timeout_not_applicable,
+)
 from serverless_emulator.pagination import MAX_LIMIT, paginate
 from serverless_emulator.registry import check_feature
 from serverless_emulator.spec import Spec
@@ -41,15 +44,19 @@ ENDPOINT = "#/components/schemas/Endpoint"
 TEMPLATE_FIELDS = ("image", "args", "disk", "ports", "env", "registry")
 MOUNT_KINDS = ("network", "global", "external")
 
-# Mapping-table values for fields the spec gives no default for. All assumed.
-_ASSUMED_DEFAULTS: dict[str, Any] = {
+# Mapping-table values for fields the spec gives no default for, as observed live
+# (fixture `endpoint_crud_queue`). `ports`, `env` and `registry` are omitted when unset.
+_DEFAULTS: dict[str, Any] = {
     "args": "",
-    "disk": 20,
-    "ports": [],
-    "env": {},
-    "registry": None,
+    "disk": 10,
     "dataCenterIds": [],
 }
+# Omitted from responses at their unset value (observed live).
+_OMITTED_WHEN_UNSET: dict[str, Any] = {"ports": [], "env": {}, "registry": None}
+# Live responses carry these where the spec allows omission (observed live). `userId` is
+# synthetic; `version` stays 1 (whether edits bump it was not probed).
+EMULATOR_USER_ID = "user_emulator"
+_FIXED_FIELDS: dict[str, Any] = {"tags": [], "userId": EMULATOR_USER_ID, "version": 1}
 
 # GB of memory per vCPU, from https://docs.runpod.io/sdk/configuration/cpu-types.
 CPU_MEMORY_GB_PER_VCPU = {"cpu3c": 2, "cpu3g": 4, "cpu5c": 2}
@@ -68,11 +75,14 @@ def _memory_gb(cpu: dict) -> int:
     return cpu["vcpuCount"] * per_vcpu
 
 
+def _is_unset(field: str, value: object) -> bool:
+    return field in _OMITTED_WHEN_UNSET and value == _OMITTED_WHEN_UNSET[field]
+
+
 def to_endpoint_resource(stored: dict, base_url: str) -> dict:
     """Project an internal endpoint record onto the `Endpoint` schema."""
-    record = {**copy.deepcopy(_ASSUMED_DEFAULTS), **copy.deepcopy(stored)}
+    record = {**copy.deepcopy(_DEFAULTS), **copy.deepcopy(stored)}
     kind = KINDS[record["type"]]
-    entrypoint, cmd = parse_command(record["args"])
     stored_mounts = record.get("mounts", {})
     mounts = {name: stored_mounts.get(name, []) for name in MOUNT_KINDS}
     workers = {
@@ -89,9 +99,12 @@ def to_endpoint_resource(stored: dict, base_url: str) -> dict:
         "name": record["name"],
         "type": record["type"],
         "requestUrls": kind.request_urls(base_url, record["id"]),
-        **{field: record[field] for field in TEMPLATE_FIELDS if field in record},
-        "entrypoint": entrypoint,
-        "cmd": cmd,
+        **{
+            field: record[field]
+            for field in TEMPLATE_FIELDS
+            if field in record and not _is_unset(field, record[field])
+        },
+        **command_fields(record["args"]),
         "workers": workers,
         "scaling": record["scaling"],
         "dataCenterIds": record["dataCenterIds"],
@@ -100,6 +113,7 @@ def to_endpoint_resource(stored: dict, base_url: str) -> dict:
         "timeout": record["timeout"],
         "flashboot": record["flashboot"],
         "createdAt": record["createdAt"],
+        **copy.deepcopy(_FIXED_FIELDS),
     }
     if "gpu" in record:
         resource["gpu"] = {"allowedCudaVersions": [], "minCudaVersion": None, **record["gpu"]}
@@ -130,7 +144,9 @@ def _source_template(store: Store, template_id: str) -> dict:
 def _apply_template(record: dict, body: dict, template: dict) -> None:
     """Fill container settings absent from `body` with the template's; merge `env`."""
     for field in TEMPLATE_FIELDS:
-        if field not in body:
+        # A template's default disk 0 does not fill: an endpoint from such a template
+        # shows the endpoint default (observed live, `endpoint_crud_queue`).
+        if field not in body and not (field == "disk" and template["disk"] == 0):
             record[field] = copy.deepcopy(template[field])
     record["env"] = {**template["env"], **body.get("env", {})}
 
@@ -160,34 +176,11 @@ def _catalog_warnings(request: Request, response: Response, body: dict) -> None:
             )
 
 
-def _bound_template_name(record: dict) -> str:
-    return f"{record['name']} (endpoint {record['id']})"
-
-
-def _bound_template(spec: Spec, record: dict, template_id: str) -> dict:
-    """The template bound to an endpoint, holding its container settings."""
-    container = {
-        field: copy.deepcopy(record[field]) for field in TEMPLATE_FIELDS if field in record
-    }
-    template = spec.apply_defaults(
-        templates.CREATE_REQUEST,
-        {"name": _bound_template_name(record), **container, "serverless": True},
-    )
-    template["id"] = template_id
-    return template
-
-
-def _sync_bound_template(store: Store, record: dict) -> None:
-    """Keep the bound template's name and container settings in step with the endpoint."""
-    bound = store.templates.get(record["bound_template_id"])
-    if bound is None:
-        return
-    bound["name"] = _bound_template_name(record)
-    for field in TEMPLATE_FIELDS:
-        if field in record:
-            bound[field] = copy.deepcopy(record[field])
-        else:
-            bound.pop(field, None)  # cleared on the endpoint
+def _check_name_reserved(store: Store, record: dict, previous: dict | None) -> None:
+    """A deleted endpoint's name stays reserved (observed live, not fixtured)."""
+    renamed = previous is None or record["name"] != previous["name"]
+    if renamed and record["name"] in store.reserved_endpoint_names:
+        raise ProblemError(400, "Bad Request", ENDPOINT_NAME_RESERVED_DETAIL)
 
 
 def _resource(request: Request, spec: Spec, record: dict) -> dict:
@@ -206,14 +199,16 @@ def _get_record(store: Store, endpoint_id: str) -> dict:
 async def create_endpoint(request: Request, response: Response) -> dict:
     spec = get_spec(request)
     store = get_store(request)
-    body = await json_object_body(request)
-    validate_request(spec, CREATE_REQUEST, body)
+    body = await request_body(request, spec, CREATE_REQUEST)
     kind = _resolve_kind(request, body["type"])
     gate(request, response, kind.feature_id)
 
     # Child defaults of `workers` apply even when the object is omitted.
     record = spec.apply_defaults(CREATE_REQUEST, {"workers": {}, **body})
+    if "timeout" not in body:
+        record["timeout"] = 0  # observed live; the spec's default is 300000
     with store.lock:
+        _check_name_reserved(store, record, None)
         template_id = record.pop("templateId", None)
         if template_id is not None:
             template = _source_template(store, template_id)
@@ -226,12 +221,9 @@ async def create_endpoint(request: Request, response: Response) -> dict:
         enforce_rules(request, response, "endpoint", record, None, body)
         record["id"] = new_id()
         record["createdAt"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        record["bound_template_id"] = new_id()
         _catalog_warnings(request, response, body)
         resource = _resource(request, spec, record)
         store.add("endpoints", record["id"], record)
-        bound = _bound_template(spec, record, record["bound_template_id"])
-        store.add("templates", bound["id"], bound)
     return resource
 
 
@@ -273,8 +265,7 @@ async def update_endpoint(endpoint_id: str, request: Request, response: Response
     gate(request, response, "management.endpoints.update")
     spec = get_spec(request)
     store = get_store(request)
-    body = await json_object_body(request)
-    validate_request(spec, UPDATE_REQUEST, body)
+    body = await request_body(request, spec, UPDATE_REQUEST)
     with store.lock:
         previous = _get_record(store, endpoint_id)
         patch = copy.deepcopy(body)
@@ -286,10 +277,10 @@ async def update_endpoint(endpoint_id: str, request: Request, response: Response
         apply_command(record, body)
         _apply_network_volumes(record, body)
         enforce_rules(request, response, "endpoint", record, previous, body)
+        _check_name_reserved(store, record, previous)
         _catalog_warnings(request, response, body)
         resource = _resource(request, spec, record)
         store.endpoints[endpoint_id] = record
-        _sync_bound_template(store, record)
     return resource
 
 
@@ -300,7 +291,5 @@ async def delete_endpoint(endpoint_id: str, request: Request, response: Response
     with store.lock:
         record = _get_record(store, endpoint_id)
         store.remove("endpoints", endpoint_id)
-        # Cascade to the endpoint's bound template only (mapping table), never to a
-        # template referenced by `templateId`.
-        store.remove("templates", record["bound_template_id"])
+        store.reserved_endpoint_names.add(record["name"])
     return no_content(response)

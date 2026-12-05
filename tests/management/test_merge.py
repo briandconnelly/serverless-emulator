@@ -6,7 +6,6 @@ from collections.abc import Iterator
 import pytest
 from fastapi.testclient import TestClient
 
-from serverless_emulator.app import EmulatorState
 from serverless_emulator.management.merge import (
     ENDPOINT_MERGE_TABLE,
     TEMPLATE_MERGE_TABLE,
@@ -253,21 +252,15 @@ def test_patch_network_volumes_detach(client: TestClient) -> None:
 def test_patch_endpoint_command_clears(client: TestClient) -> None:
     created = create_endpoint(client, {**GPU_BODY, "entrypoint": ["/start.sh"], "cmd": ["--fast"]})
     body = patch_endpoint(client, created["id"], {"cmd": []})
-    assert (body["args"], body["entrypoint"], body["cmd"]) == (
-        '{"entrypoint":["/start.sh"]}',
+    # A cleared half is omitted from the response (fixture template_crud).
+    assert (body["args"], body["entrypoint"], "cmd" in body) == (
+        '{"entrypoint": ["/start.sh"]}',
         ["/start.sh"],
-        [],
+        False,
     )
     body = patch_endpoint(client, created["id"], {"args": ""})
-    assert (body["args"], body["entrypoint"], body["cmd"]) == ("", [], [])
-
-
-def test_patch_rename_renames_bound_template(client: TestClient, state: EmulatorState) -> None:
-    created = create_endpoint(client, GPU_BODY)
-    patch_endpoint(client, created["id"], {"name": "renamed"})
-    bound_id = state.store.endpoints[created["id"]]["bound_template_id"]
-    bound = client.get(f"/v2/templates/{bound_id}").json()
-    assert bound["name"] == f"renamed (endpoint {created['id']})"
+    assert body["args"] == ""
+    assert not {"entrypoint", "cmd"} & body.keys()
 
 
 # --- template PATCH ------------------------------------------------------------------
@@ -279,6 +272,7 @@ def test_template_patch_merge(client: TestClient, spec: Spec) -> None:
         json={
             "name": "t",
             "image": "example/worker:1",
+            "disk": 20,  # the default 0 fails the spec's own minimum (see Probed rules)
             "env": {"A": "1", "B": "2"},
             "mounts": {"persistent": {"size": 20, "path": "/workspace"}},
             "allowedCudaVersions": ["12.8"],
@@ -314,14 +308,17 @@ def test_template_patch_command_clears(client: TestClient) -> None:
         },
     ).json()
     body = patch_template(client, created["id"], {"cmd": []})
-    assert (body["args"], body["entrypoint"], body["cmd"]) == (
-        '{"entrypoint":["/start.sh"]}',
+    assert (body["args"], body["entrypoint"], "cmd" in body) == (
+        '{"entrypoint": ["/start.sh"]}',
         ["/start.sh"],
-        [],
+        False,
     )
     body = patch_template(client, created["id"], {"entrypoint": []})
-    assert (body["args"], body["entrypoint"], body["cmd"]) == ("", [], [])
+    assert body["args"] == ""
+    assert not {"entrypoint", "cmd"} & body.keys()
     body = patch_template(client, created["id"], {"args": "python main.py"})
     assert body["cmd"] == ["python", "main.py"]
+    assert "entrypoint" not in body
     body = patch_template(client, created["id"], {"args": ""})
-    assert (body["args"], body["entrypoint"], body["cmd"]) == ("", [], [])
+    assert body["args"] == ""
+    assert not {"entrypoint", "cmd"} & body.keys()

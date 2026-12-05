@@ -5,6 +5,7 @@ import shlex
 
 from fastapi import Request, Response
 
+from serverless_emulator.bodies import json_body
 from serverless_emulator.errors import ProblemError
 from serverless_emulator.registry import check_feature
 from serverless_emulator.spec import Spec
@@ -47,36 +48,44 @@ def gate(request: Request, response: Response, feature_id: str) -> None:
         add_warning(response, warning)
 
 
-def validate_request(spec: Spec, ref: str, body: dict) -> None:
+async def request_body(request: Request, spec: Spec, ref: str) -> dict:
+    """The request's JSON body, validated against `ref` (an object schema); else a 422.
+
+    A non-object body fails the schema like any other invalid body, which gives the error
+    count the live API shows for `[]` (fixture `management_errors`).
+    """
+    body = await json_body(request)
     errors = spec.validate(ref, body)
     if errors:
         raise ProblemError(
             422, "Unprocessable Entity", "Request failed schema validation.", errors=errors
         )
+    assert isinstance(body, dict), f"{ref} admits only objects"
+    return body
 
 
-def ensure_valid_resource(spec: Spec, ref: str, resource: dict) -> dict:
-    """Return `resource`, or fail with a 500 if the emulator built an invalid one."""
-    if spec.validate(ref, resource):
+def ensure_valid_resource(
+    spec: Spec, ref: str, resource: dict, tolerated: frozenset[str] = frozenset()
+) -> dict:
+    """Return `resource`, or fail with a 500 if the emulator built an invalid one.
+
+    `tolerated` lists validation errors the live API itself produces (probed rules).
+    """
+    if set(spec.validate(ref, resource)) - tolerated:
         name = ref.rsplit("/", 1)[-1]
         raise ProblemError(500, "Internal Server Error", f"emulator produced an invalid {name}")
     return resource
 
 
-ARGS_OBJECT_DETAIL = (
-    "args must be a shell command string or a JSON object of the form "
-    '{"entrypoint":[...],"cmd":[...]} holding lists of strings.'
-)
-ARGS_SHELL_DETAIL = "args is not a valid shell command string."
+def _string_list(value: object) -> list[str]:
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return value
+    return []
 
 
-def _is_string_list(value: object) -> bool:
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
-
-
-def _parse_command(args: str) -> tuple[list[str], list[str]] | str:
-    """`(entrypoint, cmd)` for `args`, or the 400 detail if `args` has neither accepted
-    shape (`BaseContainerConfig.args`: "Two shapes are accepted")."""
+def parse_command(args: str) -> tuple[list[str], list[str]]:
+    """Deconstruct stored `args` into `(entrypoint, cmd)`. Never rejects (see the
+    Template mapping table): the live API stores args of any shape."""
     if not args:
         return [], []
     try:
@@ -84,35 +93,28 @@ def _parse_command(args: str) -> tuple[list[str], list[str]] | str:
     except ValueError:
         parsed = None
     if isinstance(parsed, dict):
-        # Any JSON object is meant as the object shape, never as a shell string (assumed).
-        parts = [parsed.get("entrypoint", []), parsed.get("cmd", [])]
-        if set(parsed) <= {"entrypoint", "cmd"} and all(map(_is_string_list, parts)):
-            return parts[0], parts[1]
-        return ARGS_OBJECT_DETAIL
-    # A bare shell string is CMD, split into arguments.
+        # Any JSON object is the object shape. Observed live: `{"foo": 1}` is accepted
+        # and shows neither entrypoint nor cmd (fixture `management_rules`).
+        return _string_list(parsed.get("entrypoint")), _string_list(parsed.get("cmd"))
+    # A bare shell string is CMD, split into arguments (observed live).
     try:
         return [], shlex.split(args)
     except ValueError:
-        return ARGS_SHELL_DETAIL
+        return [], args.split()  # unsplittable (e.g. an open quote): inferred, not probed
 
 
-def command_error(args: str) -> str | None:
-    """The 400 detail for `args` of neither accepted shape, else None."""
-    parsed = _parse_command(args)
-    return parsed if isinstance(parsed, str) else None
-
-
-def parse_command(args: str) -> tuple[list[str], list[str]]:
-    """Deconstruct stored `args` into `(entrypoint, cmd)`."""
-    parsed = _parse_command(args)
-    if isinstance(parsed, str):
-        raise ProblemError(400, "Bad Request", parsed)
-    return parsed
+def command_fields(args: str) -> dict[str, list[str]]:
+    """`entrypoint` and `cmd` as a resource shows them: each omitted when empty
+    (observed live, fixture `template_crud`)."""
+    entrypoint, cmd = parse_command(args)
+    return {key: value for key, value in (("entrypoint", entrypoint), ("cmd", cmd)) if value}
 
 
 def _encode_command(entrypoint: list[str], cmd: list[str]) -> str:
+    # A JSON object, but not compact JSON (observed live); the exact separators are
+    # masked in the fixture, so Python's defaults are inferred.
     command = {key: value for key, value in (("entrypoint", entrypoint), ("cmd", cmd)) if value}
-    return json.dumps(command, separators=(",", ":")) if command else ""
+    return json.dumps(command) if command else ""
 
 
 def apply_command(record: dict, body: dict) -> None:

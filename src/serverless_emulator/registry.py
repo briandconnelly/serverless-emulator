@@ -49,9 +49,9 @@ _JOB_OPERATIONS = {
     "health": "the endpoint /health operation",
 }
 
-# Spec prose rules (management/rules.py; docs/design.md "Management prose rules"). The
-# ignored rows need Runpod's catalog or account state: the request is accepted with a
-# warning, never rejected with 501, because only a check is skipped.
+# Spec prose rules and observed rules (management/rules.py; docs/design.md "Management
+# prose rules"). The ignored rows need Runpod's catalog or account state: the request is
+# accepted with a warning, never rejected with 501, because only a check is skipped.
 _MANAGEMENT_RULES = (
     (
         "compute-exactly-one",
@@ -80,11 +80,11 @@ _MANAGEMENT_RULES = (
         "rejecting mounts.network that disagrees with networkVolumes",
         Status.SUPPORTED,
     ),
-    ("args-shape", "rejecting args of neither accepted shape", Status.SUPPORTED),
     ("args-command-agree", "rejecting args that disagree with entrypoint or cmd", Status.SUPPORTED),
+    # Observed live, not in the spec: a deleted endpoint's name stays reserved.
     (
-        "template-delete-bound",
-        "rejecting deletion of a template bound to an endpoint",
+        "endpoint-name-reserved",
+        "rejecting an endpoint name that a deleted endpoint used",
         Status.SUPPORTED,
     ),
     (
