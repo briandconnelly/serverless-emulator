@@ -1,4 +1,5 @@
 import json
+import re
 import stat
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ from conformance.run import (
     run_scenario,
     write_cleanup_report,
 )
-from conformance.scenarios import SCENARIOS, Recorder, Scenario, ScenarioContext
+from conformance.scenarios import SCENARIOS, Recorder, Scenario, ScenarioContext, _Run
 from conformance.targets import Api, EmulatorTarget, Target
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
@@ -162,6 +163,59 @@ def test_cleanup_sweeps_creates_without_an_id(config: EmulatorConfig, state: Emu
     assert [(f.kind, f.name, f.resource_id) for f in failures] == [
         ("template", "conformance-s-missing", None)
     ]
+
+
+def test_resource_names_carry_a_per_run_token(config: EmulatorConfig, state: EmulatorState) -> None:
+    def names_sent(ctx: ScenarioContext) -> list[str]:
+        target = EmulatorTarget(TestClient(create_api_app(config, state)))
+        run = _Run("s", target, Recorder(frozenset(), {}), ctx)
+        return [run.resource_name(), run.resource_name("a")]
+
+    first, second = ScenarioContext(handler_image="i"), ScenarioContext(handler_image="i")
+    assert first.token != second.token
+    assert re.fullmatch(r"[0-9a-f]{6,8}", first.token)
+    names = names_sent(first)
+    assert names == [f"conformance-s-{first.token}", f"conformance-s-{first.token}-a"]
+    assert not set(names) & set(names_sent(second))
+
+
+def test_sweep_ignores_same_prefix_names_it_did_not_send(
+    config: EmulatorConfig, state: EmulatorState
+) -> None:
+    target = EmulatorTarget(TestClient(create_api_app(config, state)))
+    ctx = ScenarioContext(handler_image="i")
+    mine = f"conformance-s-{ctx.token}"
+    _create_template(target, mine)  # as if the 2xx had carried no id
+    _create_template(target, "conformance-s-0badc0de")  # an earlier run's: left alone
+    ctx.attempted.append(("template", mine))
+
+    assert cleanup(target, ctx, "conformance-s") == []
+    assert [t["name"] for t in state.store.templates.values()] == ["conformance-s-0badc0de"]
+
+
+def test_fixtures_never_hold_the_run_token(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    allowed_keys, literals = spec_allowlist(spec.document)
+    tokens: list[str] = []
+
+    def scenario(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+        tokens.append(ctx.token)
+        run = _Run("t", target, rec, ctx)
+        run.template("create template")
+
+    result = run_scenario(
+        EmulatorTarget(TestClient(create_api_app(config, state))),
+        Scenario("t", "management", scenario, "free"),
+        handler_image="i",
+        allowed_keys=allowed_keys,
+        literals=literals,
+        source="serverless-emulator",
+    )
+
+    assert result.error is None
+    assert result.fixture is not None
+    assert tokens[0] not in json.dumps(result.fixture)
 
 
 def test_cleanup_failures_hide_ids_but_report_file_has_them(

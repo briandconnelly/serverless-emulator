@@ -27,7 +27,7 @@ uv run python -m conformance.run --promote NAME ...
 - Every created endpoint, then every created template, is deleted when a scenario ends,
   whether it passed, failed or was interrupted with Ctrl-C. A sweep then lists templates
   and endpoints and deletes untracked ones carrying a `conformance-<scenario>` name this
-  run sent, which covers a create whose id never arrived (a 2xx without an id, a timeout).
+  run sent (exact names only, never by prefix alone), which covers a create whose id never arrived (a 2xx without an id, a timeout).
   Anything still left is printed as `CLEANUP FAILED, delete by hand: <kind> <synthetic
   name>: <reason>` (never a real id), the real ids are written to an owner-only
   `cleanup-failures-<time>.txt` in the raw dir whose path is printed, and the run exits
@@ -96,7 +96,10 @@ Polling is bounded (`ScenarioContext.poll`, 120 s by default; 900 s for a cold s
 Management scenarios use `workers.max` 0, so no worker runs or bills. Job scenarios
 create a CPU endpoint (`cpu3c`, 2 vCPU, `workers.max` 1, or 0 for the scenarios marked
 free) from a template using `CONFORMANCE_HANDLER_IMAGE`; most first run one unrecorded echo job to wait out the
-cold start. Names are `conformance-<scenario>[-suffix]`; inputs are synthetic.
+cold start. Names are `conformance-<scenario>-<token>[-suffix]`, where `<token>` is a random hex
+token chosen per scenario run (the real API reserves a deleted endpoint's name, so a repeated name
+would fail the next run's create; fixtures mask names, so the token is never recorded);
+inputs are synthetic.
 
 | Scenario | Surface | `live_cost` |
 |---|---|---|

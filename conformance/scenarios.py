@@ -11,6 +11,7 @@ synthetic. See conformance/README.md for the scenario list.
 
 import json
 import re
+import secrets
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -197,6 +198,10 @@ class ScenarioContext:
     # or a request that failed after it was sent (e.g. a client timeout).
     untracked: list[tuple[str, str]] = field(default_factory=list)
     checkpoints: list[tuple[str, bool]] = field(default_factory=list)
+    # Per-run token in every name this run sends: the real API keeps a deleted endpoint's
+    # name reserved, so a repeated name fails the next run's create. Recorded fixtures
+    # mask names, so the token never reaches them.
+    token: str = field(default_factory=lambda: secrets.token_hex(4))
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
 
@@ -265,7 +270,8 @@ class _Run:
         self.ctx = ctx
 
     def resource_name(self, suffix: str = "") -> str:
-        return f"conformance-{self.name}{'-' + suffix if suffix else ''}"
+        """`conformance-<scenario>-<token>[-<suffix>]`, unique to this run."""
+        return f"conformance-{self.name}-{self.ctx.token}{'-' + suffix if suffix else ''}"
 
     def call(
         self,
