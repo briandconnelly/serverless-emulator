@@ -192,6 +192,17 @@ def test_control_app_does_not_require_bearer(state: EmulatorState) -> None:
     assert ok.status_code == 200
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [b'{"a": NaN}', b'{"a": Infinity}', b'{"a": -Infinity}', b'{"a": 1e400}', b'{"a": [1e999]}'],
+)
+def test_non_finite_json_is_422(api_client: TestClient, raw: bytes) -> None:
+    response = api_client.post("/v2/templates", content=raw, headers=AUTH)
+    body = _assert_problem(response, 422, "Unprocessable Entity")
+    assert body["detail"] == "Request body is not valid JSON."
+    assert len(body["errors"]) == 1
+
+
 def test_deeply_nested_json_body_422(config: EmulatorConfig, state: EmulatorState) -> None:
     client = TestClient(_api(config, state))
     response = client.post("/t", content="[" * 100000, headers=AUTH)

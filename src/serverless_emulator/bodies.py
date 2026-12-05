@@ -1,4 +1,5 @@
 import json
+import math
 
 from fastapi import Request
 
@@ -10,10 +11,27 @@ from serverless_emulator.errors import ProblemError
 _UNPROCESSABLE = "Unprocessable Entity"
 
 
+def _reject_constant(name: str) -> object:
+    raise ValueError(f"non-finite number: {name}")
+
+
+def _parse_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite number: {text}")
+    return value
+
+
 async def json_body(request: Request) -> object:
-    """Parse the request body as JSON of any type; malformed JSON is a 422."""
+    """Parse the request body as JSON of any type; malformed JSON is a 422.
+
+    Non-finite numbers (`NaN`, `Infinity`, `-Infinity`, or a float that overflows to `inf`)
+    are not JSON and are treated as malformed.
+    """
     try:
-        return json.loads(await request.body())
+        return json.loads(
+            await request.body(), parse_constant=_reject_constant, parse_float=_parse_float
+        )
     except (ValueError, RecursionError):  # ValueError covers JSONDecodeError, UnicodeDecodeError
         raise ProblemError(
             422,
