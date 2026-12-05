@@ -1,11 +1,23 @@
+import json
+import stat
+from pathlib import Path
+from typing import Any
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from conformance.normalize import redact_check, spec_allowlist
-from conformance.run import REPO, ScenarioResult, main, run_scenario
-from conformance.scenarios import SCENARIOS, Recorder
-from conformance.targets import EmulatorTarget
+from conformance.run import (
+    REPO,
+    ScenarioResult,
+    cleanup,
+    main,
+    run_scenario,
+    write_cleanup_report,
+)
+from conformance.scenarios import SCENARIOS, Recorder, Scenario, ScenarioContext
+from conformance.targets import Api, EmulatorTarget, Target
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.spec import Spec
@@ -113,6 +125,93 @@ def test_unlisted_literals_report_only_label_like_values() -> None:
     rec.step("t", httpx.Response(200, json={"status": "free text with abc123"}), "GET", "/v2/x")
     # URLs, ids and free text never reach the console.
     assert rec.unlisted_literals() == {("status", "IN_LIMBO")}
+
+
+class _FailingDeletes:
+    """Passes requests through, except that every DELETE answers 500."""
+
+    name = "failing-deletes"
+
+    def __init__(self, inner: EmulatorTarget) -> None:
+        self._inner = inner
+
+    def request(self, api: Api, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        if method == "DELETE":
+            return httpx.Response(500, json={})
+        return self._inner.request(api, method, path, **kwargs)
+
+
+def _create_template(target: EmulatorTarget, name: str) -> str:
+    response = target.request(
+        "management", "POST", "/v2/templates", json={"name": name, "image": "i"}
+    )
+    return response.json()["id"]
+
+
+def test_cleanup_sweeps_creates_without_an_id(config: EmulatorConfig, state: EmulatorState) -> None:
+    target = EmulatorTarget(TestClient(create_api_app(config, state)))
+    _create_template(target, "conformance-s")  # as if the 2xx had carried no id
+    _create_template(target, "conformance-other")  # not this run's: left alone
+    ctx = ScenarioContext(handler_image="i")
+    ctx.attempted += [("template", "conformance-s"), ("template", "conformance-s-missing")]
+    ctx.untracked += [("template", "conformance-s"), ("template", "conformance-s-missing")]
+
+    failures = cleanup(target, ctx, "conformance-s")
+
+    assert [t["name"] for t in state.store.templates.values()] == ["conformance-other"]
+    assert [(f.kind, f.name, f.resource_id) for f in failures] == [
+        ("template", "conformance-s-missing", None)
+    ]
+
+
+def test_cleanup_failures_hide_ids_but_report_file_has_them(
+    config: EmulatorConfig, state: EmulatorState, tmp_path: Path
+) -> None:
+    inner = EmulatorTarget(TestClient(create_api_app(config, state)))
+    template_id = _create_template(inner, "conformance-s")
+    ctx = ScenarioContext(handler_image="i")
+    ctx.created.append(("template", template_id))
+    ctx.names[template_id] = "conformance-s"
+
+    (failure,) = cleanup(_FailingDeletes(inner), ctx, "conformance-s")
+
+    assert str(failure) == "template conformance-s: HTTP 500"
+    assert template_id not in str(failure)
+    report = write_cleanup_report(tmp_path, [failure])
+    assert stat.S_IMODE(report.stat().st_mode) == 0o600
+    assert f"template\t{template_id}\tconformance-s\tHTTP 500" in report.read_text()
+
+
+def test_interrupted_scenario_still_cleans_up(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    def interrupted(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+        body = {"name": "conformance-x", "image": "i"}
+        assert target.request("management", "POST", "/v2/templates", json=body).status_code == 201
+        ctx.attempted.append(("template", "conformance-x"))
+        ctx.untracked.append(("template", "conformance-x"))
+        raise KeyboardInterrupt
+
+    allowed_keys, literals = spec_allowlist(spec.document)
+    result = run_scenario(
+        EmulatorTarget(TestClient(create_api_app(config, state))),
+        Scenario("x", "management", interrupted, "free"),
+        handler_image="i",
+        allowed_keys=allowed_keys,
+        literals=literals,
+        source="serverless-emulator",
+    )
+    assert result.interrupted
+    assert result.cleanup_failures == []
+    assert state.store.templates == {}
+
+
+def test_promote_accepts_only_scenario_names(tmp_path: Path) -> None:
+    assert main(["--promote", "../../etc/passwd", "--raw-dir", str(tmp_path)]) == 2
+    (tmp_path / "template_crud.json").write_text(
+        json.dumps({"scenario": "management_errors", "source": "public Runpod API", "steps": []})
+    )
+    assert main(["--promote", "template_crud", "--raw-dir", str(tmp_path)]) == 2
 
 
 def test_cli_refuses_raw_dir_inside_checkout_and_unflagged_slow_scenarios() -> None:

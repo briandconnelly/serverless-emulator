@@ -22,10 +22,16 @@ uv run python -m conformance.run --promote NAME ...
 - Fixtures are written to `--raw-dir` (default `~/.cache/serverless-emulator/conformance-raw/`),
   which must be outside the checkout. `--promote` is the only code path that writes
   `fixtures/`, and only promotes fixtures recorded against real Runpod.
+- `--promote NAME` accepts only scenario names, and the raw file's `scenario` must match.
 - `redact_check` runs before every write, raw or promoted.
 - Every created endpoint, then every created template, is deleted when a scenario ends,
-  whether it passed or not. Anything that could not be deleted is printed as
-  `CLEANUP FAILED, delete by hand: ...` and the run exits non-zero.
+  whether it passed, failed or was interrupted with Ctrl-C. A sweep then lists templates
+  and endpoints and deletes untracked ones carrying a `conformance-<scenario>` name this
+  run sent, which covers a create whose id never arrived (a 2xx without an id, a timeout).
+  Anything still left is printed as `CLEANUP FAILED, delete by hand: <kind> <synthetic
+  name>: <reason>` (never a real id), the real ids are written to an owner-only
+  `cleanup-failures-<time>.txt` in the raw dir whose path is printed, and the run exits
+  non-zero.
 - Without `--scenario`, every scenario except the slow ones runs. Slow scenarios
   (`run_retention`) need `--include-slow`, also when named.
 - The job scenarios answer 501 on the emulator until the job API exists (Plan 2).
@@ -88,8 +94,8 @@ Polling is bounded (`ScenarioContext.poll`, 120 s by default; 900 s for a cold s
 ## Scenarios
 
 Management scenarios use `workers.max` 0, so no worker runs or bills. Job scenarios
-create a CPU endpoint (`cpu3c`, 2 vCPU, `workers.max` 1 unless stated) from a template
-using `CONFORMANCE_HANDLER_IMAGE`; most first run one unrecorded echo job to wait out the
+create a CPU endpoint (`cpu3c`, 2 vCPU, `workers.max` 1, or 0 for the scenarios marked
+free) from a template using `CONFORMANCE_HANDLER_IMAGE`; most first run one unrecorded echo job to wait out the
 cold start. Names are `conformance-<scenario>[-suffix]`; inputs are synthetic.
 
 | Scenario | Surface | `live_cost` |
@@ -146,7 +152,7 @@ in the `management_rules` scenario, except `cuda-exclusive` on PATCH
 | `management.rule.network-volumes-agree` | `management_rules:rule network-volumes-agree: create with disagreeing networkVolumes` |
 | `management.rule.args-shape` | `management_rules:rule args-shape: create template with args of neither shape` (recorded only: the design marks the trigger assumed) |
 | `management.rule.args-command-agree` | `management_rules:rule args-command-agree: create template with args disagreeing with cmd` |
-| `management.rule.template-delete-bound` | `template_delete_bound:delete bound template while endpoint exists` (only present when a bound template was discovered) |
+| `management.rule.template-delete-bound` | `template_delete_bound:delete referenced source template while endpoint exists` (always present), `template_delete_bound:delete bound template while endpoint exists` (only present when a bound template was discovered) |
 
 `tests/conformance/test_harness_offline.py::test_rule_steps_hit_their_rule` checks that
 each rule step provokes that rule's 400 on the emulator, not some other rejection.

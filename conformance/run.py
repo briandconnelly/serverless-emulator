@@ -42,34 +42,105 @@ DEFAULT_EMULATOR_URL = "http://localhost:8000"
 DEFAULT_EMULATOR_IMAGE = "conformance-handler:dev"
 
 
+@dataclass(frozen=True)
+class CleanupFailure:
+    """A resource the run may have left behind. `str()` shows no real id: printed output
+    can end up in transcripts, so ids go only to the 0600 file `write_cleanup_report`
+    writes."""
+
+    kind: str
+    name: str  # synthetic, e.g. conformance-<scenario>[-suffix]
+    reason: str
+    resource_id: str | None = None
+
+    def __str__(self) -> str:
+        return f"{self.kind} {self.name}: {self.reason}"
+
+
 @dataclass
 class ScenarioResult:
     name: str
     fixture: dict | None = None
     error: str | None = None
+    interrupted: bool = False
     checkpoints: list[tuple[str, bool]] = field(default_factory=list)
-    cleanup_failures: list[str] = field(default_factory=list)
+    cleanup_failures: list[CleanupFailure] = field(default_factory=list)
     unlisted_literals: set[tuple[str, str]] = field(default_factory=set)
     # Unnormalized responses, in memory only (tests inspect them); never written.
     raw_steps: list[RawStep] = field(default_factory=list)
 
 
-def cleanup(target: Target, created: Sequence[tuple[str, str]]) -> list[str]:
-    """Delete created endpoints, then templates, newest first. A 404 counts as deleted
-    (e.g. a bound template removed with its endpoint). Returns what could not be deleted.
+# (kind, collection path, list response key), endpoints first: deleting an endpoint may
+# remove its bound template.
+_KINDS = (("endpoint", "/v2/serverless", "endpoints"), ("template", "/v2/templates", "templates"))
+
+
+def _delete(target: Target, path: str) -> str | None:
+    """DELETE `path`; None when gone (2xx or 404), else the reason it failed."""
+    try:
+        status = target.request("management", "DELETE", path).status_code
+    except httpx.HTTPError as exc:
+        return type(exc).__name__
+    return None if 200 <= status < 300 or status == 404 else f"HTTP {status}"
+
+
+def cleanup(target: Target, ctx: ScenarioContext, prefix: str) -> list[CleanupFailure]:
+    """Delete what a scenario created; return what may remain.
+
+    First every tracked id, endpoints then templates, newest first (404 counts as gone,
+    e.g. a bound template removed with its endpoint). Then a sweep by name, for creates
+    whose id the run never learned (a 2xx without an id, a timeout after sending): list
+    each collection and delete untracked items whose name starts with `prefix` and is a
+    name this run sent for that kind. Untracked creates the sweep did not find are
+    reported.
     """
-    failures = []
-    for kind, path in (("endpoint", "/v2/serverless"), ("template", "/v2/templates")):
-        for resource_kind, resource_id in reversed(created):
-            if resource_kind != kind:
+    failures: list[CleanupFailure] = []
+    tracked = {resource_id for _, resource_id in ctx.created}
+    swept: set[tuple[str, str]] = set()
+    for kind, path, _ in _KINDS:
+        for resource_kind, resource_id in reversed(ctx.created):
+            if resource_kind == kind and (reason := _delete(target, f"{path}/{resource_id}")):
+                name = ctx.names.get(resource_id, "(unnamed)")
+                failures.append(CleanupFailure(kind, name, reason, resource_id))
+    for kind, path, list_key in _KINDS:
+        sent = {name for k, name in ctx.attempted if k == kind and name.startswith(prefix)}
+        if not sent:
+            continue
+        try:
+            response = target.request("management", "GET", path)
+            items = response.json().get(list_key, []) if response.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            items = None
+        if not isinstance(items, list):
+            failures.append(CleanupFailure(kind, f"{prefix}*", "could not list for the sweep"))
+            continue
+        for item in items:
+            if not isinstance(item, dict):
                 continue
-            try:
-                status = target.request("management", "DELETE", f"{path}/{resource_id}")
-                if not (200 <= status.status_code < 300 or status.status_code == 404):
-                    failures.append(f"{kind} {resource_id}: HTTP {status.status_code}")
-            except httpx.HTTPError as exc:
-                failures.append(f"{kind} {resource_id}: {type(exc).__name__}")
+            name, resource_id = item.get("name"), item.get("id")
+            if name in sent and isinstance(resource_id, str) and resource_id not in tracked:
+                reason = _delete(target, f"{path}/{resource_id}")
+                if reason:
+                    failures.append(CleanupFailure(kind, str(name), reason, resource_id))
+                else:
+                    swept.add((kind, str(name)))
+    for kind, name in ctx.untracked:
+        if (kind, name) not in swept:
+            reason = "may have been created without an id; not found by name"
+            failures.append(CleanupFailure(kind, name, reason))
     return failures
+
+
+def write_cleanup_report(directory: Path, failures: Sequence[CleanupFailure]) -> Path:
+    """Write failures with their real ids to a new owner-only file in `directory`."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"cleanup-failures-{time.strftime('%Y%m%dT%H%M%S')}.txt"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as out:
+        out.write("kind\tid\tname\treason\n")
+        for f in failures:
+            out.write(f"{f.kind}\t{f.resource_id or '-'}\t{f.name}\t{f.reason}\n")
+    return path
 
 
 def run_scenario(
@@ -88,6 +159,9 @@ def run_scenario(
     result = ScenarioResult(scenario.name)
     try:
         scenario.run(target, recorder, ctx)
+    except KeyboardInterrupt:
+        # Ctrl-C: still clean up (finally), and let the caller stop the run.
+        result.error, result.interrupted = "interrupted", True
     except CheckpointError as exc:
         result.error = f"checkpoint failed: {exc}"
     except httpx.HTTPError as exc:
@@ -99,7 +173,7 @@ def run_scenario(
         where = f"{Path(frame.filename).name}:{frame.lineno}"
         result.error = f"unexpected {type(exc).__name__} at {where}"
     finally:
-        result.cleanup_failures = cleanup(target, ctx.created)
+        result.cleanup_failures = cleanup(target, ctx, f"conformance-{scenario.name}")
         result.checkpoints = ctx.checkpoints
         result.raw_steps = recorder.steps
     result.unlisted_literals = recorder.unlisted_literals()
@@ -124,11 +198,18 @@ def write_fixture(directory: Path, fixture: dict) -> Path:
 
 def promote(names: Sequence[str], raw_dir: Path) -> int:
     for name in names:
+        # Only scenario names, so NAME can never be a path.
+        if name not in SCENARIOS:
+            print(f"error: {name!r} is not a scenario", file=sys.stderr)
+            return 2
         source = raw_dir / f"{name}.json"
         if not source.exists():
             print(f"error: no raw fixture {source}", file=sys.stderr)
             return 2
         fixture = json.loads(source.read_text())
+        if fixture.get("scenario") != name:
+            print(f"error: {source} holds a different scenario", file=sys.stderr)
+            return 2
         if fixture.get("source") != "public Runpod API":
             print(f"error: {name} was not recorded against real Runpod", file=sys.stderr)
             return 2
@@ -200,29 +281,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         target, source = EmulatorTarget(client), "serverless-emulator"
 
     failed = False
-    for scenario in selected:
-        print(f"{scenario.name} ({scenario.live_cost}) ...", flush=True)
-        result = run_scenario(
-            target,
-            scenario,
-            handler_image=handler_image,
-            allowed_keys=allowed_keys,
-            literals=literals,
-            source=source,
-        )
-        passed = sum(ok for _, ok in result.checkpoints)
-        if result.fixture is not None:
-            path = write_fixture(raw_dir, result.fixture)
-            print(f"  ok: {passed} checkpoints, {len(result.fixture['steps'])} steps -> {path}")
-        else:
-            failed = True
-            print(f"  FAILED: {result.error}")
-        for key, value in sorted(result.unlisted_literals):
-            # Masked in the fixture; shown here so the closed set can be extended.
-            print(f"  note: {key}={value!r} is outside its closed set (masked)")
-        for failure in result.cleanup_failures:
-            failed = True
+    leftovers: list[CleanupFailure] = []
+    try:
+        for scenario in selected:
+            print(f"{scenario.name} ({scenario.live_cost}) ...", flush=True)
+            result = run_scenario(
+                target,
+                scenario,
+                handler_image=handler_image,
+                allowed_keys=allowed_keys,
+                literals=literals,
+                source=source,
+            )
+            leftovers += result.cleanup_failures
+            passed = sum(ok for _, ok in result.checkpoints)
+            if result.fixture is not None:
+                path = write_fixture(raw_dir, result.fixture)
+                steps = len(result.fixture["steps"])
+                print(f"  ok: {passed} checkpoints, {steps} steps -> {path}")
+            else:
+                failed = True
+                print(f"  FAILED: {result.error}")
+            for key, value in sorted(result.unlisted_literals):
+                # Masked in the fixture; shown here so the closed set can be extended.
+                print(f"  note: {key}={value!r} is outside its closed set (masked)")
+            if result.interrupted:
+                break
+    except KeyboardInterrupt:
+        failed = True
+        print("interrupted", file=sys.stderr)
+    if leftovers:
+        failed = True
+        for failure in leftovers:
+            # Synthetic names only; the ids are in the owner-only file.
             print(f"  CLEANUP FAILED, delete by hand: {failure}", file=sys.stderr)
+        report = write_cleanup_report(raw_dir, leftovers)
+        print(f"  ids of resources to delete: {report}", file=sys.stderr)
     return 1 if failed else 0
 
 

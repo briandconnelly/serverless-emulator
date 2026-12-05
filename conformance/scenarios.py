@@ -189,6 +189,13 @@ class ScenarioContext:
     handler_image: str
     # (kind, id) of every created resource, kind "endpoint" or "template", for cleanup.
     created: list[tuple[str, str]] = field(default_factory=list)
+    # Synthetic name for each created id: reports show these, never real ids.
+    names: dict[str, str] = field(default_factory=dict)
+    # (kind, name) of every create sent, for cleanup's sweep by name.
+    attempted: list[tuple[str, str]] = field(default_factory=list)
+    # (kind, name) of creates that may exist without a tracked id: a 2xx without an id,
+    # or a request that failed after it was sent (e.g. a client timeout).
+    untracked: list[tuple[str, str]] = field(default_factory=list)
     checkpoints: list[tuple[str, bool]] = field(default_factory=list)
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
@@ -279,16 +286,28 @@ class _Run:
     def mgmt(self, label: str, method: str, path: str, **kwargs: Any) -> tuple[int, dict]:
         return self.call(label, "management", method, path, **kwargs)
 
-    def track(self, kind: str, resource_id: str) -> None:
+    def track(self, kind: str, resource_id: str, name: str) -> None:
+        """Track a created resource for cleanup; `name` is synthetic (shown in reports)."""
         self.rec.register_id(resource_id)
         self.ctx.created.append((kind, resource_id))
+        self.ctx.names[resource_id] = name
 
     def create(self, label: str, kind: str, body: object, **kwargs: Any) -> tuple[int, dict]:
         """POST a template or endpoint, tracking it for cleanup whenever it was created."""
         path = "/v2/templates" if kind == "template" else "/v2/serverless"
-        status, created = self.mgmt(label, "POST", path, json=body, **kwargs)
-        if _ok(status) and isinstance(created.get("id"), str):
-            self.track(kind, created["id"])
+        name = body.get("name") if isinstance(body, dict) else None
+        name = name if isinstance(name, str) else f"(unnamed {kind} from step {label!r})"
+        self.ctx.attempted.append((kind, name))
+        try:
+            status, created = self.mgmt(label, "POST", path, json=body, **kwargs)
+        except httpx.HTTPError:
+            self.ctx.untracked.append((kind, name))  # the server may have created it
+            raise
+        if _ok(status):
+            if isinstance(created.get("id"), str):
+                self.track(kind, created["id"], name)
+            else:
+                self.ctx.untracked.append((kind, name))
         return status, created
 
     def checkpoint(self, description: str, ok: bool) -> None:
@@ -645,7 +664,8 @@ def template_delete_bound(target: Target, rec: Recorder, ctx: ScenarioContext) -
         new = [t for t in after if t.get("id") not in known and t.get("id") not in rec.ids]
         bound = [t for t in new if _names_endpoint(t, endpoint)]
         for template in bound:
-            run.track("template", template["id"])
+            # Its own name may carry the real endpoint id, so report a synthetic one.
+            run.track("template", template["id"], f"bound template of {endpoint.get('name')}")
         rec.observe(label, {"newTemplates": len(new), "newTemplatesNamingEndpoint": len(bound)})
         return bound
 
@@ -696,7 +716,8 @@ def template_delete_bound(target: Target, rec: Recorder, ctx: ScenarioContext) -
     bound_b = appeared(after_rename, after_b, without, "templates after endpoint b")
 
     # deleteTemplate: rejected while "bound to a serverless endpoint". Recorded, not
-    # checked: which template is bound is what this scenario discovers.
+    # checked: which template is bound is what this scenario discovers. The source-template
+    # step always runs, so it is the stable fixture step for the template-delete-bound row.
     if bound:
         run.mgmt(
             "delete bound template while endpoint exists",
@@ -993,7 +1014,7 @@ def retry_completed(target: Target, rec: Recorder, ctx: ScenarioContext) -> None
 
 def job_auth_forms(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("job_auth_forms", target, rec, ctx)
-    run.setup(warm=False)
+    run.setup(workers_max=0, warm=False)  # no job needs to run
     bearer, _ = run.jobs("health with Bearer key", "GET", "health")
     bare, _ = run.jobs("health with bare key", "GET", "health", headers={"Authorization": API_KEY})
     run.jobs("health without auth", "GET", "health", headers={"Authorization": OMIT})
@@ -1002,20 +1023,20 @@ def job_auth_forms(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
 
 def missing_job_status(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("missing_job_status", target, rec, ctx)
-    run.setup(warm=False)
+    run.setup(workers_max=0, warm=False)  # no job needs to run
     run.jobs("status of unknown job", "GET", "status/conformance-missing-job")
 
 
 def run_without_input(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("run_without_input", target, rec, ctx)
-    run.setup(warm=False)
+    run.setup(workers_max=0, warm=False)  # no job needs to run
     run.jobs("run without input", "POST", "run", json={})
     run.jobs("runsync without input", "POST", "runsync", json={})
 
 
 def run_oversized(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("run_oversized", target, rec, ctx)
-    run.setup(warm=False)
+    run.setup(workers_max=0, warm=False)  # no job needs to run
     # 11 MB of input against the documented 10 MB `/run` limit.
     body = json.dumps({"input": _echo("a" * (11 * 1024 * 1024))}).encode()
     _, response = run.jobs("run with 11 MB body", "POST", "run", raw_body=body)
@@ -1037,7 +1058,7 @@ def purge_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
 
 def health_shape(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _JobRun("health_shape", target, rec, ctx)
-    run.setup(warm=False)
+    run.setup(workers_max=0, warm=False)  # no job needs to run
     run.jobs("health", "GET", "health")
 
 
