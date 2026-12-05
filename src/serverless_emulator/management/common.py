@@ -24,8 +24,17 @@ def get_store(request: Request) -> Store:
     return request.app.state.emulator.store
 
 
+def _header_safe(text: str) -> str:
+    """`text` as printable ASCII, so a client value can't 500 the encoder or split headers.
+
+    Any other character, including CR and LF, becomes its Python escape (`\\n`, `\\xe9`).
+    """
+    return "".join(c if " " <= c <= "~" else ascii(c)[1:-1] for c in text)
+
+
 def add_warning(response: Response, warning: str) -> None:
     """Append `warning` to the response's `X-Emulator-Warning`, joined with `; `."""
+    warning = _header_safe(warning)
     current = response.headers.get(WARNING_HEADER)
     response.headers[WARNING_HEADER] = f"{current}; {warning}" if current else warning
 

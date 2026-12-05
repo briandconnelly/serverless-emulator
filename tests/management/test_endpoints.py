@@ -118,6 +118,27 @@ def test_unlisted_cpu_flavor_warns(client: TestClient, spec: Spec) -> None:
     assert "cpu5g" in response.headers["X-Emulator-Warning"]
 
 
+@pytest.mark.parametrize(
+    ("flavor", "escaped"),
+    [
+        ("cpu😀", "cpu\\U0001f600"),
+        ("cpu中", "cpu\\u4e2d"),
+        ("cpu\r\nX-Evil: 1", "cpu\\r\\nX-Evil: 1"),
+    ],
+)
+def test_cpu_flavor_escaped_in_warning(client: TestClient, flavor: str, escaped: str) -> None:
+    # A client value echoed into X-Emulator-Warning must not 500 (non-latin-1) or split
+    # the header (CR/LF): it is escaped to printable ASCII.
+    response = client.post(
+        "/v2/serverless", json={**CPU_BODY, "cpu": [{"id": flavor, "vcpuCount": 8}]}
+    )
+    assert response.status_code == 201, response.text
+    warning = response.headers["X-Emulator-Warning"]
+    assert escaped in warning
+    assert all(" " <= c <= "~" for c in warning)
+    assert "X-Evil" not in response.headers
+
+
 def test_mounts_always_present(client: TestClient, spec: Spec) -> None:
     created = create(client, GPU_BODY)
     assert created["mounts"] == {"network": [], "global": [], "external": []}
