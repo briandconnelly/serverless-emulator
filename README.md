@@ -7,17 +7,68 @@ This is an exploration, not an official Runpod project. See [docs/design.md](doc
 
 ## Status
 
-Early. The management API for templates and queue-based endpoints works. The job API
-works for queue endpoints; see the matrix.
+Early. The management API for templates and queue-based endpoints works, and so does the job
+API for queue endpoints (run, runsync, status, cancel, retry, purge-queue, health). A control
+API scripts job outcomes and drives a manual clock, and a Python Testcontainers module wraps
+it. `stream`, `status-sync`, and the `webhook`, `s3Config` and `lowPriority` fields return
+`501`; see the matrix. The image is not published yet, and there is no live re-probe of the job
+rules yet, so rows marked *(assumed)* are the emulator's best reading of Runpod's docs.
 
 ## Quickstart
 
-```sh
-docker run --rm -p 8000:8000 -p 8001:8001 serverless-emulator:dev
-curl localhost:8001/_emulator/v1/health
+The image is not published yet; build it locally with `docker build -t serverless-emulator:dev .`.
+Then, in Python with the Runpod SDK and the module in [clients/python](clients/python/README.md)
+(the example suite in [examples/sample_app](examples/sample_app/README.md) is a full app):
+
+```python
+import runpod
+from testcontainers_runpod_serverless import RunpodServerlessEmulator
+
+with RunpodServerlessEmulator("serverless-emulator:dev") as emulator:
+    emulator.configure_sdk()  # before building any runpod.Endpoint
+    template = runpod.create_template(name="t", image_name="example/image:1", is_serverless=True)
+    endpoint = runpod.create_endpoint(name="e", template_id=template["id"], gpu_ids="AMPERE_16")
+    emulator.control.set_default_behavior(
+        endpoint["id"], {"executionMs": 5_000, "outcome": "COMPLETED", "output": {"answer": 42}}
+    )
+    job = runpod.Endpoint(endpoint["id"]).run({"input": {"n": 1}})
+    emulator.control.advance(5_000)  # the manual clock: nothing waits for real time
+    print(job.output(timeout=10))  # {'answer': 42}
 ```
 
-The image is not published yet; build it locally with `docker build -t serverless-emulator:dev .`.
+With curl, publish the control port to loopback only and set a control token. With the
+manual clock, a job runs only as far as the clock has advanced (create the endpoint with
+`POST /v2/serverless` first, as in the management API's spec):
+
+```sh
+docker run -d --rm --name emulator -p 8000:8000 -p 127.0.0.1:8001:8001 \
+  -e EMULATOR_CLOCK=manual -e EMULATOR_CONTROL_TOKEN=dev-token serverless-emulator:dev
+curl -H "X-Emulator-Control-Token: dev-token" localhost:8001/_emulator/v1/health
+
+curl -X POST localhost:8000/v2/serverless -H "Authorization: Bearer test-key" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"demo","image":"example/worker:1","type":"QUEUE","cpu":[{"id":"cpu3c","vcpuCount":2}],"scaling":{"type":"QUEUE_DELAY","queueDelay":4},"workers":{"max":1}}'
+# the response carries the endpoint "id"; use it as <id> below
+
+curl -X POST localhost:8001/_emulator/v1/endpoints/<id>/behaviors \
+  -H "X-Emulator-Control-Token: dev-token" -H "Content-Type: application/json" \
+  -d '[{"executionMs":5000,"outcome":"COMPLETED","output":{"answer":42}}]'
+curl -X POST localhost:8000/v2/<id>/run -H "Authorization: Bearer test-key" \
+  -H "Content-Type: application/json" -d '{"input":{"n":1}}'
+# the response carries the job "id"; use it as <job> below
+
+curl localhost:8000/v2/<id>/status/<job> -H "Authorization: Bearer test-key"  # IN_PROGRESS
+curl -X POST localhost:8001/_emulator/v1/clock/advance \
+  -H "X-Emulator-Control-Token: dev-token" -H "Content-Type: application/json" -d '{"ms":5000}'
+curl localhost:8000/v2/<id>/status/<job> -H "Authorization: Bearer test-key"  # COMPLETED
+docker stop emulator
+```
+
+The control port is not authenticated beyond the token, so never publish it beyond loopback.
+Without `EMULATOR_CLOCK=manual` the clock is real and jobs finish after their `executionMs`
+of wall-clock time.
+
+The image build fetches the pinned OpenAPI document and checks its SHA-256.
 The build fetches the pinned OpenAPI document and checks its SHA-256. To build from a copy
 you already have, fetch it once and pass its directory as the `spec` build context:
 

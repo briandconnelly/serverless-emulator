@@ -38,3 +38,12 @@ Install the `sdk` extra (`testcontainers-runpod-serverless[sdk]`), then call
 the `runpod.api_key` and `runpod.endpoint_url_base` module globals. An `Endpoint` built
 earlier keeps its old URL. `configure_sdk()` changes process-wide state and does not undo
 it; restore it yourself in test teardown if you need to.
+
+## Waiting on the manual clock
+
+The SDK polls on wall-clock time, so a call that blocks on the emulator's clock
+(`Endpoint.run_sync`) needs a thread: start it, wait (bounded) until
+`emulator.control.pending_runsync() == 1`, then `emulator.control.advance(ms)`. For
+`Job.output`, advance first; the SDK's next poll sees the result. The
+[sample app](../../examples/sample_app/README.md) tests show both patterns, plus retry,
+timeout and cancel.
