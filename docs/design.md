@@ -585,7 +585,9 @@ Rules (settled unless marked):
 - **ttl expiry.** A job still queued when its `policy.ttl` (10000 ms) elapses is removed:
   status → 404 problem+json about 15 s after submission (`ttl_expiry_in_queue: status after
   ttl`). The ttl origin for a job that has started is not probed; Plan 2 counts ttl from
-  submission (**assumed**).
+  submission (**assumed**). ttl removes only queued or running jobs: a finished job is kept
+  until retention, because Runpod's public send-requests docs say "After completion, results
+  are retained for a fixed period separate from TTL".
 - **Purge.** `purge-queue` removes queued jobs only (the running job is untouched and can
   be cancelled afterwards); a purged job's status → 404 (`purge_queue: status of purged
   job`, `cancel occupying job`).

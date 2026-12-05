@@ -341,6 +341,20 @@ def test_ttl_removes_queued_and_running_jobs() -> None:
     }
 
 
+def test_ttl_does_not_remove_finished_jobs(env: Env) -> None:
+    job_id = env.scheduler.submit("e1", {"input": 1, "policy": {"ttl": 10_000}}, sync=False)["id"]
+    assert status_of(env, job_id) == "COMPLETED"
+    env.scheduler.advance(10_000)
+    assert status_of(env, job_id) == "COMPLETED"
+    env.scheduler.advance(1_800_000 - 10_000 - 1)
+    assert status_of(env, job_id) == "COMPLETED"
+    env.scheduler.advance(1)
+    with pytest.raises(JobGone):
+        env.scheduler.status("e1", job_id)
+    record = env.scheduler.snapshot("e1")[0]
+    assert record["removed"] == {"atMs": 1_800_000, "reason": "retention"}
+
+
 def test_endpoint_write_settles_older_timers_first(env: Env) -> None:
     env.behaviors.queue("e1", [Behavior(executionMs=1000), Behavior(executionMs=1000)])
     first = env.scheduler.submit("e1", {"input": 1}, sync=False)["id"]
@@ -761,10 +775,10 @@ def test_next_due_skips_stale_timers(env: Env) -> None:
     job_id = env.scheduler.submit("e1", {"input": 1, "policy": {"ttl": 50_000}}, sync=False)["id"]
     assert env.scheduler.next_due_ms() == 1000
     env.scheduler.cancel("e1", job_id)
-    # READY is stale now. TTL removes a job whatever its state, so it still comes first.
-    assert env.scheduler.next_due_ms() == 50_000
-    env.scheduler.advance(50_000)
-    assert env.scheduler.snapshot("e1")[0]["removed"] == {"atMs": 50_000, "reason": "ttl"}
+    # READY and TTL are stale now (TTL spares finished jobs); only retention is left.
+    assert env.scheduler.next_due_ms() == 1_800_000
+    env.scheduler.advance(1_800_000)
+    assert env.scheduler.snapshot("e1")[0]["removed"] == {"atMs": 1_800_000, "reason": "retention"}
     assert env.scheduler.next_due_ms() is None
 
 

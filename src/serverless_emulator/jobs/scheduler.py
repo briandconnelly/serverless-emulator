@@ -388,7 +388,8 @@ class Scheduler:
             return job.status is JobStatus.IN_QUEUE
         if timer.kind is _Kind.RETENTION:
             return job.status in TERMINAL
-        return True  # TTL removes the job whatever its state
+        # TTL removes queued or running jobs only; a finished job is kept until retention.
+        return job.status not in TERMINAL
 
     def _prune(self) -> None:
         while self._timers and not self._is_live(self._timers[0]):

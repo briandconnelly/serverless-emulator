@@ -52,7 +52,7 @@
 | `input` | Optional. Other unknown top-level keys are accepted, recorded, and flagged in `X-Emulator-Warning` (**assumed**). |
 | `policy` | Absent → defaults. Present but not an object (including `null`) → 400. `executionTimeout` 5 000 – 604 800 000 and `ttl` 10 000 – 604 800 000, each an exact `int` (not `bool`, not float); otherwise 400. |
 | Effective execution timeout (**assumed**) | `policy.executionTimeout` if sent, else endpoint `timeout` if > 0, else 600 000 ms; computed when an attempt starts; runs from `IN_PROGRESS`; exceeding it → `TIMED_OUT`. |
-| ttl (**assumed** beyond the queued case) | Default 86 400 000 ms; timer from each enqueue (submit or retry); when it fires the job is removed whatever its state (the public "TTL vs execution timeout" docs describe expiry while running; only queued expiry is probed). A running job's slot is released. |
+| ttl (**assumed** beyond the queued case) | Default 86 400 000 ms; timer from each enqueue (submit or retry); when it fires the job is removed if still queued or running; a finished job is kept until retention (public docs: retention is separate from TTL) (the public "TTL vs execution timeout" docs describe expiry while running; only queued expiry is probed). A running job's slot is released. |
 | Retention | Terminal jobs are removed 30 min (`/run`, **assumed**: docs only) or 60 s (`/runsync`, probed) after they end. |
 | Unknown job id | Never issued by this emulator, or issued on another endpoint → 400 `Bad Request`; issued then removed (ttl, retention, purge) → 404 `Not Found`. |
 | runsync | `wait` query, ms, 1 000–570 000, default 90 000. Answers the status body when the job ends or `wait` elapses (then the current status; the job keeps running). Job removed while waiting → 404. |
