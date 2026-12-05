@@ -81,6 +81,18 @@ Testcontainers module that starts it.
   - `runpod.Endpoint` reads `runpod.endpoint_url_base`, a module attribute set from
     `RUNPOD_ENDPOINT_BASE_URL` **at import time**. Setting the env var after `runpod` is
     imported does not redirect job calls; they go to production.
+  - Job client (`runpod/endpoint/runner.py`, `helpers.py`): final states are `COMPLETED`,
+    `FAILED`, `TIMED_OUT`, `CANCELLED`; the last three raise `JobError`. `Job.output()`
+    polls `/status/{id}` every 1 s (10 s per-request timeout). `run_sync` posts
+    `/runsync`; if the job isn't final, it polls `/status` within one shared budget.
+    `cancel`, `health` and `purge-queue` use a 3 s timeout. 401 is a hard error;
+    408 and 429 are retried up to 5 times with backoff.
+  - REST client (`runpod/api/rest.py`, `_rate_limit.py`): 401 → `AuthenticationError`,
+    429 → `RateLimitError` after bounded retries, other ≥ 400 → `QueryError`. On 429 it
+    honors `Retry-After` (seconds or HTTP date) and parses a `RateLimit` header with
+    `"minute"`, `"hour"`, `"day"` windows (`r=` remaining, `t=` seconds to reset). List
+    helpers require `pagination.hasNextPage` (bool) and a non-empty `nextCursor` when
+    true, and reject a repeated cursor.
 - The SDK's existing local server (`rp_fastapi.py`) is a handler tester, not a base.
 - Brian's defaults: `uv`, `ruff`, `ty`, MIT, Python ≥ 3.12.
 
@@ -121,6 +133,8 @@ seam:
 | **Clock**: monotonic time + timers | `RealClock`, `ManualClock` | — |
 | **Feature registry**: one table listing every operation and request field as `supported`, `unsupported` or `ignored`, with its conformance fixture | v1 rows | rows flip as features land |
 | **Spec source**: loads the pinned OpenAPI document | fetch by URL + SHA-256 at build | — |
+
+Plan 2 places the seams as follows: the `Scheduler` owns time, slots and state; `ScriptedWorker` (the worker seam) turns a claimed job into an outcome; the endpoint kind lists the job operations it serves; `BehaviorSelector` is the behavior-selection seam.
 
 The feature registry drives three things: strict-mode rejections, the generated
 compatibility matrix in the README, and a test that every `supported` row has a
@@ -694,6 +708,9 @@ management update affecting a later job — all with the manual clock.
 3. **SDK smoke test.** A pinned released `runpod` SDK, fresh process, dummy key, outbound
    network blocked except to the emulator: management calls and `runpod.Endpoint`
    run/status must succeed, proving nothing reaches production.
+   It also runs, under the manual clock, `Job.output(timeout=...)` and `run_sync` across
+   a clock advance (the SDK polls on wall-clock time), a scripted `FAILED` and a timeout
+   surfacing as `JobError`, and an invalid management request surfacing as `QueryError`.
 4. **Spec drift.** CI fetches the live spec; a digest change fails the job so the pin is
    bumped deliberately.
 5. **Registry coverage.** Every `supported` registry row has a fixture.
@@ -742,4 +759,4 @@ Each maps to a seam: `/stream`, `/status-sync`, webhooks, `lowPriority` (registr
 scheduler); load-balanced endpoints (endpoint kind); real worker images (worker);
 input-matched behaviors for concurrent tests (behavior selection); GraphQL/`runpodctl`
 and other resources (surface modules); Testcontainers modules for other languages
-(control API).
+(control API); scriptable rate limiting (429 with Retry-After and the RateLimit header format the SDK parses; see Constraints and facts) so users can test their backoff (control API + a middleware on each surface).
