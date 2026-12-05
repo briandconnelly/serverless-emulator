@@ -32,7 +32,7 @@ Environment variables, all optional:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `EMULATOR_API_KEY` | unset | If set, the bearer token must equal it. Unset: any well-formed `Authorization: Bearer <token>` is accepted. |
+| `EMULATOR_API_KEY` | unset | If set, the key must equal it: as `Authorization: Bearer <key>` on every API route, or also as the bare `Authorization: <key>` on job routes (management is bearer-only). Unset: any well-formed `Authorization: Bearer <token>` is accepted. |
 | `EMULATOR_PUBLIC_URL` | unset | Base of the `requestUrls` the emulator returns (trailing `/` stripped). Unset: built from the request's `Host` header. |
 | `EMULATOR_STRICT` | on | Strict mode. Only `0` or `false` (any case) turn it off. |
 | `EMULATOR_CLOCK` | `real` | `real` or `manual`; any other value exits at startup. `manual`: time moves only via the control API's `clock/advance`. |
@@ -43,9 +43,9 @@ Environment variables, all optional:
 ## Compatibility
 
 Unsupported management features return `501` in strict mode (and always for the blocking
-rows) and otherwise succeed with an `X-Emulator-Warning` header. Every job API operation
-returns `501`, whatever the strict setting, until the job API exists. Regenerate the table
-with `uv run python scripts/render_matrix.py`.
+rows) and otherwise succeed with an `X-Emulator-Warning` header. The job API works for queue
+endpoints, except `stream` and `status-sync`, which return `501` whatever the strict
+setting. Regenerate the table with `uv run python scripts/render_matrix.py`.
 
 `management.rule.*` rows are request rules the Runpod API states in prose (listed with
 their spec sentences in [docs/design.md](docs/design.md#management-prose-rules)). The
