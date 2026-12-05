@@ -539,9 +539,9 @@ def management_errors(target: Target, rec: Recorder, ctx: ScenarioContext) -> No
 
 
 def management_rules(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
-    """One step per supported `management.rule.*` row (except `template-delete-bound`,
-    in `template_delete_bound`). Rules the spec states are checkpointed as 4xx; a rule
-    whose trigger the design marks assumed is recorded only."""
+    """One step per supported spec `management.rule.*` row (`endpoint-name-reserved` is in
+    `endpoint_name_reserved`), plus the removed `args-shape` row's step, kept as evidence
+    for template creates. Rules the spec states are checkpointed as 4xx."""
     run = _Run("management_rules", target, rec, ctx)
     cpu_endpoint = run.endpoint("create cpu endpoint", run.endpoint_body())
 
@@ -617,6 +617,23 @@ def management_rules(target: Target, rec: Recorder, ctx: ScenarioContext) -> Non
             "args": "python -u handler.py",
             "cmd": ["python", "other.py"],
         },
+    )
+
+
+def endpoint_name_reserved(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """`management.rule.endpoint-name-reserved`, observed live but not yet fixtured (design,
+    "Probed rules"): a deleted endpoint's name stays reserved. Its own scenario, so the
+    committed `management_rules` fixture still matches until this one is recorded. The
+    second create goes through `create`, so it is deleted at cleanup if accepted."""
+    run = _Run("endpoint_name_reserved", target, rec, ctx)
+    body = run.endpoint_body()
+    created = run.endpoint("create endpoint", body)
+    status, _ = run.mgmt("delete endpoint", "DELETE", f"/v2/serverless/{created['id']}")
+    run.checkpoint("delete endpoint: 2xx", _ok(status))
+    run.reject(
+        "rule endpoint-name-reserved: create endpoint with a deleted endpoint's name",
+        "endpoint",
+        dict(body),
     )
 
 
@@ -1143,6 +1160,7 @@ SCENARIOS: dict[str, Scenario] = {
         Scenario("endpoint_crud_queue", "management", endpoint_crud_queue, _FREE),
         Scenario("management_errors", "management", management_errors, _FREE),
         Scenario("management_rules", "management", management_rules, _FREE),
+        Scenario("endpoint_name_reserved", "management", endpoint_name_reserved, _FREE),
         Scenario(
             "cuda_patch_conflict", "management", cuda_patch_conflict, "free: GPU, workers.max 0"
         ),

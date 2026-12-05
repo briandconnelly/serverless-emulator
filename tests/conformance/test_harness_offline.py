@@ -72,6 +72,11 @@ RULE_STEPS = {
     "cuda_patch_conflict": {
         "patch allowedCudaVersions without clearing minCudaVersion": "mutually exclusive",
     },
+    "endpoint_name_reserved": {
+        "rule endpoint-name-reserved: create endpoint with a deleted endpoint's name": (
+            "names must be unique"
+        ),
+    },
 }
 
 
