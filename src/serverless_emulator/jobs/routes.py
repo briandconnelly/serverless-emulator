@@ -132,7 +132,8 @@ def _wait_ms(request: Request) -> int:
     if raw is None:
         return DEFAULT_WAIT_MS
     low, high = WAIT_RANGE_MS
-    if not (raw.isascii() and raw.isdigit()) or not low <= int(raw) <= high:
+    # The length cap keeps int() away from absurdly long digit strings (it raises past 4300).
+    if not (raw.isascii() and raw.isdigit() and len(raw) <= 6) or not low <= int(raw) <= high:
         raise _bad_request(f"wait must be an integer number of ms from {low} to {high}.")
     return int(raw)
 

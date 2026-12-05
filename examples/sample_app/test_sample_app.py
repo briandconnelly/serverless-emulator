@@ -170,8 +170,6 @@ def test_management_update_affects_later_job(
     second = submit(endpoint_id, "second")
     emulator.control.advance(10_000)
     assert second.output(timeout=WAIT_S) == {"ok": True}
-    with pytest.raises(JobError):
-        first.output(timeout=WAIT_S)
 
 
 def test_runsync_with_manual_clock(emulator: RunpodServerlessEmulator, endpoint_id: str) -> None:

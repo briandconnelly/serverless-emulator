@@ -47,9 +47,7 @@ def _parse[T](adapter: TypeAdapter[T], body: object) -> T:
 def _scripted(request: Request) -> ScriptedBehaviors:
     behaviors = request.app.state.emulator.behaviors
     if not isinstance(behaviors, ScriptedBehaviors):
-        raise ProblemError(
-            409, "Conflict", "This emulator does not use scripted behaviors.", code="NOT_SCRIPTED"
-        )
+        raise ProblemError(409, "Conflict", "This emulator does not use scripted behaviors.")
     return behaviors
 
 

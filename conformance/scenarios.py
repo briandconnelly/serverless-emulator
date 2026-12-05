@@ -781,8 +781,9 @@ def _names_endpoint(template: dict, endpoint: dict) -> bool:
 
 
 # --- job scenarios ---------------------------------------------------------------------
-# Implemented against the documented job API for the live probe; the emulator answers
-# 501 until Plan 2. CPU endpoints, `workers.max` 1 unless stated, the handler image from
+# Implemented against the documented job API for the live probe; the emulator now
+# implements these routes (Plan 2), and its tests replay the recorded fixtures.
+# CPU endpoints, `workers.max` 1 unless stated, the handler image from
 # CONFORMANCE_HANDLER_IMAGE (conformance/handler).
 
 COLD_START_TIMEOUT_S = 900

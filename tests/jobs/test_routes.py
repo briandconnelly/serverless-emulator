@@ -365,7 +365,7 @@ def test_runsync_wait_expiry(jobs: Jobs) -> None:
     assert jobs.status(body["id"])["status"] == "COMPLETED"
 
 
-@pytest.mark.parametrize("wait", ["999", "570001", "abc", "1000.0", "-5", ""])
+@pytest.mark.parametrize("wait", ["999", "570001", "abc", "1000.0", "-5", "", "9" * 5000])
 def test_runsync_wait_out_of_range_400(jobs: Jobs, wait: str) -> None:
     response = jobs.client.post(jobs.url(f"runsync?wait={wait}"), json={"input": {}})
     assert_problem(response, 400, "Bad Request")
