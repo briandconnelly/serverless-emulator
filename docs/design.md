@@ -73,7 +73,8 @@ Testcontainers module that starts it.
 - **Unverified until probed:** `/runsync` response when `wait` expires; completeness of
   the status list; response after retention or ttl expiry; bare-key vs `Bearer` auth on
   the job API; how endpoint-level timeout interacts with `policy.executionTimeout`;
-  deadlines on retry; error bodies and status codes for invalid job requests.
+  deadlines on retry; error bodies and status codes for invalid job requests. The probe's
+  answers, including where it contradicts the docs above, are in "Probed rules".
 - Python SDK (`runpod/runpod-python@791cdfa`):
   - Management calls (`create_template`, `create_endpoint`, `get_endpoints`) use REST v2
     and read `RUNPOD_API_BASE_URL` **at call time**.
@@ -148,8 +149,9 @@ minimum. Accepted because Brian asked for expansion to be supported.
 ### Auth
 
 Non-control routes require `Authorization: Bearer <non-empty>`; missing → 401 in
-Runpod's shape. `EMULATOR_API_KEY`, if set, must match. Bare-key handling follows the
-probe result.
+Runpod's shape. `EMULATOR_API_KEY`, if set, must match. The job API also accepts the bare
+key (`Authorization: <key>`; **probed**, see "Probed rules"); Plan 2 adds that form for job
+routes.
 
 ### Strict mode
 
@@ -161,7 +163,12 @@ off, such fields are accepted, recorded, ignored, and flagged with `X-Emulator-W
 ### Management API
 
 - Raw request bodies are validated with a JSON Schema 2020-12 validator against the
-  pinned spec, resolving `$ref`s from the document root.
+  pinned spec, resolving `$ref`s from the document root. Malformed JSON (including an
+  empty body) is a 422 with one entry in `errors`; a body that is valid JSON but not an
+  object fails the schema like any other invalid body (422; for `[]` the validator's three
+  errors match the live count). **Probed** for malformed JSON and `[]`
+  (`management_errors`); a JSON string and `null` are **inferred** to match. This
+  overrides the plan's "non-object body → 400". Never a 500.
 - Then the server applies, in order: operation defaults, template resolution
   (`templateId` snapshot plus overrides), PATCH merge and clear rules. The **resulting
   resource** is validated against the schema and every prose rule before it is stored.
@@ -180,40 +187,45 @@ off, such fields are accepted, recorded, ignored, and flagged with `X-Emulator-W
 
 How each property of `#/components/schemas/Template` is produced from a
 `CreateTemplateRequest` (and, for PATCH, from the stored template merged with an
-`UpdateTemplateRequest`). Derived only from the pinned spec's schemas and descriptions.
-Values marked **assumed** are not stated by the spec; the conformance probe (Task 10)
-replaces them with observed values. The implementation (`to_template_resource`) and its
-tests follow this table.
+`UpdateTemplateRequest`). Derived from the pinned spec's schemas and descriptions, with
+values the spec does not state taken from the conformance probe (Task 10; **probed**, with
+the fixture and step or observation, see "Probed rules"). Values still marked **assumed**
+were not covered by the probe; **inferred** values extend a probed one to cases the probe
+did not send. The implementation (`to_template_resource`) and its tests follow this table.
 
 | Property | Source | Value / rule |
 |---|---|---|
 | `id` | server | new emulator id (`ids.new_id()`), immutable |
 | `name` | request | copied |
 | `image` | request | copied |
-| `args` | request+transform | `args` as sent, if sent. Otherwise, if `entrypoint` or `cmd` is sent, the compact JSON object `{"entrypoint":[...],"cmd":[...]}` holding only the non-empty lists of the two (spec: "the field `entrypoint` and `cmd` encode into"; exact encoding **assumed**). Otherwise `""` (**assumed**; the spec's examples return `""`). On PATCH, sending `entrypoint`/`cmd` without `args` replaces that half of the stored command and re-encodes. |
-| `entrypoint` | request+transform | always returned, deconstructed from `args` (spec: "Responses always return both representations"). JSON-object `args` → its `entrypoint` list; shell-string `args` → `[]`; `""` → `[]` (empty-list form **assumed**). |
-| `cmd` | request+transform | always returned, deconstructed from `args`. JSON-object `args` → its `cmd` list; shell-string `args` → split into arguments with POSIX shell rules (spec: "treated as CMD and split into arguments"; splitting rules **assumed**; unsplittable string → 400, **assumed**); `""` → `[]`. An `args` string that parses as a JSON object of any other form (other keys, or values that are not lists of strings, e.g. `{"foo":1}`) is a 400 rather than a shell string (spec: "Two shapes are accepted"; reading **assumed**; rule `args-shape`). |
-| `disk` | request / default | copied; when omitted `50` (**assumed**; the spec gives no default, `50` is its example) |
-| `mounts` | request / default | copied; when omitted `{}` (**assumed**; `TemplateMounts` allows an empty object and has no default) |
-| `ports` | request / default | copied; when omitted `[]` (**assumed**) |
-| `env` | request / default | copied; when omitted `{}` (**assumed**) |
-| `registry` | request / default | copied; when omitted `null` (**assumed**; the spec's examples return `null`) |
-| `serverless` | default | `false` (spec default) unless sent |
-| `public` | default | `false` (spec default) unless sent |
-| `category` | default | `"NVIDIA"` (spec default) unless sent |
-| `startSsh` | default | `true` (spec default) unless sent |
-| `startJupyter` | default | `true` (spec default) unless sent |
-| `allowedCudaVersions` | request+transform | copied; when omitted `[]` (spec: "Omit to accept any version" on create, "Empty means any version" on the resource) |
+| `args` | request+transform | `args` as sent, if sent, whatever its shape (no `args-shape` rule: **probed**, `management_rules: rule args-shape: create template with args of neither shape` is a 201). Otherwise, if `entrypoint` or `cmd` is sent, a JSON object `{"entrypoint": [...], "cmd": [...]}` holding only the non-empty lists of the two (spec: "the field `entrypoint` and `cmd` encode into"). It is a JSON object but not compact JSON (**probed**, `template_crud: observation command encoding`); the exact separators are masked in the fixture, so the emulator uses Python's default `json.dumps` separators (`", "`, `": "`; **inferred**), and the key order `entrypoint`, `cmd` is **assumed**. Otherwise `""` (**probed**, `template_crud: observation template defaults`). On PATCH, sending `entrypoint`/`cmd` without `args` replaces that half of the stored command and re-encodes. |
+| `entrypoint` | request+transform | deconstructed from `args` and **omitted when empty** (**probed**: absent from `template_crud` steps `create template`, `patch template args shell string` and `patch template clear args`; the observations' `null` for it is a missing key, not a JSON `null`). JSON-object `args` → its `entrypoint` value if that is a list of strings, else empty; shell-string `args` → empty. |
+| `cmd` | request+transform | deconstructed from `args` and **omitted when empty** (**probed**, as `entrypoint`). JSON-object `args` → its `cmd` value if that is a list of strings, else empty (`{"foo": 1}` shows neither field: **probed**, `management_rules: rule args-shape: ...`); shell-string `args` → split into arguments with POSIX shell rules (**probed**, `template_crud: observation shell args`, `cmdIsShellSplit`); a string `shlex` cannot split (an open quote) → split on whitespace (**inferred**; never a 400). |
+| `disk` | request / default | copied; when omitted `0` (**probed**, `template_crud: observation template defaults`). `0` breaks the spec's own `Template.disk` minimum of 1, so resource validation tolerates exactly that error (see "Probed rules") |
+| `mounts` | request / default | copied; when omitted `{}` (**probed**) |
+| `ports` | request / default | copied; when omitted `[]` (**probed**) |
+| `env` | request / default | copied; when omitted `{}` (**probed**) |
+| `registry` | request / default | copied; when omitted `null` (**probed**) |
+| `serverless` | default | `false` (spec default; **probed**) unless sent |
+| `public` | default | `false` (spec default; **probed**) unless sent |
+| `category` | default | `"NVIDIA"` (spec default; **probed**) unless sent |
+| `startSsh` | default | `true` (spec default; **probed**) unless sent |
+| `startJupyter` | default | `true` (spec default; **probed**) unless sent |
+| `allowedCudaVersions` | request+transform | copied; when omitted `[]` (spec: "Omit to accept any version" on create, "Empty means any version" on the resource; **probed**) |
 
 PATCH merges per the "PATCH merge table" below; the resulting template is checked against
-the "Management prose rules". DELETE of a template bound to an endpoint is a 400 (rule
-`template-delete-bound`; see "Bound template").
+the "Management prose rules". DELETE of any existing template succeeds: no template a
+client can reach is ever bound to an endpoint (see "Bound template").
 
 #### Request-to-resource mapping: Endpoint
 
 How each property of `#/components/schemas/Endpoint` is produced from a
 `CreateEndpointRequest` (and, for PATCH, from the stored endpoint merged with an
-`UpdateEndpointRequest`). Same sources and **assumed** convention as the Template table.
+`UpdateEndpointRequest`). Same sources and **probed** / **assumed** / **inferred**
+convention as the Template table. "Probed" here cites `endpoint_crud_queue` unless stated:
+its observations `endpoint from template` and `minimal endpoint` (no template), whose
+requests sent `name`, `type`, `image` or `templateId`, `cpu`, `workers` `{min: 0, max: 0}`
+(plus `idleTimeout: 7` for the endpoint from a template) and `scaling`, and nothing else.
 The implementation (`to_endpoint_resource`) and its tests follow this table.
 
 Order on create: validate the raw body; resolve the endpoint kind from `type`; apply the
@@ -229,25 +241,28 @@ conditional defaults; check the prose rules; validate the resource.
 | `name` | request | copied |
 | `type` | request | copied (required on create, immutable). Only `QUEUE` has an endpoint kind; `LOAD_BALANCER` is a blocking unsupported feature (501, also with strict mode off) |
 | `requestUrls` | server | built per request by the endpoint kind. `QUEUE`: `run`, `runSync`, `status`, `stream`, `cancel`, `retry`, `purgeQueue`, `health` under `<base>/v2/<id>/` with the spec's paths (`runsync`, `status/{job_id}`, `purge-queue`, ...; `{job_id}` is a literal placeholder, as in the spec's examples). `<base>` is `EMULATOR_PUBLIC_URL` (trailing `/` stripped) if set, else `<scheme>://<Host header>` of the request being answered |
-| `image`, `registry` | request / template / default | body, else the template's (see Template resolution); `registry` otherwise `null` (**assumed**, the spec's examples return `null`) |
-| `args`, `entrypoint`, `cmd` | request+transform | as in the Template table: `args` stored, `entrypoint`/`cmd` deconstructed and always returned (`BaseContainerConfig.args`: "Responses always return both representations"). Without body or template value, `args` is `""` (**assumed**) |
-| `disk` | request / template / default | body, else the template's, else `20` (**assumed**: the spec's create examples omit `disk` and their responses show `20`) |
-| `ports` | request / template / default | body, else the template's, else `[]` (**assumed**) |
-| `env` | request+template | the template's env merged per key with the body's, body winning; otherwise body, else `{}` (**assumed**) |
-| `gpu` | request | GPU endpoints only; omitted on CPU endpoints (spec's CPU example). `pools` copied; `excludedTypes` copied, omitted when not sent (**assumed**, per the spec's examples); `count` copied, default `1` (spec default); `allowedCudaVersions` copied, else seeded from the template (see below), else `[]` ("Empty means any version"); `minCudaVersion` copied, else `null` ("Null means no floor") |
-| `cpu` | request+transform | CPU endpoints only; omitted on GPU endpoints ("omitted for GPU endpoints"). Each entry keeps `id` and `vcpuCount` in submitted order and gains `memory` = `vcpuCount` × the flavor's GB per vCPU (spec: "derived from the selected flavor's catalog RAM multiplier"). Multipliers from the public CPU types table at <https://docs.runpod.io/sdk/configuration/cpu-types>: `cpu3c` 2, `cpu5c` 2, `cpu3g` 4. Any other flavor (including `cpu5g`, used in the spec's examples) is accepted with an `X-Emulator-Warning` and uses 4 GB per vCPU (**assumed**). The spec's own CPU example (`cpu5c`, 4 vCPU, `memory: 16`) disagrees with the docs table; the docs table wins until the probe observes the real value |
+| `image`, `registry` | request / template / default | body, else the template's (see Template resolution); an unset `registry` (`null`) is **omitted** from the response (**probed**: no `registry` key in either observed endpoint) |
+| `args`, `entrypoint`, `cmd` | request+transform | as in the Template table: `args` stored and always returned, `entrypoint`/`cmd` deconstructed and omitted when empty (**probed** for the empty case: `args` `""` with neither field; shown when non-empty is **inferred** from templates). Without body or template value, `args` is `""` (**probed**) |
+| `disk` | request / template / default | body, else the template's if not `0`, else `10` (**probed**: `10` with no template, and `10` from a template whose `disk` was its default `0`; a template's non-zero `disk` filling the endpoint is the spec's rule, not probed) |
+| `ports` | request / template / default | body, else the template's; `[]` is **omitted** from the response (**probed**) |
+| `env` | request+template | the template's env merged per key with the body's, body winning; otherwise body; `{}` is **omitted** from the response (**probed**) |
+| `gpu` | request | GPU endpoints only; omitted on CPU endpoints (spec's CPU example). `pools` copied; `excludedTypes` copied, omitted when not sent (**probed**, `cuda_patch_conflict: gpu endpoint`); `count` copied, default `1` (spec default; **probed**); `allowedCudaVersions` copied, else seeded from the template (see below; seeding not probed), else `[]` ("Empty means any version"; **probed**); `minCudaVersion` copied, else `null` ("Null means no floor"; **probed**, `cuda_patch_conflict: after clearing minCudaVersion`) |
+| `cpu` | request+transform | CPU endpoints only; omitted on GPU endpoints ("omitted for GPU endpoints"). Each entry keeps `id` and `vcpuCount` in submitted order and gains `memory` = `vcpuCount` × the flavor's GB per vCPU (spec: "derived from the selected flavor's catalog RAM multiplier"). Multipliers from the public CPU types table at <https://docs.runpod.io/sdk/configuration/cpu-types>: `cpu3c` 2, `cpu5c` 2, `cpu3g` 4. **Probed**: `cpu3c` with 2 vCPU shows `memory: 4` and `cpu5c` with 4 vCPU (sent by the harness, not a default) shows `memory: 8`, so the docs table is right and the spec's own CPU example (`cpu5c`, 4 vCPU, `memory: 16`) is wrong. `cpu3g` (4) is from the docs table, not probed. Any other flavor (including `cpu5g`, used in the spec's examples) is accepted with an `X-Emulator-Warning` and uses 4 GB per vCPU (**assumed**) |
 | `workers.min` | request / default | copied; default `0` (spec default) |
-| `workers.max` | request / default | copied; default `3` (spec default) |
-| `workers.idleTimeout` | request / conditional default | copied; default `10` (spec default) except for a `QUEUE` endpoint scaling on `REQUEST_COUNT`, where sending it in the request (create or PATCH) is a 400 and the stored value is omitted from responses (`EndpointWorkers.idleTimeout`: "rejected on create/update and omitted from responses for that combination"). The value is always stored: the default `10` is stored even on a `REQUEST_COUNT` create, and a PATCH switching to `REQUEST_COUNT` keeps the stored value (default or explicit) and only hides it. A PATCH switching back to `QUEUE_DELAY` shows the stored value again (**assumed**, to be probed) |
-| `workers.initTimeout` | request / default | copied; `null` when unset ("the endpoint setting, or null if none is set") |
+| `workers.max` | request / default | copied; default `3` (spec default; **assumed**: the harness always sent `max`) |
+| `workers.idleTimeout` | request / conditional default | copied; default `10` (spec default; **probed**, `minimal endpoint`, which did not send it) except for a `QUEUE` endpoint scaling on `REQUEST_COUNT`, where sending it in the request (create or PATCH) is a 400 and the stored value is omitted from responses (`EndpointWorkers.idleTimeout`: "rejected on create/update and omitted from responses for that combination"). The value is always stored: the default `10` is stored even on a `REQUEST_COUNT` create, and a PATCH switching to `REQUEST_COUNT` keeps the stored value (default or explicit) and only hides it. A PATCH switching back to `QUEUE_DELAY` shows the stored value again (**probed**: `idleTimeout under REQUEST_COUNT` hides the explicit `7`, `idleTimeout back under QUEUE_DELAY` shows `7` again) |
+| `workers.initTimeout` | request / default | copied; `null` when unset ("the endpoint setting, or null if none is set"; **probed**) |
 | `scaling` | request | copied (required on create; replaced whole on PATCH) |
-| `dataCenterIds` | request / default | copied; `[]` when omitted ("Omit or pass an empty array to let the scheduler choose"; the spec's CPU example returns `[]`) |
+| `dataCenterIds` | request / default | copied; `[]` when omitted ("Omit or pass an empty array to let the scheduler choose"; **probed**) |
 | `mounts` | request / default | always an object with all three lists `network`, `global`, `external`, each `[]` unless set (`EndpointMounts` requires all three). A list sent in `mounts` replaces that list; sending the deprecated `networkVolumes` without `mounts.network` sets `mounts.network` to `[{"volumeId": id}, ...]` |
 | `networkVolumes` | derived | the `volumeId`s of `mounts.network`, in order (the spec's example shows the two agreeing) |
-| `timeout` | request / default | copied; default `300000` (spec default) |
-| `flashboot` | request / default | copied; default `"OFF"` (spec default) |
-| `createdAt` | server | UTC time of creation, RFC 3339 with `Z`, second precision (precision **assumed**) |
-| `costCenter`, `tags`, `userId`, `version` | none | omitted (each is documented as absent or omitted when unavailable or unknown) |
+| `timeout` | request / default | copied; default `0` (**probed**; **contradicts** the spec's `CreateEndpointRequest.timeout` default `300000`). What `0` means for jobs is a job-API question (see "Probed rules") |
+| `flashboot` | request / default | copied; default `"OFF"` (spec default; **probed**) |
+| `createdAt` | server | UTC time of creation, RFC 3339 with `Z`, second precision (**assumed**). The probe found the live value is *not* of the form `YYYY-MM-DDTHH:MM:SSZ` (`createdAtSecondPrecisionUtc: false`) but the string is masked, so its actual form (fractional seconds, an offset, or something else) is **inconclusive** |
+| `tags` | server | `[]` (**probed**; the spec allows omission; tags cannot be set through this API) |
+| `userId` | server | a fixed synthetic id, `user_emulator` (**probed** that a string is present; the value is the emulator's) |
+| `version` | server | `1` (**probed** on create). The spec says it changes on edits that roll out new workers; the emulator keeps `1` (**assumed**: edits were not probed for it) |
+| `costCenter` | none | omitted (**probed**: absent from both observed endpoints) |
 
 **Conditional defaults.** `workers.idleTimeout` (above) is the only schema default with a
 prose rule restricting it in some configurations. The prose rejects only a value sent in
@@ -257,7 +272,9 @@ merge, and records need not track which fields came from defaults.
 **Template resolution** (`templateId` on `CreateEndpointRequest`). Unknown id → 404
 `template not found`; a template with `serverless: false` → 422. The template's `image`,
 `args`, `disk`, `ports`, `env` and `registry` (as its `Template` resource shows them) fill
-body fields that are absent, except `env`, merged per key with body values winning. For a
+body fields that are absent, except `env`, merged per key with body values winning, and
+except a `disk` of `0`, which leaves the endpoint default `10` (**probed**, see the
+Endpoint table). For a
 create with a `gpu` block that omits both `gpu.allowedCudaVersions` and
 `gpu.minCudaVersion`, the template's `allowedCudaVersions` seeds `gpu.allowedCudaVersions`.
 `startSsh`/`startJupyter` and the template's other fields are ignored. The values are
@@ -266,23 +283,22 @@ stored. On PATCH (`UpdateEndpointRequest.templateId`) the same container setting
 if sent in the PATCH body, `env` being the template's merged with the body's and replacing
 the endpoint's; no CUDA seeding (the PATCH description names only container settings).
 
-**Bound template** (**assumed**; Task 10's `template_delete_bound` and `endpoint_crud_queue`
-scenarios settle it). `deleteEndpoint` "permanently deletes a serverless endpoint and its
-bound template". The spec never names the bound template, but it rules out the template
-named by `templateId`: that may be a public catalog template, its settings are "resolved at
-create time", "later template edits do not affect the endpoint", and on PATCH "no link to
-the template is retained". So the bound template is one created for the endpoint: on
-create the emulator stores a serverless template named `<endpoint name> (endpoint <id>)`
-(name **assumed**) holding the endpoint's resolved container settings, records its id as
-`bound_template_id`, keeps its name and container settings in step on PATCH (so the name
-follows an endpoint rename, **assumed**), and deletes it with the endpoint. It is an
-ordinary template, so it appears in `GET /v2/templates` (**assumed**). A source template
-referenced by `templateId` is never deleted with the endpoint. `deleteTemplate` is
-"Rejected if the template is currently referenced by a pod ... or bound to a serverless
-endpoint" (400, "Template is in use by a pod or serverless endpoint and cannot be
-deleted"): since a source template is copied, not linked, only a bound template is ever
-in use, so `DELETE /v2/templates/<bound id>` is a 400 while its endpoint exists and
-deleting a source template succeeds (rule `template-delete-bound`).
+**Bound template** (**probed**, `template_delete_bound`; this replaces the design's earlier
+assumption that the bound template is an ordinary, listed template). `deleteEndpoint`
+"permanently deletes a serverless endpoint and its bound template". Live, creating an
+endpoint, with or without `templateId`, adds no template to `GET /v2/templates`
+(`templates after endpoint a` and `templates after endpoint b`: `newTemplates: 0`), so
+whatever template Runpod binds to an endpoint is hidden: never listed and its id never
+returned. Deleting the source template named by `templateId` while the endpoint exists
+is a 204 (step `delete referenced source template while endpoint exists`), and it stays
+deleted after the endpoints go (`after endpoint deletes`: `sourceTemplateListed: false`,
+`boundTemplatesRemaining: 0`). Since no client can reach a bound template, the emulator
+does not model one: it stores no template for an endpoint, and `deleteTemplate`'s "bound to
+a serverless endpoint" 400 can never apply (the `template-delete-bound` rule is removed;
+the emulator has no pods either). The `after rename` observation
+(`boundNameFollowsRename: false`) is vacuous, as no bound template was found to rename.
+The one visible trace of a bound template is name reservation (rule
+`endpoint-name-reserved`, below).
 
 **Catalog ids.** The spec enumerates no GPU pool, GPU type, CPU flavor or data center ids,
 so every sent `gpu.pools`, `gpu.excludedTypes`, `cpu[].id` and `dataCenterIds` value is
@@ -304,7 +320,9 @@ depth, unchanged. Rules:
   their items are never merged.
 - `merge-object`: recurse; the object's own fields follow their rows.
 - `clear-on:<sentinel>`: as `replace`, except that sending the sentinel removes the field,
-  so the resource shows its unset value (`[]`, `null` or `""` per the mapping tables).
+  so the resource shows its unset value (`[]`, `null` or `""` per the mapping tables) or
+  omits the field where the tables say so (`entrypoint`/`cmd`, and an endpoint's unset
+  `ports`, `env`, `registry`; **probed**, `template_crud: patch template clear args`).
 - `group-anchor:<anchor>`: the field and `<anchor>` are one selection. Sending the anchor
   without the field clears the field; sending only the field replaces it and keeps the
   anchor (unreachable for `gpu.excludedTypes`, whose schema `dependentRequired` makes it a
@@ -354,11 +372,13 @@ PATCH semantics, replaces the endpoint's env").
 
 Constraints the spec states only in prose, enumerated from every description reachable
 from `CreateEndpointRequest`, `UpdateEndpointRequest`, `CreateTemplateRequest` and
-`UpdateTemplateRequest` and from the ten template/serverless operation descriptions. Each
-has a registry row `management.rule.<slug>` and lives in `management/rules.py` (except
-`template-delete-bound`, checked by the DELETE route). Supported rules answer 400 with
-the detail shown; the slug, trigger and detail are stable (Task 9 conformance steps
-exercise each). Ignored rules need Runpod's catalog or account state: the request
+`UpdateTemplateRequest` and from the ten template/serverless operation descriptions, plus
+one rule observed live (`endpoint-name-reserved`). Each has a registry row
+`management.rule.<slug>` and lives in `management/rules.py` (except
+`endpoint-name-reserved`, checked by the endpoint routes because it needs the store).
+Supported rules answer 400 with the detail shown; the slug, trigger and detail are stable
+(Task 9 conformance steps exercise each spec rule; the probe confirmed every supported
+spec rule below with a 400, see "Probed rules"). Ignored rules need Runpod's catalog or account state: the request
 succeeds and `X-Emulator-Warning` names the skipped check. They are `ignored` rather than
 `unsupported` because a skipped check is not a feature the client uses; `unsupported`
 would turn every CPU endpoint create into a 501 under strict mode.
@@ -372,15 +392,18 @@ would turn every CPU endpoint create into a 501 under strict mode.
 | `cpu-vcpu-power-of-two` | supported | endpoint create, PATCH | a resulting `cpu[].vcpuCount` is not a power of two | `cpu[].vcpuCount must be a power of two.` | `BaseCpuConfig.vcpuCount`: "must be a power of two" |
 | `mounts-one-kind` | supported | endpoint create, PATCH | more than one of the resulting `mounts.network`, `mounts.global`, `mounts.external` is non-empty | `An endpoint can carry only one kind of volume (network, global or external); to switch kinds, send [] for the current kind and the new list in the same request.` | `EndpointMountsInput`: "Both kinds cannot be present on the endpoint at once"; `external`: "it cannot be on the endpoint together with a network or global volume" |
 | `network-volumes-agree` | supported | endpoint create, PATCH | body has `networkVolumes` and `mounts.network` with different volume ids | `mounts.network and the deprecated networkVolumes must agree exactly when sent together.` | "`network` may accompany the deprecated `networkVolumes` field only if the two agree exactly." |
-| `args-shape` | supported | template and endpoint create, PATCH | resulting `args` is an unsplittable shell string, or a JSON object not of the `entrypoint`/`cmd` form | `args is not a valid shell command string.` / `args must be a shell command string or a JSON object of the form {"entrypoint":[...],"cmd":[...]} holding lists of strings.` | `BaseContainerConfig.args`: "Two shapes are accepted." |
 | `args-command-agree` | supported | template and endpoint create, PATCH | body has `args` and an `entrypoint` or `cmd` that differs from `args` deconstructed | `args and entrypoint/cmd must describe the same command when sent together.` | "Supplying `args` together with `entrypoint` or `cmd` is allowed only when they describe the same command" |
-| `template-delete-bound` | supported | template DELETE | the template is an endpoint's bound template | `Template is in use by a pod or serverless endpoint and cannot be deleted` (the spec's 400 description, verbatim) | deleteTemplate: "Rejected if the template is currently referenced by a pod ... or bound to a serverless endpoint." |
+| `endpoint-name-reserved` | supported | endpoint create, PATCH that changes `name` | the resulting name is one a deleted endpoint had when it was deleted | `endpoint template names must be unique. check that you do not already have an endpoint with a similar template.` (the live detail, verbatim) | none: observed live, not fixtured (see "Probed rules") |
 | `gpu-excluded-types-catalog` | ignored | endpoint create, PATCH | body has `gpu.excludedTypes` | — | "Rejected with 400 if a value is not a GPU type in one of `pools`"; createEndpoint: "a selection that leaves none is rejected" |
 | `cpu-vcpu-flavor` | ignored | endpoint create, PATCH | body has `cpu` | — | `vcpuCount`: "Must be valid for the selected CPU flavor" |
 | `cpu-disk-limit` | ignored | endpoint create, PATCH | CPU endpoint, on create (also with `disk` omitted) or when the PATCH sends `disk`, `cpu` or `templateId` | — | `BaseContainerConfig.disk`: "On CPU, bounded by the selected vCPU count times `maxContainerDiskGbPerVcpu` ...; a larger value is a 400." |
 | `network-volume-per-data-center` | ignored | endpoint create, PATCH | body sets more than one network volume | — | `EndpointMountsInput.network`: "at most one per data center" |
 | `ecr-delegation` | ignored | endpoint create, PATCH | resulting image is in a private Amazon ECR registry with no `registry`, on create or when the PATCH sends `image`, `registry` or `templateId` | — | createEndpoint: "must be covered by one of your ECR delegations ...; otherwise the create returns 400"; updateEndpoint: "a patch that changes neither `image` nor `registry` is not" |
 | `flashboot-tier-limit` | ignored | endpoint create, PATCH | the request turns FlashBoot on | — | createEndpoint/updateEndpoint 409: "the account is at a usage tier limit on endpoints with FlashBoot enabled" |
+
+Removed after the probe (see "Probed rules"): `args-shape` ("Two shapes are accepted"; the
+live API accepts and stores `args` of any shape) and `template-delete-bound` (no
+client-reachable template is ever bound).
 
 Not rules here: duplicate `cpu` entries ("Exact duplicate configurations are rejected"),
 `excludedTypes` without `pools`, "At most one global volume" and "At most one external
@@ -393,7 +416,9 @@ Ownership (public catalog templates → 404 on PATCH/DELETE), pods and organizat
 
 **Scheduler.** One scheduler owns all job state and all transitions, driven by the Clock.
 Every transition is atomic under a single lock. Each endpoint has worker slots equal to
-its maximum worker count (`workers.max`; with 0, jobs stay `IN_QUEUE`).
+its maximum worker count (`workers.max`). With `workers.max` 0, the live API refuses the
+job instead of queueing it (409 `ENDPOINT_PAUSED`, before any validation; **probed**,
+this **contradicts** the earlier "jobs stay `IN_QUEUE`"; see "Probed rules").
 
 Lifecycle: `IN_QUEUE` → (slot free and scripted `queueDelayMs` elapsed) → `IN_PROGRESS`
 → (scripted `executionMs` elapsed) → `COMPLETED` or `FAILED`; or → `TIMED_OUT` when the
@@ -419,6 +444,192 @@ behavior scripted for that job id if one exists, else the endpoint's next FIFO b
 
 **health** is computed from scheduler state: `workers.running` = busy slots,
 `workers.idle` = `max(workers.min - running, 0)`.
+
+### Probed rules
+
+Results of the live conformance probe of 2026-12-05 (Task 10), against the public API with
+a throwaway CPU endpoint running `conformance/handler/handler.py`. Evidence is cited as
+`<scenario>: <step label>` for a step of `fixtures/<scenario>.json`, as `<scenario>:
+observation <name>` for its `observations`, or as **observed live, not fixtured** for what
+was seen in the same session but is not in a committed fixture. `elapsedMs` and `timings`
+are evidence, not contract. Plan 2 is written from this section: where it disagrees with
+"Constraints and facts" or "Job API" above, this section wins, and each disagreement is
+marked **contradicts**.
+
+#### Management API
+
+Settled and implemented (the mapping tables cite the details):
+
+- Template defaults: `disk` 0, `serverless` false, `public` false, `startJupyter` true,
+  `startSsh` true, `args` `""`, `mounts` `{}`, `ports` `[]`, `env` `{}`, `registry` null,
+  `allowedCudaVersions` `[]`, `category` NVIDIA (`template_crud: observation template
+  defaults`). `disk` 0 **contradicts** the spec's own `Template.disk` minimum of 1 (the
+  only tolerated resource-validation error) and the design's assumed 50.
+- `entrypoint` and `cmd` are omitted when empty, on templates and endpoints; they are
+  present only when non-empty (`template_crud` steps `create template`, `patch template
+  entrypoint and cmd`, `patch template args shell string`, `patch template clear args`).
+  This **contradicts** the spec's "Responses always return both representations" and the
+  design's assumed `[]`; clearing `args` shows neither field (not `null`, not `[]`).
+- `entrypoint`/`cmd` encode into `args` as a JSON object that is not compact JSON
+  (`template_crud: observation command encoding`); a shell string becomes `cmd` split by
+  shell rules (`observation shell args`).
+- No `args-shape` rule: `{"foo": 1}` is accepted (201) and shows neither `entrypoint` nor
+  `cmd` (`management_rules: rule args-shape: create template with args of neither shape`).
+  **Contradicts** the design's reading of "Two shapes are accepted" as a 400.
+- Endpoint defaults: `disk` 10, `timeout` 0, `flashboot` OFF, `workers.idleTimeout` 10,
+  `workers.initTimeout` null, `dataCenterIds` `[]`, `version` 1, `tags` `[]`, `userId`
+  present; `ports`, `env`, `registry` omitted when unset; `costCenter` absent
+  (`endpoint_crud_queue: observation minimal endpoint`, `observation endpoint from
+  template`). `timeout` 0 **contradicts** the spec default 300000; `disk` 10
+  **contradicts** the assumed 20; `tags`/`userId`/`version` being present
+  **contradicts** the design's "omitted".
+- A template's `disk` of 0 does not fill an endpoint created from it: the endpoint shows
+  10 (`endpoint_crud_queue: observation endpoint from template`).
+- CPU memory: `cpu3c` 2 vCPU → 4 GB, `cpu5c` 4 vCPU → 8 GB (both sent by the harness),
+  so the public CPU types table is right and the spec's `cpu5c` example (16 GB) is wrong
+  (`endpoint_crud_queue` observations).
+- A stored `idleTimeout` is hidden under `REQUEST_COUNT` and shown again under
+  `QUEUE_DELAY` (`endpoint_crud_queue: observation idleTimeout under REQUEST_COUNT`,
+  `observation idleTimeout back under QUEUE_DELAY`).
+- CUDA: a GPU endpoint shows `allowedCudaVersions` `[]` beside a set `minCudaVersion`, and
+  `minCudaVersion` null after clearing it with `""`; `excludedTypes` is omitted when not
+  sent (`cuda_patch_conflict` observations).
+- Every supported spec prose rule answers 400 problem+json: `compute-exactly-one` (both
+  and neither), `compute-family-immutable`, `cuda-exclusive` (create, and PATCH in
+  `cuda_patch_conflict: patch allowedCudaVersions without clearing minCudaVersion`),
+  `idle-timeout-request-count`, `cpu-vcpu-power-of-two`, `mounts-one-kind`,
+  `network-volumes-agree`, `args-command-agree` (`management_rules`, one step each).
+- The bound template is hidden: endpoint creates add no listed template, and deleting the
+  source template while its endpoint exists is a 204 (`template_delete_bound`; see "Bound
+  template"). **Contradicts** the design's listed, renamed bound template and its
+  `template-delete-bound` 400, both removed.
+- A deleted endpoint's name stays reserved: after a template and an endpoint created with
+  the same fresh name are both deleted, creating an endpoint with that name is a 400 with
+  detail `endpoint template names must be unique. check that you do not already have an
+  endpoint with a similar template.`, still at least 8 minutes later, and the reservation
+  is not visible in either list (**observed live, not fixtured**). The emulator reserves
+  the name an endpoint had when it was deleted (which name, creation or final, is reserved
+  after a rename is not probed) and rejects a create or a renaming PATCH to it. Whether a
+  *live* endpoint's name also blocks a new one was not probed; the emulator allows it.
+- Errors: no auth → 401; malformed JSON and `[]` → 422 with `errors`; unknown field →
+  422; unknown template or endpoint id on GET, or on endpoint DELETE → 404; GET after
+  DELETE → 404; DELETE → 204 with no body or content type (`management_errors`,
+  `template_crud`, `endpoint_crud_queue`).
+
+Inconclusive:
+
+- `createdAt` is not of the form `YYYY-MM-DDTHH:MM:SSZ` (`createdAtSecondPrecisionUtc:
+  false` in both `endpoint_crud_queue` observations), but the string is masked, so its
+  real form is unknown. The emulator keeps second-precision UTC with `Z` (the spec's own
+  example form); a later probe should record the shape (for example a regex match per
+  candidate form) rather than one boolean.
+- `version` after edits; `workers.max` default; template CUDA seeding; a template's
+  non-zero `disk` filling an endpoint. Not exercised; the emulator follows the spec.
+
+#### Job API
+
+Shapes (all job responses are `application/json`; all errors `application/problem+json`
+with `title`, `status`, `detail`, plus `code` on the 409). Keys outside the harness's
+allowlist are dropped and counted, so a response may carry keys not listed here:
+
+- `POST /run` → 200 `{id, status: "IN_QUEUE"}` (every job scenario's run step).
+- `GET /status/{id}` by state: `IN_QUEUE` → `{id, status}` (`ttl_expiry_in_queue: status
+  before ttl`); `IN_PROGRESS` → `{id, status, delayTime}` plus one undocumented key;
+  `COMPLETED` → `{id, status, delayTime, executionTime, output}` plus one; `FAILED` →
+  `{id, status, delayTime, executionTime}` plus two, no `output` (`fail_status: fail
+  status 2 FAILED`); `CANCELLED` → `{id, status, delayTime, executionTime}` plus one
+  (`cancel_in_progress: after cancel status 1 CANCELLED`). The undocumented keys' names
+  were not recorded; Plan 2 should not invent them (a later probe can extend the allowlist,
+  for example to learn whether the FAILED one carries the handler's error).
+- `POST /runsync` that finishes within `wait` → 200 with the `COMPLETED` status shape
+  (`retry_completed: runsync echo`).
+- `GET /health` → 200 `{jobs: {completed, failed, inProgress, inQueue, retried}, workers:
+  {idle, running}}` plus four undocumented `workers` keys (`health_shape: health`).
+- `POST /purge-queue` → 200 `{removed, status: "completed"}`, status lowercase as the docs
+  say (`purge_queue: purge-queue`).
+
+Rules (settled unless marked):
+
+- **Auth.** `Authorization: Bearer <key>` and the bare key both work; no header → 401
+  problem+json (`job_auth_forms`: `health with Bearer key`, `health with bare key`,
+  `health without auth`).
+- **Paused endpoint.** A run or runsync on an endpoint with `workers.max` 0 → 409
+  problem+json, `code: ENDPOINT_PAUSED`, checked before any input validation
+  (`health_shape: run on a paused endpoint`; before-validation **observed live, not
+  fixtured**). **Contradicts** "with 0, jobs stay `IN_QUEUE`".
+- **Input not required.** A run or runsync body without `input` is accepted: `/run` → 200
+  `IN_QUEUE`, `/runsync` → 200 (`run_without_input`: `run without input`, `runsync without
+  input`). **Contradicts** the docs' "`input` (required)".
+- **Size limit.** An 11 MB `/run` body → 400 problem+json (`run_oversized: run with 11 MB
+  body`), consistent with the documented 10 MB limit. The exact threshold and the
+  `/runsync` 20 MB limit were not probed; Plan 2 uses the documented limits.
+- **Unknown job id** → 400 problem+json, not 404 (`missing_job_status: status of unknown
+  job`). The id sent was not in Runpod's id format, so a well-formed unknown id may differ
+  (**inconclusive** for that case). Plan 2: an id the emulator never issued → 400; an id
+  it issued and later removed (ttl, retention, purge) → 404 (next rules).
+- **ttl expiry.** A job still queued when its `policy.ttl` (10000 ms) elapses is removed:
+  status → 404 problem+json about 15 s after submission (`ttl_expiry_in_queue: status after
+  ttl`). The ttl origin for a job that has started is not probed; Plan 2 counts ttl from
+  submission (**assumed**).
+- **Purge.** `purge-queue` removes queued jobs only (the running job is untouched and can
+  be cancelled afterwards); a purged job's status → 404 (`purge_queue: status of purged
+  job`, `cancel occupying job`).
+- **runsync retention.** A completed runsync job's status → 404 70 s later
+  (`runsync_retention: status after 70 s`), consistent with the documented 1 min.
+- **runsync `wait` expiry.** When `wait` (2000 ms) elapses first, `/runsync` answers 200
+  with the job's current status and `{id, status, delayTime}` (`IN_PROGRESS` here, no
+  `executionTime` or `output`), and the job keeps running to `COMPLETED`
+  (`runsync_wait_expiry`). A job still queued at expiry answers `IN_QUEUE` (**inferred**).
+  The default `wait` is about 90 s, as documented: `run_without_input: runsync without
+  input` answered `IN_PROGRESS` after about 90 s (`elapsedMs`) on a cold worker.
+- **Cancel.** In progress → 200 `CANCELLED` with `{id, status, delayTime, executionTime}`,
+  and status stays `CANCELLED` (`cancel_in_progress`). On a `COMPLETED` job → 200 with body
+  `{status: "COMPLETED"}` (no `id`) plus one undocumented key; the job stays `COMPLETED`
+  (`cancel_completed: cancel completed job`, `status after cancel`).
+- **Retry of a completed job** → 400 problem+json; the job stays `COMPLETED` with its
+  output (`retry_completed: retry completed job`, `status after retry`; also
+  `execution_timeout_then_retry: retry`). Consistent with the docs (FAILED/TIMED_OUT only).
+- **Failure.** A handler that raises ends `FAILED` (`fail_status: fail status 2 FAILED`).
+- **Statuses seen:** `IN_QUEUE`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`; no
+  status outside the documented list appeared in any scenario. `TIMED_OUT` was never
+  observed (see timeouts), so it stays in the list on the docs' word.
+
+Inconclusive:
+
+- **Execution timeout and its precedence.** No timeout was enforced: a 10 s job finished
+  `COMPLETED` (`executionTime` about 10.2 s) with `policy.executionTimeout` 5000 alone
+  (`execution_timeout_then_retry: first attempt status 2 COMPLETED`), with endpoint
+  `timeout` 5000 alone, with endpoint 5000 and policy 20000, and with endpoint 20000 and
+  policy 5000 (`endpoint_timeout_precedence`; every precedence verdict in its observation
+  is `false`). So neither a 5 s endpoint `timeout` nor a 5 s `executionTimeout` stops a
+  10 s job, and no precedence rule can be read off. Plan 2 meanwhile (**assumed**): the
+  effective execution timeout is `policy.executionTimeout` when sent, else the endpoint's
+  `timeout` when it is greater than 0 (0, the live default, sets none), else the
+  documented 600000 ms; it runs from `IN_PROGRESS`; exceeding it ends `TIMED_OUT`. Mark
+  the registry rows that depend on it accordingly, and re-probe with a wider margin (for
+  example a 60 s job against 10 s limits).
+- **Deadlines on retry.** Because the timeout was not enforced, the retry step met a
+  `COMPLETED` job (400) and no retry of a `FAILED` or `TIMED_OUT` job was observed. Plan 2
+  follows the docs (same id, output cleared, back to `IN_QUEUE`) and restarts the
+  execution deadline on each attempt (**assumed**).
+- **`/run` retention (30 min).** The slow `run_retention` scenario was skipped. Plan 2
+  removes a completed `/run` job 30 min after completion (docs) and answers its status
+  with 404, as for the other removals (**assumed** by analogy).
+
+#### Unverified items
+
+Each row of the unverified-item map in `conformance/README.md`:
+
+| Unverified item | Verdict |
+|---|---|
+| `/runsync` response when `wait` expires | **settled**: 200, current status (`IN_PROGRESS`), `{id, status, delayTime}`; the job continues (`runsync_wait_expiry: runsync sleep 10 wait 2000`) |
+| completeness of status list | **settled** for the paths exercised: only documented statuses appeared (`IN_QUEUE`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`); `TIMED_OUT` unobserved, kept per the docs |
+| response after retention / ttl expiry | **settled** for runsync retention (404, `runsync_retention: status after 70 s`) and queued ttl expiry (404, `ttl_expiry_in_queue: status after ttl`); **inconclusive** for `/run` retention (`run_retention` skipped: Plan 2 uses the documented 30 min and 404) |
+| bare key vs `Bearer` on job API | **settled**: both accepted, none → 401 (`job_auth_forms`) |
+| endpoint timeout vs `policy.executionTimeout` | **inconclusive**: no 5 s limit was enforced on a 10 s job in any trial (`endpoint_timeout_precedence`); Plan 2 uses the assumed rule above and re-probes |
+| deadlines on retry (origin, reset or not) | **inconclusive**: no retry of a FAILED/TIMED_OUT job happened (`execution_timeout_then_retry: retry` met a COMPLETED job, 400); Plan 2 restarts the deadline per attempt (assumed) |
+| error bodies for invalid job requests | **settled**: all problem+json; no `input` accepted (200), 11 MB → 400, unknown id → 400, cancel of COMPLETED → 200 no-op, retry of COMPLETED → 400 (`run_without_input`, `run_oversized`, `missing_job_status`, `cancel_completed`, `retry_completed`) |
+| run on a paused (`workers.max` 0) endpoint | **settled**: 409 `ENDPOINT_PAUSED` before validation (`health_shape: run on a paused endpoint`) |
 
 ### Scripting and test clock (control API)
 

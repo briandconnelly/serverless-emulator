@@ -139,7 +139,7 @@ inputs are synthetic.
 Steps that exercise each supported `management.*` registry row, as
 `<scenario>:<step label>` for `Feature.fixture_steps` (Task 11). The prose-rule steps live
 in the `management_rules` scenario, except `cuda-exclusive` on PATCH
-(`cuda_patch_conflict`) and `template-delete-bound` (`template_delete_bound`).
+(`cuda_patch_conflict`).
 
 | Registry row | Step(s) |
 |---|---|
@@ -160,16 +160,23 @@ in the `management_rules` scenario, except `cuda-exclusive` on PATCH
 | `management.rule.cpu-vcpu-power-of-two` | `management_rules:rule cpu-vcpu-power-of-two: create with vcpuCount 6` |
 | `management.rule.mounts-one-kind` | `management_rules:rule mounts-one-kind: create with network and global volumes` |
 | `management.rule.network-volumes-agree` | `management_rules:rule network-volumes-agree: create with disagreeing networkVolumes` |
-| `management.rule.args-shape` | `management_rules:rule args-shape: create template with args of neither shape` (recorded only: the design marks the trigger assumed) |
 | `management.rule.args-command-agree` | `management_rules:rule args-command-agree: create template with args disagreeing with cmd` |
-| `management.rule.template-delete-bound` | `template_delete_bound:delete referenced source template while endpoint exists` (always present), `template_delete_bound:delete bound template while endpoint exists` (only present when a bound template was discovered) |
+| `management.rule.endpoint-name-reserved` | none yet: observed live, not fixtured (design, "Probed rules") |
+
+The probe removed two rows (design, "Probed rules"): `args-shape`, whose step
+`management_rules:rule args-shape: create template with args of neither shape` is a 201
+live and now evidence for `management.templates.create`, and `template-delete-bound`,
+whose step `template_delete_bound:delete referenced source template while endpoint exists`
+is a 204 live and evidence for `management.templates.delete`. The live API lists no bound
+template, so `delete bound template while endpoint exists` never runs.
 
 `tests/conformance/test_harness_offline.py::test_rule_steps_hit_their_rule` checks that
 each rule step provokes that rule's 400 on the emulator, not some other rejection.
 
 ## Assumed values observed
 
-Observations that settle the `assumed` values in the design's mapping tables:
+Observations that settle the `assumed` values in the design's mapping tables (the values
+they settled on are in the design's mapping tables and "Probed rules"):
 
 | Assumed value (design) | Scenario: observation |
 |---|---|
@@ -191,6 +198,8 @@ at cleanup), so a template created meanwhile by someone else is never touched; t
 of all new templates is recorded either way.
 
 ## Unverified item → scenario map
+
+Each row's verdict (settled or inconclusive) is in the design's "Probed rules".
 
 | Unverified item (design) | Scenario(s) |
 |---|---|
