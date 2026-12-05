@@ -1,0 +1,360 @@
+import dataclasses
+
+import pytest
+from fastapi.testclient import TestClient
+
+from serverless_emulator.app import EmulatorState, create_api_app
+from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.spec import Spec
+
+ENDPOINT = "#/components/schemas/Endpoint"
+LIST = "#/components/schemas/ListEndpointsResponse"
+PROBLEM = "application/problem+json"
+
+QUEUE_SCALING = {"type": "QUEUE_DELAY", "queueDelay": 4}
+GPU_BODY = {
+    "name": "gpu-ep",
+    "image": "example/worker:1",
+    "type": "QUEUE",
+    "gpu": {"pools": ["ADA_24"]},
+    "scaling": QUEUE_SCALING,
+}
+CPU_BODY = {
+    "name": "cpu-ep",
+    "image": "example/worker:1",
+    "type": "QUEUE",
+    "cpu": [{"id": "cpu3c", "vcpuCount": 4}, {"id": "cpu3g", "vcpuCount": 2}],
+    "scaling": QUEUE_SCALING,
+}
+SERVERLESS_TEMPLATE = {
+    "name": "source",
+    "image": "example/from-template:1",
+    "args": "python handler.py",
+    "disk": 30,
+    "ports": ["8000/http"],
+    "env": {"A": "template", "B": "template"},
+    "registry": "cred-1",
+    "allowedCudaVersions": ["12.8"],
+    "serverless": True,
+}
+
+
+def create(client: TestClient, body: dict) -> dict:
+    response = client.post("/v2/serverless", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def create_template(client: TestClient, body: dict) -> str:
+    response = client.post("/v2/templates", json=body)
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def make_client(config: EmulatorConfig, state: EmulatorState, **headers: str) -> TestClient:
+    return TestClient(
+        create_api_app(config, state), headers={"Authorization": "Bearer test", **headers}
+    )
+
+
+def assert_problem(response, status: int) -> dict:
+    assert response.status_code == status, response.text
+    assert response.headers["content-type"] == PROBLEM
+    return response.json()
+
+
+def test_create_queue_endpoint_cpu(client: TestClient, spec: Spec) -> None:
+    created = create(client, CPU_BODY)
+    assert spec.validate(ENDPOINT, created) == []
+    assert created["type"] == "QUEUE"
+    # docs.runpod.io CPU types table: cpu3c 2 GB per vCPU, cpu3g 4 GB per vCPU.
+    assert created["cpu"] == [
+        {"id": "cpu3c", "vcpuCount": 4, "memory": 8},
+        {"id": "cpu3g", "vcpuCount": 2, "memory": 8},
+    ]
+    assert "gpu" not in created
+    assert created["workers"] == {"min": 0, "max": 3, "idleTimeout": 10, "initTimeout": None}
+    assert created["timeout"] == 300000
+    assert created["flashboot"] == "OFF"
+    assert created["dataCenterIds"] == []
+    assert created["networkVolumes"] == []
+    assert (created["args"], created["disk"], created["ports"], created["env"]) == ("", 20, [], {})
+    assert created["registry"] is None
+
+
+def test_create_queue_endpoint_gpu(client: TestClient, spec: Spec) -> None:
+    created = create(client, GPU_BODY)
+    assert spec.validate(ENDPOINT, created) == []
+    assert created["type"] == "QUEUE"
+    assert created["gpu"] == {
+        "pools": ["ADA_24"],
+        "count": 1,
+        "allowedCudaVersions": [],
+        "minCudaVersion": None,
+    }
+    assert "cpu" not in created
+    assert set(created["requestUrls"]) == {
+        "run",
+        "runSync",
+        "status",
+        "stream",
+        "cancel",
+        "retry",
+        "purgeQueue",
+        "health",
+    }
+
+
+def test_unlisted_cpu_flavor_warns(client: TestClient, spec: Spec) -> None:
+    response = client.post(
+        "/v2/serverless", json={**CPU_BODY, "cpu": [{"id": "cpu5g", "vcpuCount": 8}]}
+    )
+    assert response.status_code == 201
+    assert response.json()["cpu"] == [{"id": "cpu5g", "vcpuCount": 8, "memory": 32}]
+    assert "cpu5g" in response.headers["X-Emulator-Warning"]
+
+
+def test_mounts_always_present(client: TestClient, spec: Spec) -> None:
+    created = create(client, GPU_BODY)
+    assert created["mounts"] == {"network": [], "global": [], "external": []}
+    with_global = create(client, {**GPU_BODY, "mounts": {"global": [{"volumeId": "g1"}]}})
+    assert with_global["mounts"] == {"network": [], "global": [{"volumeId": "g1"}], "external": []}
+    legacy = create(client, {**GPU_BODY, "networkVolumes": ["v1"]})
+    assert legacy["mounts"]["network"] == [{"volumeId": "v1"}]
+    assert legacy["networkVolumes"] == ["v1"]
+    assert spec.validate(ENDPOINT, legacy) == []
+    got = client.get(f"/v2/serverless/{with_global['id']}").json()
+    assert got["mounts"] == with_global["mounts"]
+
+
+def test_request_urls_use_host_header(config: EmulatorConfig, state: EmulatorState) -> None:
+    client = make_client(config, state, Host="127.0.0.1:49153")
+    created = create(client, GPU_BODY)
+    base = f"http://127.0.0.1:49153/v2/{created['id']}"
+    assert created["requestUrls"] == {
+        "run": f"{base}/run",
+        "runSync": f"{base}/runsync",
+        "status": f"{base}/status/{{job_id}}",
+        "stream": f"{base}/stream/{{job_id}}",
+        "cancel": f"{base}/cancel/{{job_id}}",
+        "retry": f"{base}/retry/{{job_id}}",
+        "purgeQueue": f"{base}/purge-queue",
+        "health": f"{base}/health",
+    }
+
+
+def test_request_urls_use_public_url_when_set(config: EmulatorConfig, state: EmulatorState) -> None:
+    public = dataclasses.replace(config, public_url="https://emulator.example:9000/")
+    client = make_client(public, state, Host="127.0.0.1:49153")
+    created = create(client, GPU_BODY)
+    assert created["requestUrls"]["run"] == f"https://emulator.example:9000/v2/{created['id']}/run"
+
+
+def test_request_url_reaches_emulator(client: TestClient) -> None:
+    created = create(client, GPU_BODY)
+    response = client.get(created["requestUrls"]["health"])
+    body = assert_problem(response, 501)
+    assert body["code"] == "emulator_unsupported"
+    assert "/health" in body["detail"]
+    run = client.post(created["requestUrls"]["run"], json={"input": {}})
+    assert "/run" in assert_problem(run, 501)["detail"]
+
+
+def test_management_405_preserved(client: TestClient) -> None:
+    created = create(client, GPU_BODY)
+    assert_problem(client.put(f"/v2/serverless/{created['id']}", json={}), 405)
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_load_balancer_501(config: EmulatorConfig, state: EmulatorState, strict: bool) -> None:
+    client = make_client(dataclasses.replace(config, strict=strict), state)
+    body = {
+        **GPU_BODY,
+        "type": "LOAD_BALANCER",
+        "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
+    }
+    problem = assert_problem(client.post("/v2/serverless", json=body), 501)
+    assert problem["code"] == "emulator_unsupported"
+    assert state.store.endpoints == {}
+
+
+def test_missing_template_404(client: TestClient) -> None:
+    body = {key: value for key, value in GPU_BODY.items() if key != "image"}
+    problem = assert_problem(
+        client.post("/v2/serverless", json={**body, "templateId": "nope0000"}), 404
+    )
+    assert problem["detail"] == "template not found"
+
+
+def test_non_serverless_template_422(client: TestClient) -> None:
+    template_id = create_template(client, {**SERVERLESS_TEMPLATE, "serverless": False})
+    assert_problem(client.post("/v2/serverless", json={**GPU_BODY, "templateId": template_id}), 422)
+
+
+def test_template_fills_container_settings(client: TestClient, spec: Spec) -> None:
+    template_id = create_template(client, SERVERLESS_TEMPLATE)
+    body = {key: value for key, value in GPU_BODY.items() if key != "image"}
+    created = create(client, {**body, "templateId": template_id, "disk": 40})
+    assert spec.validate(ENDPOINT, created) == []
+    assert created["image"] == "example/from-template:1"
+    assert created["args"] == "python handler.py"
+    assert created["cmd"] == ["python", "handler.py"]
+    assert created["disk"] == 40
+    assert created["ports"] == ["8000/http"]
+    assert created["registry"] == "cred-1"
+    assert "templateId" not in created
+    # Snapshot: later template edits do not affect the endpoint.
+    client.patch(f"/v2/templates/{template_id}", json={"image": "example/changed:2"})
+    assert (
+        client.get(f"/v2/serverless/{created['id']}").json()["image"] == "example/from-template:1"
+    )
+
+
+def test_template_env_merged_per_key(client: TestClient) -> None:
+    template_id = create_template(client, SERVERLESS_TEMPLATE)
+    created = create(
+        client, {**GPU_BODY, "templateId": template_id, "env": {"B": "body", "C": "body"}}
+    )
+    assert created["env"] == {"A": "template", "B": "body", "C": "body"}
+    assert created["image"] == GPU_BODY["image"]
+
+
+def test_template_cuda_seeding(client: TestClient) -> None:
+    template_id = create_template(client, SERVERLESS_TEMPLATE)
+    gpu = create(client, {**GPU_BODY, "templateId": template_id})
+    assert gpu["gpu"]["allowedCudaVersions"] == ["12.8"]
+    cpu = create(client, {**CPU_BODY, "templateId": template_id})
+    assert "gpu" not in cpu
+    floor = create(
+        client,
+        {
+            **GPU_BODY,
+            "templateId": template_id,
+            "gpu": {"pools": ["ADA_24"], "minCudaVersion": "12.4"},
+        },
+    )
+    assert floor["gpu"]["allowedCudaVersions"] == []
+    assert floor["gpu"]["minCudaVersion"] == "12.4"
+    explicit = create(
+        client,
+        {
+            **GPU_BODY,
+            "templateId": template_id,
+            "gpu": {"pools": ["ADA_24"], "allowedCudaVersions": ["12.6"]},
+        },
+    )
+    assert explicit["gpu"]["allowedCudaVersions"] == ["12.6"]
+
+
+def test_patch_with_template(client: TestClient) -> None:
+    template_id = create_template(client, SERVERLESS_TEMPLATE)
+    created = create(client, {**GPU_BODY, "env": {"X": "endpoint"}})
+    response = client.patch(
+        f"/v2/serverless/{created['id']}", json={"templateId": template_id, "env": {"B": "body"}}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["image"] == "example/from-template:1"
+    assert body["env"] == {"A": "template", "B": "body"}
+    assert body["gpu"]["allowedCudaVersions"] == []
+
+
+def test_unlisted_gpu_id_warns(client: TestClient) -> None:
+    response = client.post("/v2/serverless", json={**GPU_BODY, "gpu": {"pools": ["NOT_A_POOL"]}})
+    assert response.status_code == 201
+    assert "GPU" in response.headers["X-Emulator-Warning"]
+
+
+def test_list_filters_501(client: TestClient) -> None:
+    problem = assert_problem(client.get("/v2/serverless", params={"filters": '{"tags":[]}'}), 501)
+    assert problem["code"] == "emulator_unsupported"
+
+
+def test_list_and_get(client: TestClient, spec: Spec) -> None:
+    ids = [create(client, {**GPU_BODY, "name": f"ep{i}"})["id"] for i in range(3)]
+    seen: list[str] = []
+    cursor = None
+    while True:
+        params: dict[str, str | int] = {"limit": 2}
+        if cursor:
+            params["cursor"] = cursor
+        body = client.get("/v2/serverless", params=params).json()
+        assert spec.validate(LIST, body) == []
+        seen += [e["id"] for e in body["endpoints"]]
+        if not body["pagination"]["hasNextPage"]:
+            break
+        cursor = body["pagination"]["nextCursor"]
+    assert seen == list(reversed(ids))
+    got = client.get(f"/v2/serverless/{ids[0]}")
+    assert got.status_code == 200
+    assert spec.validate(ENDPOINT, got.json()) == []
+    assert got.json()["name"] == "ep0"
+
+
+def test_patch_merges_workers(client: TestClient, spec: Spec) -> None:
+    created = create(client, GPU_BODY)
+    response = client.patch(
+        f"/v2/serverless/{created['id']}", json={"workers": {"initTimeout": 1800}, "name": "new"}
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert spec.validate(ENDPOINT, body) == []
+    assert body["workers"] == {"min": 0, "max": 3, "idleTimeout": 10, "initTimeout": 1800}
+    assert body["name"] == "new"
+    assert client.get(f"/v2/serverless/{created['id']}").json() == body
+
+
+@pytest.mark.parametrize("raw", ["[]", '"x"', "null", ""])
+def test_non_object_body_400(client: TestClient, raw: str) -> None:
+    created = create(client, GPU_BODY)
+    for method, url in (("POST", "/v2/serverless"), ("PATCH", f"/v2/serverless/{created['id']}")):
+        response = client.request(
+            method, url, content=raw, headers={"content-type": "application/json"}
+        )
+        assert_problem(response, 400)
+
+
+def test_delete_then_404(client: TestClient) -> None:
+    created = create(client, GPU_BODY)
+    url = f"/v2/serverless/{created['id']}"
+    assert client.delete(url).status_code == 204
+    for method, kwargs in (("GET", {}), ("PATCH", {"json": {"name": "x"}}), ("DELETE", {})):
+        problem = assert_problem(client.request(method, url, **kwargs), 404)
+        assert problem["detail"] == "endpoint not found"
+    assert client.get("/v2/serverless").json()["endpoints"] == []
+
+
+def test_delete_cascades_bound_template(client: TestClient, state: EmulatorState) -> None:
+    created = create(client, GPU_BODY)
+    bound_id = state.store.endpoints[created["id"]]["bound_template_id"]
+    bound = client.get(f"/v2/templates/{bound_id}")
+    assert bound.status_code == 200
+    assert bound.json()["image"] == GPU_BODY["image"]
+    assert bound.json()["serverless"] is True
+    assert client.delete(f"/v2/serverless/{created['id']}").status_code == 204
+    assert client.get(f"/v2/templates/{bound_id}").status_code == 404
+
+
+def test_delete_keeps_source_template(client: TestClient) -> None:
+    template_id = create_template(client, SERVERLESS_TEMPLATE)
+    created = create(client, {**GPU_BODY, "templateId": template_id})
+    assert client.delete(f"/v2/serverless/{created['id']}").status_code == 204
+    assert client.get(f"/v2/templates/{template_id}").status_code == 200
+
+
+def test_conditional_default_not_applied(client: TestClient, spec: Spec) -> None:
+    # EndpointWorkers.idleTimeout: not applicable to queue-based endpoints scaling on
+    # requestCount — rejected on create/update and omitted from responses.
+    body = {**GPU_BODY, "scaling": {"type": "REQUEST_COUNT", "requestCount": 2}}
+    created = create(client, body)
+    assert spec.validate(ENDPOINT, created) == []
+    assert "idleTimeout" not in created["workers"]
+    rejected = client.post("/v2/serverless", json={**body, "workers": {"idleTimeout": 10}})
+    assert_problem(rejected, 400)
+    patched = client.patch(f"/v2/serverless/{created['id']}", json={"workers": {"idleTimeout": 10}})
+    assert_problem(patched, 400)
+    # Switching an existing endpoint to REQUEST_COUNT hides its stored idleTimeout.
+    queue = create(client, GPU_BODY)
+    switched = client.patch(f"/v2/serverless/{queue['id']}", json={"scaling": body["scaling"]})
+    assert switched.status_code == 200
+    assert "idleTimeout" not in switched.json()["workers"]

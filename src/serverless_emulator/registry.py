@@ -51,7 +51,7 @@ _JOB_OPERATIONS = {
 
 FEATURES: tuple[Feature, ...] = (
     *_crud("templates", "templates", Status.SUPPORTED),
-    *_crud("endpoints", "endpoints", Status.UNSUPPORTED),
+    *_crud("endpoints", "endpoints", Status.SUPPORTED),
     Feature(
         "management.endpoints.type.LOAD_BALANCER",
         "management",
