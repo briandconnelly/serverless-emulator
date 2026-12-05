@@ -16,7 +16,7 @@
 
 - Repo: `serverless-emulator`, public on Brian's GitHub, MIT license. Package: `serverless_emulator` under `src/`.
 - `requires-python = ">=3.12"`. uv only; no `requirements.txt`. ruff for lint/format, ty for types.
-- **Public-information rule (spec § Public-information rule):** only public sources — docs.runpod.io, the public OpenAPI document, public repos `runpod/runpod-python` and `runpod/runpodctl`, and conformance observations. Never read Runpod's internal repos. No internal hostnames, service names, real ids, API keys, Slack/Linear/warehouse content in code, tests, fixtures, docs, or commit messages.
+- **Public-information rule (spec § Public-information rule):** only public sources — docs.runpod.io, the public OpenAPI document, public repos `runpod/runpod-python` and `runpod/runpodctl`, and conformance observations. Never read Runpod's internal repos. No internal hostnames, service names, real ids, API keys, internal chat, issue-tracker, or data-warehouse content in code, tests, fixtures, docs, or commit messages.
 - The OpenAPI document is **never committed**. Pin: URL `https://api.runpod.io/v2/openapi.json`, SHA-256 `ee63b7d169e48cfdd7bc7caf28c0c595c07bea8e9507c73cea67cbee6aa8f180` (observed 2026-12-04). If the live digest differs when you start, stop and tell Brian before bumping.
 - Errors: content type `application/problem+json`, body per the spec's `ErrorResponse`: required `title`, `status`, `detail`; optional `errors` (list of strings like `"$: additional properties 'bogus' not allowed"`), `code`.
 - 400 = malformed or conflicts with request rules; 422 = syntactically valid but fails schema validation (spec's `BadRequestError`/`UnprocessableEntityError`). 401 = missing/malformed bearer token.
