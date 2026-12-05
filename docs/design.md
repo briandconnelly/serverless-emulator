@@ -175,6 +175,39 @@ off, such fields are accepted, recorded, ignored, and flagged with `X-Emulator-W
   pagination per the spec. Fixture tests cover these projections.
 - Deleting an endpoint cancels its jobs.
 
+#### Request-to-resource mapping: Template
+
+How each property of `#/components/schemas/Template` is produced from a
+`CreateTemplateRequest` (and, for PATCH, from the stored template merged with an
+`UpdateTemplateRequest`). Derived only from the pinned spec's schemas and descriptions.
+Values marked **assumed** are not stated by the spec; the conformance probe (Task 10)
+replaces them with observed values. The implementation (`to_template_resource`) and its
+tests follow this table.
+
+| Property | Source | Value / rule |
+|---|---|---|
+| `id` | server | new emulator id (`ids.new_id()`), immutable |
+| `name` | request | copied |
+| `image` | request | copied |
+| `args` | request+transform | `args` as sent, if sent. Otherwise, if `entrypoint` or `cmd` is sent, the compact JSON object `{"entrypoint":[...],"cmd":[...]}` holding only the non-empty lists of the two (spec: "the field `entrypoint` and `cmd` encode into"; exact encoding **assumed**). Otherwise `""` (**assumed**; the spec's examples return `""`). On PATCH, sending `entrypoint`/`cmd` without `args` replaces that half of the stored command and re-encodes. |
+| `entrypoint` | request+transform | always returned, deconstructed from `args` (spec: "Responses always return both representations"). JSON-object `args` → its `entrypoint` list; shell-string `args` → `[]`; `""` → `[]` (empty-list form **assumed**). |
+| `cmd` | request+transform | always returned, deconstructed from `args`. JSON-object `args` → its `cmd` list; shell-string `args` → split into arguments with POSIX shell rules (spec: "treated as CMD and split into arguments"; splitting rules **assumed**; unsplittable string → 400, **assumed**); `""` → `[]`. |
+| `disk` | request / default | copied; when omitted `50` (**assumed**; the spec gives no default, `50` is its example) |
+| `mounts` | request / default | copied; when omitted `{}` (**assumed**; `TemplateMounts` allows an empty object and has no default) |
+| `ports` | request / default | copied; when omitted `[]` (**assumed**) |
+| `env` | request / default | copied; when omitted `{}` (**assumed**) |
+| `registry` | request / default | copied; when omitted `null` (**assumed**; the spec's examples return `null`) |
+| `serverless` | default | `false` (spec default) unless sent |
+| `public` | default | `false` (spec default) unless sent |
+| `category` | default | `"NVIDIA"` (spec default) unless sent |
+| `startSsh` | default | `true` (spec default) unless sent |
+| `startJupyter` | default | `true` (spec default) unless sent |
+| `allowedCudaVersions` | request+transform | copied; when omitted `[]` (spec: "Omit to accept any version" on create, "Empty means any version" on the resource) |
+
+Not implemented here (prose rules and PATCH semantics, Task 8): rejecting `args` sent with
+a different `entrypoint`/`cmd`; `mounts: {}` on PATCH leaving the stored mount unchanged
+(until then PATCH is a shallow merge); rejecting DELETE of a template an endpoint uses.
+
 ### Job API (v1: run, runsync, status, cancel, retry, purge-queue, health)
 
 **Scheduler.** One scheduler owns all job state and all transitions, driven by the Clock.
