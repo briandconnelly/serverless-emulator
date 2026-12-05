@@ -1,0 +1,120 @@
+"""Load the pinned public Runpod OpenAPI document and validate instances against it."""
+
+import copy
+import hashlib
+import json
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+import httpx
+from jsonschema import Draft202012Validator, ValidationError
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
+
+SPEC_URI = "urn:runpod:openapi"
+
+
+class SpecError(Exception):
+    """The pinned OpenAPI document is unavailable or does not match its pinned digest."""
+
+
+class Spec:
+    def __init__(self, document: dict[str, Any]) -> None:
+        self.document = document
+        resource = Resource.from_contents(document, default_specification=DRAFT202012)
+        self._registry: Registry = Registry().with_resource(SPEC_URI, resource)
+
+    def validate(self, ref: str, instance: object) -> list[str]:
+        validator = Draft202012Validator({"$ref": SPEC_URI + ref}, registry=self._registry)
+        errors = _flatten(validator.iter_errors(instance))
+        # A failed oneOf/anyOf member evaluates no properties, so the enclosing
+        # unevaluatedProperties check reports every field as unexpected. Those
+        # errors are noise whenever a real error exists.
+        if any(e.validator != "unevaluatedProperties" for e in errors):
+            errors = [e for e in errors if e.validator != "unevaluatedProperties"]
+        errors.sort(key=lambda e: list(map(str, e.absolute_path)))
+        return [f"{_format_path(e.absolute_path)}: {e.message}" for e in errors]
+
+    def apply_defaults(self, ref: str, instance: dict[str, Any]) -> dict[str, Any]:
+        result = copy.deepcopy(instance)
+        self._fill(self._lookup(ref), result)
+        return result
+
+    def _lookup(self, ref: str) -> dict[str, Any]:
+        """Resolve a document-local `#/a/b` JSON pointer."""
+        node: Any = self.document
+        for part in ref.removeprefix("#").strip("/").split("/"):
+            node = node[part.replace("~1", "/").replace("~0", "~")]
+        assert isinstance(node, dict)
+        return node
+
+    def _fill(self, schema: dict[str, Any], target: dict[str, Any]) -> None:
+        if "$ref" in schema:
+            self._fill(self._lookup(schema["$ref"]), target)
+        for member in schema.get("allOf", []):
+            self._fill(member, target)
+        for name, prop in schema.get("properties", {}).items():
+            if name not in target:
+                if "default" in prop:
+                    target[name] = copy.deepcopy(prop["default"])
+                continue
+            if isinstance(target[name], dict):
+                self._fill(prop, target[name])
+
+
+def _flatten(errors: Iterable[ValidationError]) -> list[ValidationError]:
+    """Replace oneOf/anyOf failures with the errors of the closest-matching branch."""
+    flat: list[ValidationError] = []
+    for error in errors:
+        if error.context:
+            branches: dict[object, list[ValidationError]] = {}
+            for sub in error.context:
+                branches.setdefault(sub.schema_path[0], []).append(sub)
+            closest = min(branches.values(), key=len)
+            flat.extend(_flatten(closest))
+        else:
+            flat.append(error)
+    return flat
+
+
+def _format_path(path: Iterable[str | int]) -> str:
+    out = "$"
+    for part in path:
+        out += f"[{part}]" if isinstance(part, int) else f".{part}"
+    return out
+
+
+def load_spec(
+    pin: Path = Path("spec-pin.json"),
+    path: Path | None = None,
+    cache_dir: Path = Path(".cache"),
+) -> Spec:
+    pin_data = json.loads(pin.read_text())
+    url, expected = pin_data["url"], pin_data["sha256"]
+    where = f"pinned OpenAPI document {url} (expected sha256 {expected})"
+
+    if path is not None:
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise SpecError(f"cannot read {path} for {where}: {exc.strerror}") from exc
+    else:
+        cached = cache_dir / f"openapi-{expected}.json"
+        if cached.exists():
+            raw = cached.read_bytes()
+        else:
+            try:
+                response = httpx.get(url, timeout=30, follow_redirects=True)
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                raise SpecError(f"cannot download {where}: {type(exc).__name__}") from exc
+            raw = response.content
+            if hashlib.sha256(raw).hexdigest() == expected:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                cached.write_bytes(raw)
+
+    actual = hashlib.sha256(raw).hexdigest()
+    if actual != expected:
+        raise SpecError(f"digest mismatch for {where}: got {actual}")
+    return Spec(json.loads(raw))

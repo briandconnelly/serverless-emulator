@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from serverless_emulator.app import EmulatorState, create_api_app, create_control_app
 from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.spec import Spec, load_spec
 
 
 @pytest.fixture
@@ -10,9 +11,14 @@ def config() -> EmulatorConfig:
     return EmulatorConfig()
 
 
+@pytest.fixture(scope="session")
+def spec() -> Spec:
+    return load_spec()
+
+
 @pytest.fixture
-def state() -> EmulatorState:
-    return EmulatorState()
+def state(spec: Spec) -> EmulatorState:
+    return EmulatorState(spec=spec)
 
 
 @pytest.fixture

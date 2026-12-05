@@ -17,6 +17,20 @@ jobs:
       - run: uv run ty check
       - run: uv run pytest -v
 
+  spec-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare live OpenAPI digest with spec-pin.json
+        run: |
+          url=$(python3 -c "import json; print(json.load(open('spec-pin.json'))['url'])")
+          old=$(python3 -c "import json; print(json.load(open('spec-pin.json'))['sha256'])")
+          new=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
+          if [ "$old" != "$new" ]; then
+            echo "::error::OpenAPI document changed: pinned sha256 $old, live sha256 $new"
+            exit 1
+          fi
+
   docker:
     runs-on: ubuntu-latest
     steps:

@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.spec import Spec
 
 PROBLEM_JSON = "application/problem+json"
 
@@ -13,6 +14,8 @@ PROBLEM_JSON = "application/problem+json"
 @dataclass
 class EmulatorState:
     """Mutable server state. Every field must have a default."""
+
+    spec: Spec | None = None
 
 
 async def _problem(request: Request, exc: StarletteHTTPException) -> JSONResponse:
