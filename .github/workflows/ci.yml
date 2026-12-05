@@ -5,12 +5,21 @@ on:
     branches: [main]
   pull_request:
 
+# Only spec-drift reads the live OpenAPI digest. The other jobs use the verified document
+# from the GitHub Actions cache (EMULATOR_CACHE_DIR's default, keyed on the pin; never
+# committed), so a live spec change fails only spec-drift. They fetch live only on a cold
+# cache.
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/serverless-emulator
+          key: openapi-${{ hashFiles('src/serverless_emulator/spec-pin.json') }}
       - run: uv sync
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -39,4 +48,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t serverless-emulator:ci .
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/serverless-emulator
+          key: openapi-${{ hashFiles('src/serverless_emulator/spec-pin.json') }}
+      - run: uv run python scripts/fetch_spec.py --dest "$RUNNER_TEMP/spec/openapi.json"
+      # The verified copy replaces the Dockerfile's fetching `spec` stage; the image
+      # build still checks its digest.
+      - run: docker build --build-context spec="$RUNNER_TEMP/spec" -t serverless-emulator:ci .
