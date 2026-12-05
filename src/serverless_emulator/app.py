@@ -5,6 +5,7 @@ from fastapi import Depends, FastAPI
 from serverless_emulator.auth import require_bearer, require_control_token, require_job_auth
 from serverless_emulator.clock import Clock, ManualClock, make_clock
 from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.control import routes as control_routes
 from serverless_emulator.errors import install_error_handlers
 from serverless_emulator.jobs import routes as job_routes
 from serverless_emulator.jobs.behaviors import BehaviorSelector, ScriptedBehaviors
@@ -80,4 +81,5 @@ def create_control_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
+    app.include_router(control_routes.router)
     return app

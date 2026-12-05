@@ -40,6 +40,25 @@ Environment variables, all optional:
 | `EMULATOR_SPEC_PATH` | unset (the image sets `/opt/spec/openapi.json`) | Read the OpenAPI document from this file instead of the cache; its digest is still checked. |
 | `EMULATOR_CACHE_DIR` | `~/.cache/serverless-emulator` | Where the verified OpenAPI document is cached when `EMULATOR_SPEC_PATH` is unset. |
 
+## Control API
+
+On the control port (8001), under `/_emulator/v1`. Errors are `application/problem+json`;
+an unknown endpoint or job id is 404, an invalid body is 422.
+
+| Route | Effect |
+| --- | --- |
+| `PUT /endpoints/{id}/default-behavior` | Set the behavior every new job gets (body: a behavior). |
+| `POST /endpoints/{id}/behaviors` | Queue behaviors (body: a non-empty list); each new job takes the next one first. |
+| `POST /jobs/{job_id}/retry-behavior` | The behavior for that job's next retry. |
+| `GET /endpoints/{id}/jobs` | `{"jobs": [...]}`: request (`s3Config` redacted), history, attempt, removal. |
+| `GET /clock` | `{"mode", "nowMs", "pendingRunsync"}`; wait for `pendingRunsync` before advancing. |
+| `POST /clock/advance` | Body `{"ms": n}`; manual clock only (409 otherwise). |
+| `POST /reset` | Clear templates, endpoints, jobs and scripted behaviors (204). |
+
+A behavior is `{"queueDelayMs", "executionMs", "outcome": "COMPLETED"|"FAILED", "output",
+"error"}`, every key optional. With nothing scripted, a job completes at once and echoes its
+`input`.
+
 ## Compatibility
 
 Unsupported management features return `501` in strict mode (and always for the blocking
