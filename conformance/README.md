@@ -1,0 +1,197 @@
+# Conformance harness
+
+Runs scenarios against real Runpod (`--target real`) or the emulator (`--target emulator`)
+and reduces every response to a synthetic, allowlisted fixture. Real runs are opt-in and
+cost a little; the emulator runs are free. See docs/design.md, "Verification".
+
+## Running
+
+```sh
+# Against a running emulator (default http://localhost:8000):
+uv run python -m conformance.run --target emulator [--scenario NAME ...] [--emulator-url URL]
+
+# Against real Runpod. The key is read from the environment only and is never logged,
+# printed or written.
+RUNPOD_API_KEY=... CONFORMANCE_HANDLER_IMAGE=<published handler image> \
+  uv run python -m conformance.run --target real [--scenario NAME ...] [--include-slow]
+
+# After reviewing the raw fixtures by eye, copy them into fixtures/:
+uv run python -m conformance.run --promote NAME ...
+```
+
+- Fixtures are written to `--raw-dir` (default `~/.cache/serverless-emulator/conformance-raw/`),
+  which must be outside the checkout. `--promote` is the only code path that writes
+  `fixtures/`, and only promotes fixtures recorded against real Runpod.
+- `redact_check` runs before every write, raw or promoted.
+- Every created endpoint, then every created template, is deleted when a scenario ends,
+  whether it passed or not. Anything that could not be deleted is printed as
+  `CLEANUP FAILED, delete by hand: ...` and the run exits non-zero.
+- Without `--scenario`, every scenario except the slow ones runs. Slow scenarios
+  (`run_retention`) need `--include-slow`, also when named.
+- The job scenarios answer 501 on the emulator until the job API exists (Plan 2).
+
+## Handler image
+
+The job scenarios need a worker image running `conformance/handler/handler.py` (the public
+`runpod` SDK, pinned in the Dockerfile). Input: `{"mode": "echo" | "sleep" | "fail",
+"seconds": number, "value": any}`; echo returns `{"value": value}`, sleep sleeps and then
+echoes, fail raises `RuntimeError("conformance failure")`.
+
+```sh
+docker build -t conformance-handler:dev conformance/handler
+```
+
+Runpod pulls the image, so a live run needs it published; set its reference in
+`CONFORMANCE_HANDLER_IMAGE`.
+
+## Fixtures
+
+```json
+{"scenario": "template_crud", "observedOn": "YYYY-MM-DD", "source": "public Runpod API",
+ "steps": [{"label": "...", "method": "GET", "path": "/v2/templates/<id>", "status": 200,
+            "contentType": "application/json", "body": {...}, "elapsedMs": 120,
+            "timings": {"delayTime": 10, "executionTime": 5012}}],
+ "observations": {"template defaults": {"resource": {...}}}}
+```
+
+- **Normalization is an allowlist.** Only property names from the spec's `Endpoint`,
+  `Template`, `ErrorResponse`, `ConflictResponse`, `Pagination` and list schemas, plus the
+  job API fields in the design's "Constraints and facts", survive; other keys are dropped
+  and counted in `_droppedKeys`. Values become `<str>`, `<int>`, `<float>`, `<bool>` or
+  `null`. A string keeps its value only if it is in its key's closed set (spec enums such
+  as `type`, `flashboot`, `category`, `code`; job statuses for `status`; HTTP reason
+  phrases for `title`). Lists keep every element. Ids the scenario created become `<id>`;
+  URLs become `<base>/v2/<id>/...`. Other path segments become `<str>`.
+- **List steps** keep only items the scenario created and mask `pagination`, so fixtures
+  do not depend on what else is in the account.
+- **`elapsedMs` and `timings`** (raw `delayTime`/`executionTime` of job responses) are
+  evidence for the probe, not contract; comparisons ignore them.
+- **`observations`** are facts a scenario derived, for replacing the design's `assumed`
+  values: numbers, booleans, `null` and `""` keep their values; other strings are masked
+  as in steps.
+- A status value outside its closed set is masked in the fixture and printed as a `note:`
+  on the console, so the closed set can be extended.
+
+## Checkpoints
+
+Each scenario asserts only what holds on both targets whatever the unknowns turn out to
+be: creates succeed, documented outcomes happen (a GET after DELETE is 404, a rule the
+spec states is rejected with a 4xx, a failing handler ends `FAILED`), polls finish in
+time. A failed checkpoint fails the scenario and no fixture is written. Anything the probe
+is meant to discover (bound templates, defaults, the `/runsync` answer on `wait` expiry,
+timeout precedence) is a recorded step or an observation, never a checkpoint. If a
+spec-stated rule turns out not to be enforced live, the checkpoint fails with the step's
+label; demote that step to a recorded-only step and record the finding in the design.
+
+Polling is bounded (`ScenarioContext.poll`, 120 s by default; 900 s for a cold start).
+
+## Scenarios
+
+Management scenarios use `workers.max` 0, so no worker runs or bills. Job scenarios
+create a CPU endpoint (`cpu3c`, 2 vCPU, `workers.max` 1 unless stated) from a template
+using `CONFORMANCE_HANDLER_IMAGE`; most first run one unrecorded echo job to wait out the
+cold start. Names are `conformance-<scenario>[-suffix]`; inputs are synthetic.
+
+| Scenario | Surface | `live_cost` |
+|---|---|---|
+| `template_crud` | management | free: workers.max 0, ~5 s wall clock |
+| `endpoint_crud_queue` | management | free: workers.max 0, ~5 s wall clock |
+| `management_errors` | management | free: workers.max 0, ~5 s wall clock |
+| `management_rules` | management | free: workers.max 0, ~5 s wall clock |
+| `cuda_patch_conflict` | management | free: GPU, workers.max 0 |
+| `template_delete_bound` | management | free: workers.max 0, ~5 s wall clock |
+| `run_status_lifecycle` | jobs | cold start (up to ~15 min wall clock, usually 1-3) + ~10 s CPU worker |
+| `runsync_wait_expiry` | jobs | cold start + ~15 s CPU worker |
+| `runsync_retention` | jobs | cold start + 70 s wait, ~5 s CPU worker |
+| `ttl_expiry_in_queue` | jobs | free: workers.max 0, ~20 s wait |
+| `execution_timeout_then_retry` | jobs | cold start + ~30 s CPU worker |
+| `endpoint_timeout_precedence` | jobs | cold start + ~40 s CPU worker |
+| `cancel_in_progress` | jobs | cold start + ~15 s CPU worker |
+| `cancel_completed` | jobs | cold start + ~5 s CPU worker |
+| `retry_completed` | jobs | cold start + ~5 s CPU worker |
+| `job_auth_forms` | jobs | free: no job runs, ~5 s |
+| `missing_job_status` | jobs | free: no job runs, ~5 s |
+| `run_without_input` | jobs | free: no job runs, ~5 s |
+| `run_oversized` | jobs | free: no job runs, 11 MB upload |
+| `purge_queue` | jobs | free: workers.max 0, ~5 s |
+| `health_shape` | jobs | free: no job runs, ~5 s |
+| `fail_status` | jobs | cold start + ~5 s CPU worker |
+| `run_retention` (slow) | jobs | 31 min wall clock |
+
+## Management registry coverage
+
+Steps that exercise each supported `management.*` registry row, as
+`<scenario>:<step label>` for `Feature.fixture_steps` (Task 11). The prose-rule steps live
+in the `management_rules` scenario, except `cuda-exclusive` on PATCH
+(`cuda_patch_conflict`) and `template-delete-bound` (`template_delete_bound`).
+
+| Registry row | Step(s) |
+|---|---|
+| `management.templates.create` | `template_crud:create template` |
+| `management.templates.get` | `template_crud:get template`, `template_crud:get template after delete` |
+| `management.templates.list` | `template_crud:list templates` |
+| `management.templates.update` | `template_crud:patch template name and env`, `template_crud:patch template entrypoint and cmd`, `template_crud:patch template args shell string`, `template_crud:patch template clear args` |
+| `management.templates.delete` | `template_crud:delete template` |
+| `management.endpoints.create` | `endpoint_crud_queue:create endpoint from template` |
+| `management.endpoints.get` | `endpoint_crud_queue:get endpoint`, `endpoint_crud_queue:get endpoint after delete` |
+| `management.endpoints.list` | `endpoint_crud_queue:list endpoints` |
+| `management.endpoints.update` | `endpoint_crud_queue:patch endpoint name`, `endpoint_crud_queue:patch scaling to REQUEST_COUNT`, `endpoint_crud_queue:patch scaling back to QUEUE_DELAY` |
+| `management.endpoints.delete` | `endpoint_crud_queue:delete endpoint` |
+| `management.rule.compute-exactly-one` | `management_rules:rule compute-exactly-one: create with gpu and cpu`, `management_rules:rule compute-exactly-one: create with neither gpu nor cpu` |
+| `management.rule.compute-family-immutable` | `management_rules:rule compute-family-immutable: patch cpu endpoint with gpu` |
+| `management.rule.cuda-exclusive` | `management_rules:rule cuda-exclusive: create with allowedCudaVersions and minCudaVersion`, `cuda_patch_conflict:patch allowedCudaVersions without clearing minCudaVersion` |
+| `management.rule.idle-timeout-request-count` | `management_rules:rule idle-timeout-request-count: create with idleTimeout on REQUEST_COUNT` |
+| `management.rule.cpu-vcpu-power-of-two` | `management_rules:rule cpu-vcpu-power-of-two: create with vcpuCount 6` |
+| `management.rule.mounts-one-kind` | `management_rules:rule mounts-one-kind: create with network and global volumes` |
+| `management.rule.network-volumes-agree` | `management_rules:rule network-volumes-agree: create with disagreeing networkVolumes` |
+| `management.rule.args-shape` | `management_rules:rule args-shape: create template with args of neither shape` (recorded only: the design marks the trigger assumed) |
+| `management.rule.args-command-agree` | `management_rules:rule args-command-agree: create template with args disagreeing with cmd` |
+| `management.rule.template-delete-bound` | `template_delete_bound:delete bound template while endpoint exists` (only present when a bound template was discovered) |
+
+`tests/conformance/test_harness_offline.py::test_rule_steps_hit_their_rule` checks that
+each rule step provokes that rule's 400 on the emulator, not some other rejection.
+
+## Assumed values observed
+
+Observations that settle the `assumed` values in the design's mapping tables:
+
+| Assumed value (design) | Scenario: observation |
+|---|---|
+| Template defaults: `args` `""`, `disk` 50, `mounts` `{}`, `ports` `[]`, `env` `{}`, `registry` `null`, `entrypoint`/`cmd` `[]` | `template_crud: template defaults` |
+| `entrypoint`/`cmd` encoding into `args` (compact JSON object) | `template_crud: command encoding` |
+| Shell-string `args` split into `cmd` | `template_crud: shell args` |
+| Cleared `args` shows `""`, `[]`, `[]` | `template_crud: cleared args` |
+| Endpoint defaults: `disk` 20, `args` `""`, `ports` `[]`, `env` `{}`, `registry` `null`, `dataCenterIds` `[]`, `createdAt` second precision | `endpoint_crud_queue: minimal endpoint` (no template), `endpoint_crud_queue: endpoint from template` |
+| CPU memory per vCPU (`cpu3c` 2 vCPU; `cpu5c` 4 vCPU, where docs and spec disagree) | `endpoint_crud_queue: endpoint from template`, `endpoint_crud_queue: minimal endpoint` (`cpu[].memory`) |
+| Stored `idleTimeout` hidden under `REQUEST_COUNT` and shown again under `QUEUE_DELAY` | `endpoint_crud_queue: idleTimeout under REQUEST_COUNT`, `idleTimeout back under QUEUE_DELAY` |
+| A bound template is created per endpoint and listed in `GET /v2/templates` | `template_delete_bound: templates after endpoint a`, `templates after endpoint b`, `endpoint from template` |
+| Bound template name follows an endpoint rename | `template_delete_bound: after rename` |
+| Deleting the endpoint deletes its bound template, not the source template | `template_delete_bound: after endpoint deletes`; steps `delete bound template while endpoint exists`, `delete referenced source template while endpoint exists` |
+| CUDA fields after clearing `minCudaVersion` | `cuda_patch_conflict: after clearing minCudaVersion` |
+
+Bound-template discovery diffs `GET /v2/templates` before and after each endpoint create.
+Only new templates whose name contains the endpoint's name or id are tracked (and deleted
+at cleanup), so a template created meanwhile by someone else is never touched; the count
+of all new templates is recorded either way.
+
+## Unverified item → scenario map
+
+| Unverified item (design) | Scenario(s) |
+|---|---|
+| `/runsync` response when `wait` expires | `runsync_wait_expiry` |
+| completeness of status list | all job scenarios (union of observed statuses) |
+| response after retention / ttl expiry | `runsync_retention`, `run_retention`, `ttl_expiry_in_queue` |
+| bare key vs `Bearer` on job API | `job_auth_forms` |
+| endpoint timeout vs `policy.executionTimeout` | `endpoint_timeout_precedence` |
+| deadlines on retry (origin, reset or not) | `execution_timeout_then_retry` — record `delayTime`/`executionTime` and timestamps of each status change after retry |
+| error bodies for invalid job requests | `run_without_input`, `run_oversized`, `missing_job_status`, `cancel_completed`, `retry_completed` |
+
+`endpoint_timeout_precedence` reads its trials' final statuses (all jobs sleep 10 s) as:
+
+| Rule | endpoint 5000, no policy | endpoint 5000, policy 20000 | endpoint 20000, policy 5000 |
+|---|---|---|---|
+| job policy wins | TIMED_OUT | COMPLETED | TIMED_OUT |
+| endpoint wins | TIMED_OUT | TIMED_OUT | COMPLETED |
+| shorter wins | TIMED_OUT | TIMED_OUT | TIMED_OUT |
+| longer wins | TIMED_OUT | COMPLETED | COMPLETED |
+| endpoint timeout ignored | COMPLETED | COMPLETED | TIMED_OUT |

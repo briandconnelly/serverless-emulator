@@ -1,0 +1,1118 @@
+"""Conformance scenarios, the recorder that turns their responses into fixtures, and the
+context they run in.
+
+A scenario talks to a `Target` through a `_Run`, recording each response under a stable
+step label. Checkpoints assert only what holds on both targets whatever the unknowns
+turn out to be (documented outcomes, creates succeeding, a GET after DELETE being 404);
+anything the probe is meant to discover is recorded as a step or an observation, never
+checked. Management scenarios use `workers.max` 0, so nothing runs or bills. Inputs are
+synthetic. See conformance/README.md for the scenario list.
+"""
+
+import json
+import re
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Literal
+
+import httpx
+
+from conformance.normalize import JOB_STATUSES, normalize, normalize_path, snapshot
+from conformance.targets import API_KEY, OMIT, Api, Target
+
+TERMINAL = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
+LIST_KEYS = ("templates", "endpoints")
+MASKED = "<masked>"
+# Upper snake case (`IN_QUEUE`) or lower snake case with an underscore (`not_found`).
+ENUM_LIKE = re.compile(r"^(?:[A-Z][A-Z0-9_]*|[a-z]+(?:_[a-z]+)+)$")
+
+
+class CheckpointError(Exception):
+    """A scenario's assertion about its own observations failed; the run fails."""
+
+
+@dataclass
+class RawStep:
+    """One recorded response, unnormalized. Held in memory only, never written."""
+
+    label: str
+    method: str
+    path: str
+    status: int
+    content_type: str | None
+    body: object
+    elapsed_ms: int
+
+
+class Recorder:
+    """Records a scenario's responses and reduces them to a fixture.
+
+    Normalization happens in `fixture()`, once every created id is known: list steps keep
+    only items the scenario created (ids registered with `register_id`) and mask their
+    `pagination`, so fixtures do not depend on other resources in the account.
+    """
+
+    def __init__(
+        self,
+        allowed_keys: frozenset[str],
+        literals: Mapping[str, frozenset[str]],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._allowed_keys = allowed_keys
+        self._literals = literals
+        self._clock = clock
+        self._start = clock()
+        self.ids: set[str] = set()
+        self.steps: list[RawStep] = []
+        self._observations: dict[str, dict[str, object]] = {}
+
+    def register_id(self, resource_id: str) -> None:
+        self.ids.add(resource_id)
+
+    def step(self, label: str, response: httpx.Response, method: str, path: str) -> dict:
+        """Record `response`; return its JSON object body, or `{}`."""
+        if any(s.label == label for s in self.steps):
+            raise ValueError(f"duplicate step label {label!r}")
+        body: object = None
+        if response.content:
+            try:
+                body = response.json()
+            except ValueError:
+                body = "<non-json>"
+        content_type = response.headers.get("content-type")
+        self.steps.append(
+            RawStep(
+                label=label,
+                method=method,
+                path=path,
+                status=response.status_code,
+                content_type=content_type.split(";")[0].strip() if content_type else None,
+                body=body,
+                elapsed_ms=round((self._clock() - self._start) * 1000),
+            )
+        )
+        return body if isinstance(body, dict) else {}
+
+    def observe(self, label: str, facts: dict[str, object]) -> None:
+        """Record facts the scenario derived (e.g. a returned default, a visibility flag).
+
+        Fact names are kept; values are reduced with `snapshot`, so numbers, booleans and
+        `""` survive but other strings are masked unless literal.
+        """
+        self._observations.setdefault(label, {}).update(facts)
+
+    def unlisted_literals(self) -> set[tuple[str, str]]:
+        """Label-like `(key, value)` pairs whose key has a closed set that lacks the value
+        (e.g. a job status the design does not list).
+
+        Normalization masks these; the CLI prints them (never writes them) so the closed
+        set can be extended. Only `ENUM_LIKE` values qualify, so URLs, ids and free text
+        that share a key name (`requestUrls.status`) are never shown.
+        """
+        found: set[tuple[str, str]] = set()
+
+        def walk(value: object, key: str | None) -> None:
+            if isinstance(value, dict):
+                for name, item in value.items():
+                    walk(item, name)
+            elif isinstance(value, list):
+                for item in value:
+                    walk(item, key)
+            elif isinstance(value, str) and key is not None and key in self._literals:
+                if value not in self._literals[key] and ENUM_LIKE.match(value):
+                    found.add((key, value))
+
+        for raw in self.steps:
+            walk(raw.body, None)
+        return found
+
+    def _body(self, body: object) -> object:
+        if body == "<non-json>":
+            return body
+        if isinstance(body, dict) and "pagination" in body:
+            body = {
+                **body,
+                **{
+                    key: [i for i in body[key] if isinstance(i, dict) and i.get("id") in self.ids]
+                    for key in LIST_KEYS
+                    if isinstance(body.get(key), list)
+                },
+            }
+        out = normalize(body, self._allowed_keys, self._literals, ids=self.ids)
+        if isinstance(out, dict) and isinstance(out.get("pagination"), dict):
+            out["pagination"] = {key: MASKED for key in out["pagination"]}
+        return out
+
+    def fixture(self, scenario: str, source: str = "public Runpod API") -> dict:
+        steps = []
+        for raw in self.steps:
+            step: dict[str, Any] = {
+                "label": raw.label,
+                "method": raw.method,
+                "path": normalize_path(raw.path, self.ids),
+                "status": raw.status,
+                "contentType": raw.content_type,
+                "body": self._body(raw.body),
+                # Evidence for the probe, not contract: comparisons ignore these.
+                "elapsedMs": raw.elapsed_ms,
+            }
+            if isinstance(raw.body, dict):
+                timings = {
+                    key: raw.body[key]
+                    for key in ("delayTime", "executionTime")
+                    if isinstance(raw.body.get(key), int | float)
+                    and not isinstance(raw.body.get(key), bool)
+                }
+                if timings:
+                    step["timings"] = timings
+            steps.append(step)
+        observations = {
+            label: {
+                name: snapshot(value, self._allowed_keys, self._literals, ids=self.ids)
+                for name, value in facts.items()
+            }
+            for label, facts in self._observations.items()
+        }
+        return {
+            "scenario": scenario,
+            "observedOn": date.today().isoformat(),
+            "source": source,
+            "steps": steps,
+            "observations": observations,
+        }
+
+
+@dataclass
+class ScenarioContext:
+    handler_image: str
+    # (kind, id) of every created resource, kind "endpoint" or "template", for cleanup.
+    created: list[tuple[str, str]] = field(default_factory=list)
+    checkpoints: list[tuple[str, bool]] = field(default_factory=list)
+    sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
+
+    def wait(self, seconds: float) -> None:
+        self.sleep(seconds)
+
+    def checkpoint(self, description: str, ok: bool) -> None:
+        self.checkpoints.append((description, ok))
+        if not ok:
+            raise CheckpointError(description)
+
+    def poll[T](
+        self,
+        fn: Callable[[], T],
+        until: Callable[[T], bool],
+        timeout_s: float = 120,
+        interval_s: float = 0.5,
+    ) -> T:
+        """Call `fn` every `interval_s` until `until(result)`; a timeout fails the run."""
+        deadline = self.clock() + timeout_s
+        while True:
+            result = fn()
+            if until(result):
+                return result
+            if self.clock() >= deadline:
+                self.checkpoint(f"condition reached within {timeout_s:g} s", False)
+            self.sleep(interval_s)
+
+
+@dataclass
+class Scenario:
+    name: str
+    surface: Literal["management", "jobs"]
+    run: Callable[[Target, Recorder, ScenarioContext], None]
+    live_cost: str
+    # Excluded unless the CLI gets --include-slow.
+    slow: bool = False
+
+
+# --- helpers ---------------------------------------------------------------------------
+
+QUEUE_DELAY = {"type": "QUEUE_DELAY", "queueDelay": 4}
+REQUEST_COUNT = {"type": "REQUEST_COUNT", "requestCount": 2}
+NO_WORKERS = {"min": 0, "max": 0}
+CPU = [{"id": "cpu3c", "vcpuCount": 2}]
+GPU = {"pools": ["ADA_24"]}  # the spec's example pool
+UNKNOWN_ID = "conformancenoid"
+_CREATED_AT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+def _ok(status: int) -> bool:
+    return 200 <= status < 300
+
+
+def _rejected(status: int) -> bool:
+    return 400 <= status < 500
+
+
+class _Run:
+    """One scenario run: the target, recorder and context, plus request helpers."""
+
+    def __init__(self, name: str, target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+        self.name = name
+        self.target = target
+        self.rec = rec
+        self.ctx = ctx
+
+    def resource_name(self, suffix: str = "") -> str:
+        return f"conformance-{self.name}{'-' + suffix if suffix else ''}"
+
+    def call(
+        self,
+        label: str,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        raw_body: bytes | None = None,
+    ) -> tuple[int, dict]:
+        response = self.target.request(
+            api, method, path, json=json, headers=headers, raw_body=raw_body
+        )
+        return response.status_code, self.rec.step(label, response, method, path)
+
+    def mgmt(self, label: str, method: str, path: str, **kwargs: Any) -> tuple[int, dict]:
+        return self.call(label, "management", method, path, **kwargs)
+
+    def track(self, kind: str, resource_id: str) -> None:
+        self.rec.register_id(resource_id)
+        self.ctx.created.append((kind, resource_id))
+
+    def create(self, label: str, kind: str, body: object, **kwargs: Any) -> tuple[int, dict]:
+        """POST a template or endpoint, tracking it for cleanup whenever it was created."""
+        path = "/v2/templates" if kind == "template" else "/v2/serverless"
+        status, created = self.mgmt(label, "POST", path, json=body, **kwargs)
+        if _ok(status) and isinstance(created.get("id"), str):
+            self.track(kind, created["id"])
+        return status, created
+
+    def checkpoint(self, description: str, ok: bool) -> None:
+        self.ctx.checkpoint(description, ok)
+
+    def template(self, label: str, **extra: Any) -> str:
+        body = {"name": self.resource_name(), "image": self.ctx.handler_image, **extra}
+        status, created = self.create(label, "template", body)
+        self.checkpoint(f"{label}: 2xx", _ok(status))
+        return created["id"]
+
+    def endpoint_body(self, suffix: str = "", **extra: Any) -> dict:
+        body: dict[str, Any] = {
+            "name": self.resource_name(suffix),
+            "type": "QUEUE",
+            "workers": dict(NO_WORKERS),
+            "scaling": QUEUE_DELAY,
+        }
+        if "templateId" not in extra:
+            body["image"] = self.ctx.handler_image
+        if "gpu" not in extra:
+            body["cpu"] = CPU
+        body.update(extra)
+        return body
+
+    def endpoint(self, label: str, body: dict) -> dict:
+        status, created = self.create(label, "endpoint", body)
+        self.checkpoint(f"{label}: 2xx", _ok(status))
+        return created
+
+    def reject(self, label: str, kind: str, body: object) -> None:
+        """A create the spec says is rejected: checkpoint a 4xx."""
+        status, _ = self.create(label, kind, body)
+        self.checkpoint(f"{label}: rejected with a 4xx", _rejected(status))
+
+
+# --- management scenarios --------------------------------------------------------------
+
+
+def template_crud(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _Run("template_crud", target, rec, ctx)
+    # Minimal create: everything else is a default (Template mapping table).
+    status, created = run.create(
+        "create template", "template", {"name": run.resource_name(), "image": ctx.handler_image}
+    )
+    run.checkpoint("create template: 2xx", _ok(status))
+    template_id = created["id"]
+    rec.observe("template defaults", {"resource": created})
+    path = f"/v2/templates/{template_id}"
+
+    status, _ = run.mgmt("get template", "GET", path)
+    run.checkpoint("get template: 200", status == 200)
+    status, listed = run.mgmt("list templates", "GET", "/v2/templates")
+    run.checkpoint("list templates: 200", status == 200)
+    run.checkpoint(
+        "list templates includes the created template",
+        any(t.get("id") == template_id for t in listed.get("templates", [])),
+    )
+
+    status, _ = run.mgmt(
+        "patch template name and env",
+        "PATCH",
+        path,
+        json={"name": run.resource_name("renamed"), "env": {"CONFORMANCE": "1"}},
+    )
+    run.checkpoint("patch template name and env: 200", status == 200)
+
+    # Command encoding (Template mapping table: `args`, `entrypoint`, `cmd`).
+    entrypoint, cmd = ["python", "-u"], ["handler.py"]
+    status, patched = run.mgmt(
+        "patch template entrypoint and cmd",
+        "PATCH",
+        path,
+        json={"entrypoint": entrypoint, "cmd": cmd},
+    )
+    run.checkpoint("patch template entrypoint and cmd: 200", status == 200)
+    args = patched.get("args")
+    rec.observe(
+        "command encoding",
+        {
+            "argsIsCompactJsonObject": args
+            == json.dumps({"entrypoint": entrypoint, "cmd": cmd}, separators=(",", ":")),
+            "argsIsJsonObject": isinstance(args, str) and _is_json_object(args),
+            "entrypointEchoed": patched.get("entrypoint") == entrypoint,
+            "cmdEchoed": patched.get("cmd") == cmd,
+        },
+    )
+    status, patched = run.mgmt(
+        "patch template args shell string", "PATCH", path, json={"args": "python -u handler.py"}
+    )
+    run.checkpoint("patch template args shell string: 200", status == 200)
+    rec.observe(
+        "shell args",
+        {
+            "cmdIsShellSplit": patched.get("cmd") == ["python", "-u", "handler.py"],
+            "entrypoint": patched.get("entrypoint"),
+        },
+    )
+    status, patched = run.mgmt("patch template clear args", "PATCH", path, json={"args": ""})
+    run.checkpoint("patch template clear args: 200", status == 200)
+    rec.observe(
+        "cleared args",
+        {
+            "args": patched.get("args"),
+            "entrypoint": patched.get("entrypoint"),
+            "cmd": patched.get("cmd"),
+        },
+    )
+
+    status, _ = run.mgmt("delete template", "DELETE", path)
+    run.checkpoint("delete template: 2xx", _ok(status))
+    status, _ = run.mgmt("get template after delete", "GET", path)
+    run.checkpoint("get template after delete: 404", status == 404)
+
+
+def _is_json_object(text: str) -> bool:
+    try:
+        return isinstance(json.loads(text), dict)
+    except ValueError:
+        return False
+
+
+def _endpoint_facts(resource: dict) -> dict[str, object]:
+    created_at = resource.get("createdAt")
+    return {
+        "resource": resource,
+        "createdAtSecondPrecisionUtc": isinstance(created_at, str)
+        and bool(_CREATED_AT.match(created_at)),
+    }
+
+
+def endpoint_crud_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _Run("endpoint_crud_queue", target, rec, ctx)
+    template_id = run.template("create template", serverless=True)
+    created = run.endpoint(
+        "create endpoint from template",
+        # An explicit idleTimeout shows whether a scaler switch keeps it.
+        run.endpoint_body(templateId=template_id, workers={**NO_WORKERS, "idleTimeout": 7}),
+    )
+    endpoint_id = created["id"]
+    rec.observe("endpoint from template", _endpoint_facts(created))
+    path = f"/v2/serverless/{endpoint_id}"
+
+    # Endpoint defaults without a template, on the flavor the spec's CPU example uses
+    # (its memory settles the docs-vs-spec disagreement in the mapping table). The create
+    # is an observation, not a checkpoint: the flavor may not be offered.
+    status, minimal = run.create(
+        "create minimal endpoint from image",
+        "endpoint",
+        run.endpoint_body("minimal", cpu=[{"id": "cpu5c", "vcpuCount": 4}]),
+    )
+    if _ok(status):
+        rec.observe("minimal endpoint", _endpoint_facts(minimal))
+
+    status, _ = run.mgmt("get endpoint", "GET", path)
+    run.checkpoint("get endpoint: 200", status == 200)
+    status, listed = run.mgmt("list endpoints", "GET", "/v2/serverless")
+    run.checkpoint("list endpoints: 200", status == 200)
+    run.checkpoint(
+        "list endpoints includes the created endpoint",
+        any(e.get("id") == endpoint_id for e in listed.get("endpoints", [])),
+    )
+
+    status, _ = run.mgmt(
+        "patch endpoint name", "PATCH", path, json={"name": run.resource_name("renamed")}
+    )
+    run.checkpoint("patch endpoint name: 200", status == 200)
+
+    # idleTimeout visibility across a scaler switch (Endpoint mapping table).
+    status, patched = run.mgmt(
+        "patch scaling to REQUEST_COUNT", "PATCH", path, json={"scaling": REQUEST_COUNT}
+    )
+    run.checkpoint("patch scaling to REQUEST_COUNT: 200", status == 200)
+    workers = patched.get("workers", {})
+    rec.observe(
+        "idleTimeout under REQUEST_COUNT",
+        {"idleTimeoutShown": "idleTimeout" in workers, "idleTimeout": workers.get("idleTimeout")},
+    )
+    status, patched = run.mgmt(
+        "patch scaling back to QUEUE_DELAY", "PATCH", path, json={"scaling": QUEUE_DELAY}
+    )
+    run.checkpoint("patch scaling back to QUEUE_DELAY: 200", status == 200)
+    workers = patched.get("workers", {})
+    rec.observe(
+        "idleTimeout back under QUEUE_DELAY",
+        {"idleTimeoutShown": "idleTimeout" in workers, "idleTimeout": workers.get("idleTimeout")},
+    )
+
+    status, _ = run.mgmt("delete endpoint", "DELETE", path)
+    run.checkpoint("delete endpoint: 2xx", _ok(status))
+    status, _ = run.mgmt("get endpoint after delete", "GET", path)
+    run.checkpoint("get endpoint after delete: 404", status == 404)
+
+
+def management_errors(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _Run("management_errors", target, rec, ctx)
+    no_auth = {"Authorization": OMIT}
+    status, _ = run.mgmt("list templates without auth", "GET", "/v2/templates", headers=no_auth)
+    run.checkpoint("list templates without auth: 401", status == 401)
+    status, _ = run.mgmt("list endpoints without auth", "GET", "/v2/serverless", headers=no_auth)
+    run.checkpoint("list endpoints without auth: 401", status == 401)
+
+    for label, raw in (
+        ("create template with malformed JSON", b'{"name": '),
+        ("create template with a JSON array body", b"[]"),
+    ):
+        status, _ = run.create(label, "template", None, raw_body=raw)
+        run.checkpoint(f"{label}: rejected with a 4xx", _rejected(status))
+    run.reject(
+        "create template with unknown field",
+        "template",
+        {"name": run.resource_name(), "image": ctx.handler_image, "bogus": True},
+    )
+
+    for label, path in (
+        ("get unknown template", f"/v2/templates/{UNKNOWN_ID}"),
+        ("get unknown endpoint", f"/v2/serverless/{UNKNOWN_ID}"),
+    ):
+        status, _ = run.mgmt(label, "GET", path)
+        run.checkpoint(f"{label}: rejected with a 4xx", _rejected(status))
+    status, _ = run.mgmt("delete unknown endpoint", "DELETE", f"/v2/serverless/{UNKNOWN_ID}")
+    run.checkpoint("delete unknown endpoint: rejected with a 4xx", _rejected(status))
+
+
+def management_rules(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """One step per supported `management.rule.*` row (except `template-delete-bound`,
+    in `template_delete_bound`). Rules the spec states are checkpointed as 4xx; a rule
+    whose trigger the design marks assumed is recorded only."""
+    run = _Run("management_rules", target, rec, ctx)
+    cpu_endpoint = run.endpoint("create cpu endpoint", run.endpoint_body())
+
+    run.reject(
+        "rule compute-exactly-one: create with gpu and cpu",
+        "endpoint",
+        run.endpoint_body("both", gpu=GPU, cpu=CPU),
+    )
+    neither = run.endpoint_body("neither")
+    del neither["cpu"]
+    run.reject("rule compute-exactly-one: create with neither gpu nor cpu", "endpoint", neither)
+
+    status, _ = run.mgmt(
+        "rule compute-family-immutable: patch cpu endpoint with gpu",
+        "PATCH",
+        f"/v2/serverless/{cpu_endpoint['id']}",
+        json={"gpu": {"count": 1}},
+    )
+    run.checkpoint(
+        "rule compute-family-immutable: patch cpu endpoint with gpu: rejected with a 4xx",
+        _rejected(status),
+    )
+
+    run.reject(
+        "rule cuda-exclusive: create with allowedCudaVersions and minCudaVersion",
+        "endpoint",
+        run.endpoint_body(
+            "cuda", gpu={**GPU, "allowedCudaVersions": ["12.8"], "minCudaVersion": "12.4"}
+        ),
+    )
+    run.reject(
+        "rule idle-timeout-request-count: create with idleTimeout on REQUEST_COUNT",
+        "endpoint",
+        run.endpoint_body("idle", scaling=REQUEST_COUNT, workers={**NO_WORKERS, "idleTimeout": 5}),
+    )
+    run.reject(
+        "rule cpu-vcpu-power-of-two: create with vcpuCount 6",
+        "endpoint",
+        run.endpoint_body("vcpu", cpu=[{"id": "cpu3c", "vcpuCount": 6}]),
+    )
+    run.reject(
+        "rule mounts-one-kind: create with network and global volumes",
+        "endpoint",
+        run.endpoint_body(
+            "mounts",
+            mounts={
+                "network": [{"volumeId": "conformancevol1"}],
+                "global": [{"volumeId": "conformancevol2"}],
+            },
+        ),
+    )
+    run.reject(
+        "rule network-volumes-agree: create with disagreeing networkVolumes",
+        "endpoint",
+        run.endpoint_body(
+            "volumes",
+            networkVolumes=["conformancevol1"],
+            mounts={"network": [{"volumeId": "conformancevol2"}]},
+        ),
+    )
+    # The design marks the trigger assumed ("reading assumed"), so no checkpoint.
+    run.create(
+        "rule args-shape: create template with args of neither shape",
+        "template",
+        {"name": run.resource_name("args"), "image": ctx.handler_image, "args": '{"foo": 1}'},
+    )
+    run.reject(
+        "rule args-command-agree: create template with args disagreeing with cmd",
+        "template",
+        {
+            "name": run.resource_name("agree"),
+            "image": ctx.handler_image,
+            "args": "python -u handler.py",
+            "cmd": ["python", "other.py"],
+        },
+    )
+
+
+def cuda_patch_conflict(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _Run("cuda_patch_conflict", target, rec, ctx)
+    created = run.endpoint(
+        "create gpu endpoint with minCudaVersion",
+        run.endpoint_body(gpu={**GPU, "minCudaVersion": "12.4"}),
+    )
+    path = f"/v2/serverless/{created['id']}"
+    rec.observe("gpu endpoint", {"gpu": created.get("gpu")})
+    status, _ = run.mgmt(
+        "patch allowedCudaVersions without clearing minCudaVersion",
+        "PATCH",
+        path,
+        json={"gpu": {"allowedCudaVersions": ["12.8"]}},
+    )
+    run.checkpoint(
+        "patch allowedCudaVersions without clearing minCudaVersion: rejected with a 4xx",
+        _rejected(status),
+    )
+    status, patched = run.mgmt(
+        "patch allowedCudaVersions clearing minCudaVersion",
+        "PATCH",
+        path,
+        json={"gpu": {"allowedCudaVersions": ["12.8"], "minCudaVersion": ""}},
+    )
+    run.checkpoint("patch allowedCudaVersions clearing minCudaVersion: 200", status == 200)
+    rec.observe("after clearing minCudaVersion", {"gpu": patched.get("gpu")})
+    status, _ = run.mgmt("get gpu endpoint after patch", "GET", path)
+    run.checkpoint("get gpu endpoint after patch: 200", status == 200)
+    status, _ = run.mgmt("delete gpu endpoint", "DELETE", path)
+    run.checkpoint("delete gpu endpoint: 2xx", _ok(status))
+
+
+def template_delete_bound(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Discover which template deleteEndpoint's "bound template" is, and whether DELETE
+    of a referenced template is rejected (design: "Bound template", all assumed)."""
+    run = _Run("template_delete_bound", target, rec, ctx)
+
+    def list_templates(label: str) -> list[dict]:
+        status, listed = run.mgmt(label, "GET", "/v2/templates")
+        run.checkpoint(f"{label}: 200", status == 200)
+        return [t for t in listed.get("templates", []) if isinstance(t, dict)]
+
+    def appeared(before: list[dict], after: list[dict], endpoint: dict, label: str) -> list[dict]:
+        """Templates new since `before`. Only those whose name carries the endpoint's name
+        or id are tracked (and so deleted at cleanup), so a template someone else creates
+        meanwhile is never touched."""
+        known = {t.get("id") for t in before}
+        new = [t for t in after if t.get("id") not in known and t.get("id") not in rec.ids]
+        bound = [t for t in new if _names_endpoint(t, endpoint)]
+        for template in bound:
+            run.track("template", template["id"])
+        rec.observe(label, {"newTemplates": len(new), "newTemplatesNamingEndpoint": len(bound)})
+        return bound
+
+    before = list_templates("list templates before")
+    source_id = run.template("create source template", serverless=True)
+    from_template = run.endpoint(
+        "create endpoint from template", run.endpoint_body("a", templateId=source_id)
+    )
+    after_a = list_templates("list templates after endpoint from template")
+    bound = appeared(
+        before + [{"id": source_id}], after_a, from_template, "templates after endpoint a"
+    )
+    rec.observe(
+        "endpoint from template",
+        {
+            "sourceTemplateListed": any(t.get("id") == source_id for t in after_a),
+            "boundNameHasEndpointId": any(
+                from_template.get("id", "") in t.get("name", "") for t in bound
+            ),
+            "bound": [{"serverless": t.get("serverless"), "disk": t.get("disk")} for t in bound],
+        },
+    )
+    if bound:
+        status, _ = run.mgmt("get bound template", "GET", f"/v2/templates/{bound[0]['id']}")
+        run.checkpoint("get bound template: 200", status == 200)
+
+    renamed = run.resource_name("a-renamed")
+    status, _ = run.mgmt(
+        "rename endpoint from template",
+        "PATCH",
+        f"/v2/serverless/{from_template['id']}",
+        json={"name": renamed},
+    )
+    run.checkpoint("rename endpoint from template: 200", status == 200)
+    after_rename = list_templates("list templates after rename")
+    bound_ids = {t["id"] for t in bound}
+    rec.observe(
+        "after rename",
+        {
+            "boundNameFollowsRename": any(
+                renamed in t.get("name", "") for t in after_rename if t.get("id") in bound_ids
+            )
+        },
+    )
+
+    without = run.endpoint("create endpoint without template", run.endpoint_body("b"))
+    after_b = list_templates("list templates after endpoint without template")
+    bound_b = appeared(after_rename, after_b, without, "templates after endpoint b")
+
+    # deleteTemplate: rejected while "bound to a serverless endpoint". Recorded, not
+    # checked: which template is bound is what this scenario discovers.
+    if bound:
+        run.mgmt(
+            "delete bound template while endpoint exists",
+            "DELETE",
+            f"/v2/templates/{bound[0]['id']}",
+        )
+    run.mgmt(
+        "delete referenced source template while endpoint exists",
+        "DELETE",
+        f"/v2/templates/{source_id}",
+    )
+
+    for label, endpoint in (
+        ("delete endpoint from template", from_template),
+        ("delete endpoint without template", without),
+    ):
+        status, _ = run.mgmt(label, "DELETE", f"/v2/serverless/{endpoint['id']}")
+        run.checkpoint(f"{label}: 2xx", _ok(status))
+    after_delete = list_templates("list templates after endpoint deletes")
+    remaining = {t.get("id") for t in after_delete}
+    rec.observe(
+        "after endpoint deletes",
+        {
+            "boundTemplatesRemaining": len({t["id"] for t in bound + bound_b} & remaining),
+            "sourceTemplateListed": source_id in remaining,
+        },
+    )
+
+
+def _names_endpoint(template: dict, endpoint: dict) -> bool:
+    name = template.get("name", "")
+    return isinstance(name, str) and any(
+        isinstance(value, str) and value and value in name
+        for value in (endpoint.get("name"), endpoint.get("id"))
+    )
+
+
+# --- job scenarios ---------------------------------------------------------------------
+# Implemented against the documented job API for the live probe; the emulator answers
+# 501 until Plan 2. CPU endpoints, `workers.max` 1 unless stated, the handler image from
+# CONFORMANCE_HANDLER_IMAGE (conformance/handler).
+
+COLD_START_TIMEOUT_S = 900
+
+
+class _JobRun(_Run):
+    endpoint_id: str = ""
+
+    def setup(self, *, workers_max: int = 1, warm: bool = True) -> str:
+        """Create the scenario's template and endpoint; optionally wait out a cold start."""
+        template_id = self.template("create template", serverless=True)
+        created = self.endpoint(
+            "create endpoint",
+            self.endpoint_body(
+                templateId=template_id,
+                # A longer idle timeout keeps the warmed worker for the whole scenario.
+                workers={"min": 0, "max": workers_max, "idleTimeout": 30},
+            ),
+        )
+        self.endpoint_id = created["id"]
+        if warm:
+            self.warm_up()
+        return self.endpoint_id
+
+    def jobs(self, label: str, method: str, suffix: str, **kwargs: Any) -> tuple[int, dict]:
+        return self.call(label, "jobs", method, f"/v2/{self.endpoint_id}/{suffix}", **kwargs)
+
+    def submit(
+        self,
+        label: str,
+        job_input: object,
+        *,
+        sync: bool = False,
+        query: str = "",
+        policy: dict | None = None,
+    ) -> tuple[int, dict]:
+        body: dict[str, object] = {"input": job_input}
+        if policy is not None:
+            body["policy"] = policy
+        status, response = self.jobs(
+            label, "POST", ("runsync" if sync else "run") + query, json=body
+        )
+        if isinstance(response.get("id"), str):
+            self.rec.register_id(response["id"])
+        return status, response
+
+    def warm_up(self) -> None:
+        """Run one unrecorded echo job, so later timings exclude the image pull."""
+        path = f"/v2/{self.endpoint_id}/run"
+        response = self.target.request(
+            "jobs", "POST", path, json={"input": {"mode": "echo", "value": "warm"}}
+        )
+        job_id = response.json().get("id") if _ok(response.status_code) else None
+        self.checkpoint("warm-up job accepted", isinstance(job_id, str))
+        final = self.ctx.poll(
+            lambda: self._raw_status(str(job_id)),
+            lambda s: s in TERMINAL or s is None,
+            timeout_s=COLD_START_TIMEOUT_S,
+            interval_s=2,
+        )
+        self.checkpoint("warm-up job completed", final == "COMPLETED")
+
+    def _raw_status(self, job_id: str) -> str | None:
+        response = self.target.request("jobs", "GET", f"/v2/{self.endpoint_id}/status/{job_id}")
+        if not _ok(response.status_code):
+            return None
+        return response.json().get("status")
+
+    def follow(
+        self,
+        prefix: str,
+        job_id: str,
+        *,
+        until: frozenset[str] = TERMINAL,
+        timeout_s: float = 120,
+    ) -> list[str]:
+        """Poll status every 0.5 s, recording a step each time the status changes, until a
+        status in `until` or a non-2xx response. Returns the distinct statuses seen."""
+        path = f"/v2/{self.endpoint_id}/status/{job_id}"
+        seen: list[str] = []
+        last: tuple[int, object] | None = None
+        done = False
+
+        def poll_once() -> bool:
+            nonlocal last, done
+            response = self.target.request("jobs", "GET", path)
+            body = response.json() if response.content and _is_json(response) else {}
+            status = body.get("status") if isinstance(body, dict) else None
+            key = (response.status_code, status)
+            if key != last:
+                last = key
+                shown = status if status in JOB_STATUSES else "other"
+                label = f"{prefix} status {len(seen) + 1} {shown}"
+                if not _ok(response.status_code):
+                    label = f"{prefix} status {len(seen) + 1} http {response.status_code}"
+                self.rec.step(label, response, "GET", path)
+                seen.append(str(status))
+            done = status in until or not _ok(response.status_code)
+            return done
+
+        self.ctx.poll(poll_once, lambda finished: finished, timeout_s=timeout_s)
+        return seen
+
+
+def _is_json(response: httpx.Response) -> bool:
+    try:
+        response.json()
+    except ValueError:
+        return False
+    return True
+
+
+def _echo(value: object = "conformance") -> dict:
+    return {"mode": "echo", "value": value}
+
+
+def _sleep(seconds: float) -> dict:
+    return {"mode": "sleep", "seconds": seconds, "value": "conformance"}
+
+
+def _job_id(run: _JobRun, label: str, status: int, response: dict) -> str:
+    run.checkpoint(f"{label}: 2xx with a job id", _ok(status) and "id" in response)
+    return response["id"]
+
+
+def run_status_lifecycle(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("run_status_lifecycle", target, rec, ctx)
+    run.setup()
+    status, response = run.submit("run sleep 5", _sleep(5))
+    job_id = _job_id(run, "run sleep 5", status, response)
+    seen = run.follow("lifecycle", job_id)
+    run.checkpoint(
+        "lifecycle includes IN_PROGRESS then COMPLETED",
+        "IN_PROGRESS" in seen and seen[-1] == "COMPLETED",
+    )
+
+
+def runsync_wait_expiry(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("runsync_wait_expiry", target, rec, ctx)
+    run.setup()
+    # What `/runsync` answers when `wait` expires first is the unknown being probed.
+    _, response = run.submit(
+        "runsync sleep 10 wait 2000", _sleep(10), sync=True, query="?wait=2000"
+    )
+    if isinstance(response.get("id"), str):
+        seen = run.follow("after runsync", response["id"])
+        run.checkpoint("job eventually COMPLETED", seen[-1:] == ["COMPLETED"])
+
+
+def runsync_retention(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("runsync_retention", target, rec, ctx)
+    run.setup()
+    status, response = run.submit("runsync echo", _echo(), sync=True)
+    run.checkpoint("runsync echo: COMPLETED", _ok(status) and response.get("status") == "COMPLETED")
+    ctx.wait(70)
+    run.jobs("status after 70 s", "GET", f"status/{response['id']}")
+
+
+def ttl_expiry_in_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("ttl_expiry_in_queue", target, rec, ctx)
+    run.setup(workers_max=0, warm=False)  # the job stays queued
+    status, response = run.submit("run with ttl 10000", _echo(), policy={"ttl": 10000})
+    job_id = _job_id(run, "run with ttl 10000", status, response)
+    run.jobs("status before ttl", "GET", f"status/{job_id}")
+    ctx.wait(15)
+    run.jobs("status after ttl", "GET", f"status/{job_id}")
+
+
+def execution_timeout_then_retry(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("execution_timeout_then_retry", target, rec, ctx)
+    run.setup()
+    status, response = run.submit(
+        "run sleep 10 executionTimeout 5000", _sleep(10), policy={"executionTimeout": 5000}
+    )
+    job_id = _job_id(run, "run sleep 10 executionTimeout 5000", status, response)
+    run.follow("first attempt", job_id)
+    # Each recorded status step carries elapsedMs and, when present, delayTime and
+    # executionTime: the evidence for deadline origins on retry.
+    run.jobs("retry", "POST", f"retry/{job_id}")
+    run.follow("after retry", job_id)
+
+
+def endpoint_timeout_precedence(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Trial 1: endpoint `timeout` 5000 ms, jobs without policy and with 20000 ms.
+    Trial 2: endpoint 20000 ms, job 5000 ms. All jobs sleep 10 s."""
+    run = _JobRun("endpoint_timeout_precedence", target, rec, ctx)
+    endpoint_id = run.setup()
+    path = f"/v2/serverless/{endpoint_id}"
+
+    def trial(name: str, policy: dict | None) -> str | None:
+        status, response = run.submit(f"{name} run", _sleep(10), policy=policy)
+        job_id = _job_id(run, f"{name} run", status, response)
+        seen = run.follow(name, job_id)
+        return seen[-1] if seen else None
+
+    status, _ = run.mgmt("patch endpoint timeout 5000", "PATCH", path, json={"timeout": 5000})
+    run.checkpoint("patch endpoint timeout 5000: 200", status == 200)
+    no_policy = trial("endpoint 5000 no policy", None)
+    longer = trial("endpoint 5000 policy 20000", {"executionTimeout": 20000})
+    status, _ = run.mgmt("patch endpoint timeout 20000", "PATCH", path, json={"timeout": 20000})
+    run.checkpoint("patch endpoint timeout 20000: 200", status == 200)
+    shorter = trial("endpoint 20000 policy 5000", {"executionTimeout": 5000})
+
+    outcome = (no_policy, longer, shorter)
+    t, c = "TIMED_OUT", "COMPLETED"
+    rec.observe(
+        "timeout precedence",
+        {
+            "endpoint5000NoPolicy": {"status": no_policy},
+            "endpoint5000Policy20000": {"status": longer},
+            "endpoint20000Policy5000": {"status": shorter},
+            "jobPolicyWins": outcome == (t, c, t),
+            "endpointWins": outcome == (t, t, c),
+            "shorterWins": outcome == (t, t, t),
+            "longerWins": outcome == (t, c, c),
+            "endpointTimeoutIgnored": outcome == (c, c, t),
+        },
+    )
+
+
+def cancel_in_progress(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("cancel_in_progress", target, rec, ctx)
+    run.setup()
+    status, response = run.submit("run sleep 30", _sleep(30))
+    job_id = _job_id(run, "run sleep 30", status, response)
+    seen = run.follow("before cancel", job_id, until=frozenset({"IN_PROGRESS"}) | TERMINAL)
+    run.checkpoint("job reached IN_PROGRESS", seen[-1:] == ["IN_PROGRESS"])
+    status, _ = run.jobs("cancel", "POST", f"cancel/{job_id}")
+    run.checkpoint("cancel: 2xx", _ok(status))
+    run.follow("after cancel", job_id)
+
+
+def _completed_job(run: _JobRun) -> str:
+    status, response = run.submit("runsync echo", _echo(), sync=True)
+    run.checkpoint("runsync echo: COMPLETED", _ok(status) and response.get("status") == "COMPLETED")
+    return response["id"]
+
+
+def cancel_completed(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("cancel_completed", target, rec, ctx)
+    run.setup()
+    job_id = _completed_job(run)
+    run.jobs("cancel completed job", "POST", f"cancel/{job_id}")
+    run.jobs("status after cancel", "GET", f"status/{job_id}")
+
+
+def retry_completed(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("retry_completed", target, rec, ctx)
+    run.setup()
+    job_id = _completed_job(run)
+    run.jobs("retry completed job", "POST", f"retry/{job_id}")
+    run.jobs("status after retry", "GET", f"status/{job_id}")
+
+
+def job_auth_forms(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("job_auth_forms", target, rec, ctx)
+    run.setup(warm=False)
+    bearer, _ = run.jobs("health with Bearer key", "GET", "health")
+    bare, _ = run.jobs("health with bare key", "GET", "health", headers={"Authorization": API_KEY})
+    run.jobs("health without auth", "GET", "health", headers={"Authorization": OMIT})
+    run.checkpoint("health answers 200 to at least one auth form", 200 in (bearer, bare))
+
+
+def missing_job_status(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("missing_job_status", target, rec, ctx)
+    run.setup(warm=False)
+    run.jobs("status of unknown job", "GET", "status/conformance-missing-job")
+
+
+def run_without_input(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("run_without_input", target, rec, ctx)
+    run.setup(warm=False)
+    run.jobs("run without input", "POST", "run", json={})
+    run.jobs("runsync without input", "POST", "runsync", json={})
+
+
+def run_oversized(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("run_oversized", target, rec, ctx)
+    run.setup(warm=False)
+    # 11 MB of input against the documented 10 MB `/run` limit.
+    body = json.dumps({"input": _echo("a" * (11 * 1024 * 1024))}).encode()
+    _, response = run.jobs("run with 11 MB body", "POST", "run", raw_body=body)
+    if isinstance(response.get("id"), str):  # accepted after all: track the job
+        rec.register_id(response["id"])
+
+
+def purge_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("purge_queue", target, rec, ctx)
+    run.setup(workers_max=0, warm=False)  # jobs stay queued
+    job_ids = []
+    for n in (1, 2, 3):
+        status, response = run.submit(f"run {n}", _echo(n))
+        job_ids.append(_job_id(run, f"run {n}", status, response))
+    run.jobs("purge-queue", "POST", "purge-queue")
+    run.jobs("status of purged job", "GET", f"status/{job_ids[0]}")
+    run.jobs("health after purge", "GET", "health")
+
+
+def health_shape(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("health_shape", target, rec, ctx)
+    run.setup(warm=False)
+    run.jobs("health", "GET", "health")
+
+
+def fail_status(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("fail_status", target, rec, ctx)
+    run.setup()
+    status, response = run.submit("run mode fail", {"mode": "fail"})
+    job_id = _job_id(run, "run mode fail", status, response)
+    seen = run.follow("fail", job_id)
+    run.checkpoint("failing handler ends FAILED", seen[-1:] == ["FAILED"])
+
+
+def run_retention(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _JobRun("run_retention", target, rec, ctx)
+    run.setup()
+    status, response = run.submit("run echo", _echo())
+    job_id = _job_id(run, "run echo", status, response)
+    seen = run.follow("run", job_id)
+    run.checkpoint("job COMPLETED", seen[-1:] == ["COMPLETED"])
+    ctx.wait(31 * 60)
+    run.jobs("status after 31 min", "GET", f"status/{job_id}")
+
+
+_FREE = "free: workers.max 0, ~5 s wall clock"
+_WARM = "cold start (up to ~15 min wall clock, usually 1-3)"
+
+SCENARIOS: dict[str, Scenario] = {
+    s.name: s
+    for s in (
+        Scenario("template_crud", "management", template_crud, _FREE),
+        Scenario("endpoint_crud_queue", "management", endpoint_crud_queue, _FREE),
+        Scenario("management_errors", "management", management_errors, _FREE),
+        Scenario("management_rules", "management", management_rules, _FREE),
+        Scenario(
+            "cuda_patch_conflict", "management", cuda_patch_conflict, "free: GPU, workers.max 0"
+        ),
+        Scenario("template_delete_bound", "management", template_delete_bound, _FREE),
+        Scenario(
+            "run_status_lifecycle", "jobs", run_status_lifecycle, f"{_WARM} + ~10 s CPU worker"
+        ),
+        Scenario("runsync_wait_expiry", "jobs", runsync_wait_expiry, f"{_WARM} + ~15 s CPU worker"),
+        Scenario(
+            "runsync_retention", "jobs", runsync_retention, f"{_WARM} + 70 s wait, ~5 s CPU worker"
+        ),
+        Scenario(
+            "ttl_expiry_in_queue", "jobs", ttl_expiry_in_queue, "free: workers.max 0, ~20 s wait"
+        ),
+        Scenario(
+            "execution_timeout_then_retry",
+            "jobs",
+            execution_timeout_then_retry,
+            f"{_WARM} + ~30 s CPU worker",
+        ),
+        Scenario(
+            "endpoint_timeout_precedence",
+            "jobs",
+            endpoint_timeout_precedence,
+            f"{_WARM} + ~40 s CPU worker",
+        ),
+        Scenario("cancel_in_progress", "jobs", cancel_in_progress, f"{_WARM} + ~15 s CPU worker"),
+        Scenario("cancel_completed", "jobs", cancel_completed, f"{_WARM} + ~5 s CPU worker"),
+        Scenario("retry_completed", "jobs", retry_completed, f"{_WARM} + ~5 s CPU worker"),
+        Scenario("job_auth_forms", "jobs", job_auth_forms, "free: no job runs, ~5 s"),
+        Scenario("missing_job_status", "jobs", missing_job_status, "free: no job runs, ~5 s"),
+        Scenario("run_without_input", "jobs", run_without_input, "free: no job runs, ~5 s"),
+        Scenario("run_oversized", "jobs", run_oversized, "free: no job runs, 11 MB upload"),
+        Scenario("purge_queue", "jobs", purge_queue, "free: workers.max 0, ~5 s"),
+        Scenario("health_shape", "jobs", health_shape, "free: no job runs, ~5 s"),
+        Scenario("fail_status", "jobs", fail_status, f"{_WARM} + ~5 s CPU worker"),
+        Scenario(
+            "run_retention",
+            "jobs",
+            run_retention,
+            "31 min wall clock",
+            slow=True,
+        ),
+    )
+}
