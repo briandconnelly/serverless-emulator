@@ -1,0 +1,124 @@
+{
+  "observations": {},
+  "observedOn": "2026-12-05",
+  "scenario": "runsync_retention",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {},
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 198,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1071,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": {
+          "value": "<str>"
+        },
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 31386,
+      "label": "runsync echo",
+      "method": "POST",
+      "path": "/v2/<id>/runsync",
+      "status": 200,
+      "timings": {
+        "delayTime": 17,
+        "executionTime": 120
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 101540,
+      "label": "status after 70 s",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 404
+    }
+  ]
+}

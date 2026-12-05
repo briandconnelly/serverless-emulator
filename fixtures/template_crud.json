@@ -1,0 +1,268 @@
+{
+  "observations": {
+    "cleared args": {
+      "args": "",
+      "cmd": null,
+      "entrypoint": null
+    },
+    "command encoding": {
+      "argsIsCompactJsonObject": false,
+      "argsIsJsonObject": true,
+      "cmdEchoed": true,
+      "entrypointEchoed": true
+    },
+    "shell args": {
+      "cmdIsShellSplit": true,
+      "entrypoint": null
+    },
+    "template defaults": {
+      "resource": {
+        "allowedCudaVersions": [],
+        "args": "",
+        "category": "NVIDIA",
+        "disk": 0,
+        "env": {},
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": false,
+        "registry": null,
+        "serverless": false,
+        "startJupyter": true,
+        "startSsh": true
+      }
+    }
+  },
+  "observedOn": "2026-12-05",
+  "scenario": "template_crud",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {},
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 360,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201
+    },
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {},
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 657,
+      "label": "get template",
+      "method": "GET",
+      "path": "/v2/templates/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "pagination": {
+          "hasNextPage": "<masked>",
+          "nextCursor": "<masked>"
+        },
+        "templates": [
+          {
+            "allowedCudaVersions": [],
+            "args": "<str>",
+            "category": "NVIDIA",
+            "disk": "<int>",
+            "env": {},
+            "id": "<id>",
+            "image": "<str>",
+            "mounts": {},
+            "name": "<str>",
+            "ports": [],
+            "public": "<bool>",
+            "registry": null,
+            "serverless": "<bool>",
+            "startJupyter": "<bool>",
+            "startSsh": "<bool>"
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 980,
+      "label": "list templates",
+      "method": "GET",
+      "path": "/v2/templates",
+      "status": 200
+    },
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1359,
+      "label": "patch template name and env",
+      "method": "PATCH",
+      "path": "/v2/templates/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "cmd": [
+          "<str>"
+        ],
+        "disk": "<int>",
+        "entrypoint": [
+          "<str>",
+          "<str>"
+        ],
+        "env": {
+          "_droppedKeys": 1
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1744,
+      "label": "patch template entrypoint and cmd",
+      "method": "PATCH",
+      "path": "/v2/templates/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "cmd": [
+          "<str>",
+          "<str>",
+          "<str>"
+        ],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2155,
+      "label": "patch template args shell string",
+      "method": "PATCH",
+      "path": "/v2/templates/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2494,
+      "label": "patch template clear args",
+      "method": "PATCH",
+      "path": "/v2/templates/<id>",
+      "status": 200
+    },
+    {
+      "body": null,
+      "contentType": null,
+      "elapsedMs": 2877,
+      "label": "delete template",
+      "method": "DELETE",
+      "path": "/v2/templates/<id>",
+      "status": 204
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 3154,
+      "label": "get template after delete",
+      "method": "GET",
+      "path": "/v2/templates/<id>",
+      "status": 404
+    }
+  ]
+}

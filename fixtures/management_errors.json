@@ -1,0 +1,123 @@
+{
+  "observations": {},
+  "observedOn": "2026-12-05",
+  "scenario": "management_errors",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Unauthorized"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 98,
+      "label": "list templates without auth",
+      "method": "GET",
+      "path": "/v2/templates",
+      "status": 401
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Unauthorized"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 204,
+      "label": "list endpoints without auth",
+      "method": "GET",
+      "path": "/v2/serverless",
+      "status": 401
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "errors": [
+          "<str>"
+        ],
+        "status": "<int>",
+        "title": "Unprocessable Entity"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 306,
+      "label": "create template with malformed JSON",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 422
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "errors": [
+          "<str>",
+          "<str>",
+          "<str>"
+        ],
+        "status": "<int>",
+        "title": "Unprocessable Entity"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 492,
+      "label": "create template with a JSON array body",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 422
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "errors": [
+          "<str>"
+        ],
+        "status": "<int>",
+        "title": "Unprocessable Entity"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 593,
+      "label": "create template with unknown field",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 422
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 775,
+      "label": "get unknown template",
+      "method": "GET",
+      "path": "/v2/templates/<str>",
+      "status": 404
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 1015,
+      "label": "get unknown endpoint",
+      "method": "GET",
+      "path": "/v2/serverless/<str>",
+      "status": 404
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 1218,
+      "label": "delete unknown endpoint",
+      "method": "DELETE",
+      "path": "/v2/serverless/<str>",
+      "status": 404
+    }
+  ]
+}

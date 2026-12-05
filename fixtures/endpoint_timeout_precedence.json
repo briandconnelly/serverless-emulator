@@ -1,0 +1,371 @@
+{
+  "observations": {
+    "timeout precedence": {
+      "endpoint20000Policy5000": {
+        "status": "COMPLETED"
+      },
+      "endpoint5000NoPolicy": {
+        "status": "COMPLETED"
+      },
+      "endpoint5000Policy20000": {
+        "status": "COMPLETED"
+      },
+      "endpointTimeoutIgnored": false,
+      "endpointWins": false,
+      "jobPolicyWins": false,
+      "longerWins": false,
+      "shorterWins": false
+    }
+  },
+  "observedOn": "2026-12-05",
+  "scenario": "endpoint_timeout_precedence",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {},
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 355,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1211,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 30667,
+      "label": "patch endpoint timeout 5000",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 30817,
+      "label": "endpoint 5000 no policy run",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 30942,
+      "label": "endpoint 5000 no policy status 1 IN_PROGRESS",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 47
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": {
+          "value": "<str>"
+        },
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 41624,
+      "label": "endpoint 5000 no policy status 2 COMPLETED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 131,
+        "executionTime": 10226
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 41780,
+      "label": "endpoint 5000 policy 20000 run",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 41891,
+      "label": "endpoint 5000 policy 20000 status 1 IN_PROGRESS",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 47
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": {
+          "value": "<str>"
+        },
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 52469,
+      "label": "endpoint 5000 policy 20000 status 2 COMPLETED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 134,
+        "executionTime": 10214
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 53298,
+      "label": "patch endpoint timeout 20000",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 53473,
+      "label": "endpoint 20000 policy 5000 run",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 53605,
+      "label": "endpoint 20000 policy 5000 status 1 IN_PROGRESS",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 99
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": {
+          "value": "<str>"
+        },
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 64356,
+      "label": "endpoint 20000 policy 5000 status 2 COMPLETED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 182,
+        "executionTime": 10230
+      }
+    }
+  ]
+}

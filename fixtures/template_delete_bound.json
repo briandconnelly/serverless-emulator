@@ -1,0 +1,378 @@
+{
+  "observations": {
+    "after endpoint deletes": {
+      "boundTemplatesRemaining": 0,
+      "sourceTemplateListed": false
+    },
+    "after rename": {
+      "boundNameFollowsRename": false
+    },
+    "endpoint from template": {
+      "bound": [],
+      "boundNameHasEndpointId": false,
+      "sourceTemplateListed": true
+    },
+    "templates after endpoint a": {
+      "newTemplates": 0,
+      "newTemplatesNamingEndpoint": 0
+    },
+    "templates after endpoint b": {
+      "newTemplates": 0,
+      "newTemplatesNamingEndpoint": 0
+    }
+  },
+  "observedOn": "2026-12-05",
+  "scenario": "template_delete_bound",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "pagination": {
+          "hasNextPage": "<masked>",
+          "nextCursor": "<masked>"
+        },
+        "templates": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 250,
+      "label": "list templates before",
+      "method": "GET",
+      "path": "/v2/templates",
+      "status": 200
+    },
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {},
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 486,
+      "label": "create source template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1283,
+      "label": "create endpoint from template",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201
+    },
+    {
+      "body": {
+        "pagination": {
+          "hasNextPage": "<masked>",
+          "nextCursor": "<masked>"
+        },
+        "templates": [
+          {
+            "allowedCudaVersions": [],
+            "args": "<str>",
+            "category": "NVIDIA",
+            "disk": "<int>",
+            "env": {},
+            "id": "<id>",
+            "image": "<str>",
+            "mounts": {},
+            "name": "<str>",
+            "ports": [],
+            "public": "<bool>",
+            "registry": null,
+            "serverless": "<bool>",
+            "startJupyter": "<bool>",
+            "startSsh": "<bool>"
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1566,
+      "label": "list templates after endpoint from template",
+      "method": "GET",
+      "path": "/v2/templates",
+      "status": 200
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2347,
+      "label": "rename endpoint from template",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "pagination": {
+          "hasNextPage": "<masked>",
+          "nextCursor": "<masked>"
+        },
+        "templates": [
+          {
+            "allowedCudaVersions": [],
+            "args": "<str>",
+            "category": "NVIDIA",
+            "disk": "<int>",
+            "env": {},
+            "id": "<id>",
+            "image": "<str>",
+            "mounts": {},
+            "name": "<str>",
+            "ports": [],
+            "public": "<bool>",
+            "registry": null,
+            "serverless": "<bool>",
+            "startJupyter": "<bool>",
+            "startSsh": "<bool>"
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2606,
+      "label": "list templates after rename",
+      "method": "GET",
+      "path": "/v2/templates",
+      "status": 200
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 3423,
+      "label": "create endpoint without template",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201
+    },
+    {
+      "body": {
+        "pagination": {
+          "hasNextPage": "<masked>",
+          "nextCursor": "<masked>"
+        },
+        "templates": [
+          {
+            "allowedCudaVersions": [],
+            "args": "<str>",
+            "category": "NVIDIA",
+            "disk": "<int>",
+            "env": {},
+            "id": "<id>",
+            "image": "<str>",
+            "mounts": {},
+            "name": "<str>",
+            "ports": [],
+            "public": "<bool>",
+            "registry": null,
+            "serverless": "<bool>",
+            "startJupyter": "<bool>",
+            "startSsh": "<bool>"
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 3684,
+      "label": "list templates after endpoint without template",
+      "method": "GET",
+      "path": "/v2/templates",
+      "status": 200
+    },
+    {
+      "body": null,
+      "contentType": null,
+      "elapsedMs": 4176,
+      "label": "delete referenced source template while endpoint exists",
+      "method": "DELETE",
+      "path": "/v2/templates/<id>",
+      "status": 204
+    },
+    {
+      "body": null,
+      "contentType": null,
+      "elapsedMs": 4748,
+      "label": "delete endpoint from template",
+      "method": "DELETE",
+      "path": "/v2/serverless/<id>",
+      "status": 204
+    },
+    {
+      "body": null,
+      "contentType": null,
+      "elapsedMs": 5206,
+      "label": "delete endpoint without template",
+      "method": "DELETE",
+      "path": "/v2/serverless/<id>",
+      "status": 204
+    },
+    {
+      "body": {
+        "pagination": {
+          "hasNextPage": "<masked>",
+          "nextCursor": "<masked>"
+        },
+        "templates": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 5477,
+      "label": "list templates after endpoint deletes",
+      "method": "GET",
+      "path": "/v2/templates",
+      "status": 200
+    }
+  ]
+}

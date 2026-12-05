@@ -1,0 +1,613 @@
+{
+  "observations": {
+    "endpoint from template": {
+      "createdAtSecondPrecisionUtc": false,
+      "resource": {
+        "args": "",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": 4,
+            "vcpuCount": 2
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": 10,
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": 4,
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": 0,
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": 1,
+        "workers": {
+          "idleTimeout": 7,
+          "initTimeout": null,
+          "max": 0,
+          "min": 0
+        }
+      }
+    },
+    "idleTimeout back under QUEUE_DELAY": {
+      "idleTimeout": 7,
+      "idleTimeoutShown": true
+    },
+    "idleTimeout under REQUEST_COUNT": {
+      "idleTimeout": null,
+      "idleTimeoutShown": false
+    },
+    "minimal endpoint": {
+      "createdAtSecondPrecisionUtc": false,
+      "resource": {
+        "args": "",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": 8,
+            "vcpuCount": 4
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": 10,
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": 4,
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": 0,
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": 1,
+        "workers": {
+          "idleTimeout": 10,
+          "initTimeout": null,
+          "max": 0,
+          "min": 0
+        }
+      }
+    }
+  },
+  "observedOn": "2026-12-05",
+  "scenario": "endpoint_crud_queue",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {},
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 274,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1118,
+      "label": "create endpoint from template",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1896,
+      "label": "create minimal endpoint from image",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2389,
+      "label": "get endpoint",
+      "method": "GET",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "endpoints": [
+          {
+            "args": "<str>",
+            "cpu": [
+              {
+                "id": "<str>",
+                "memory": "<int>",
+                "vcpuCount": "<int>"
+              }
+            ],
+            "createdAt": "<str>",
+            "dataCenterIds": [],
+            "disk": "<int>",
+            "flashboot": "OFF",
+            "id": "<id>",
+            "image": "<str>",
+            "mounts": {
+              "external": [],
+              "global": [],
+              "network": []
+            },
+            "name": "<str>",
+            "networkVolumes": [],
+            "requestUrls": {
+              "cancel": "<base>/v2/<id>/cancel/{job_id}",
+              "health": "<base>/v2/<id>/health",
+              "purgeQueue": "<base>/v2/<id>/purge-queue",
+              "retry": "<base>/v2/<id>/retry/{job_id}",
+              "run": "<base>/v2/<id>/run",
+              "runSync": "<base>/v2/<id>/runsync",
+              "status": "<base>/v2/<id>/status/{job_id}",
+              "stream": "<base>/v2/<id>/stream/{job_id}"
+            },
+            "scaling": {
+              "queueDelay": "<int>",
+              "type": "QUEUE_DELAY"
+            },
+            "tags": [],
+            "timeout": "<int>",
+            "type": "QUEUE",
+            "userId": "<str>",
+            "version": "<int>",
+            "workers": {
+              "idleTimeout": "<int>",
+              "initTimeout": null,
+              "max": "<int>",
+              "min": "<int>"
+            }
+          },
+          {
+            "args": "<str>",
+            "cpu": [
+              {
+                "id": "<str>",
+                "memory": "<int>",
+                "vcpuCount": "<int>"
+              }
+            ],
+            "createdAt": "<str>",
+            "dataCenterIds": [],
+            "disk": "<int>",
+            "flashboot": "OFF",
+            "id": "<id>",
+            "image": "<str>",
+            "mounts": {
+              "external": [],
+              "global": [],
+              "network": []
+            },
+            "name": "<str>",
+            "networkVolumes": [],
+            "requestUrls": {
+              "cancel": "<base>/v2/<id>/cancel/{job_id}",
+              "health": "<base>/v2/<id>/health",
+              "purgeQueue": "<base>/v2/<id>/purge-queue",
+              "retry": "<base>/v2/<id>/retry/{job_id}",
+              "run": "<base>/v2/<id>/run",
+              "runSync": "<base>/v2/<id>/runsync",
+              "status": "<base>/v2/<id>/status/{job_id}",
+              "stream": "<base>/v2/<id>/stream/{job_id}"
+            },
+            "scaling": {
+              "queueDelay": "<int>",
+              "type": "QUEUE_DELAY"
+            },
+            "tags": [],
+            "timeout": "<int>",
+            "type": "QUEUE",
+            "userId": "<str>",
+            "version": "<int>",
+            "workers": {
+              "idleTimeout": "<int>",
+              "initTimeout": null,
+              "max": "<int>",
+              "min": "<int>"
+            }
+          }
+        ],
+        "pagination": {
+          "hasNextPage": "<masked>",
+          "nextCursor": "<masked>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2804,
+      "label": "list endpoints",
+      "method": "GET",
+      "path": "/v2/serverless",
+      "status": 200
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 3476,
+      "label": "patch endpoint name",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 4153,
+      "label": "patch scaling to REQUEST_COUNT",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 4960,
+      "label": "patch scaling back to QUEUE_DELAY",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": null,
+      "contentType": null,
+      "elapsedMs": 5425,
+      "label": "delete endpoint",
+      "method": "DELETE",
+      "path": "/v2/serverless/<id>",
+      "status": 204
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 5689,
+      "label": "get endpoint after delete",
+      "method": "GET",
+      "path": "/v2/serverless/<id>",
+      "status": 404
+    }
+  ]
+}

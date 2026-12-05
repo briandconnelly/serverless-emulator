@@ -1,0 +1,228 @@
+{
+  "observations": {
+    "after clearing minCudaVersion": {
+      "gpu": {
+        "allowedCudaVersions": [
+          "<str>"
+        ],
+        "count": 1,
+        "minCudaVersion": null,
+        "pools": [
+          "<str>"
+        ]
+      }
+    },
+    "gpu endpoint": {
+      "gpu": {
+        "allowedCudaVersions": [],
+        "count": 1,
+        "minCudaVersion": "<str>",
+        "pools": [
+          "<str>"
+        ]
+      }
+    }
+  },
+  "observedOn": "2026-12-05",
+  "scenario": "cuda_patch_conflict",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "gpu": {
+          "allowedCudaVersions": [],
+          "count": "<int>",
+          "minCudaVersion": "<str>",
+          "pools": [
+            "<str>"
+          ]
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 700,
+      "label": "create gpu endpoint with minCudaVersion",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Bad Request"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 1030,
+      "label": "patch allowedCudaVersions without clearing minCudaVersion",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 400
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "gpu": {
+          "allowedCudaVersions": [
+            "<str>"
+          ],
+          "count": "<int>",
+          "minCudaVersion": null,
+          "pools": [
+            "<str>"
+          ]
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1809,
+      "label": "patch allowedCudaVersions clearing minCudaVersion",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "gpu": {
+          "allowedCudaVersions": [
+            "<str>"
+          ],
+          "count": "<int>",
+          "minCudaVersion": null,
+          "pools": [
+            "<str>"
+          ]
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2076,
+      "label": "get gpu endpoint after patch",
+      "method": "GET",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": null,
+      "contentType": null,
+      "elapsedMs": 2600,
+      "label": "delete gpu endpoint",
+      "method": "DELETE",
+      "path": "/v2/serverless/<id>",
+      "status": 204
+    }
+  ]
+}
