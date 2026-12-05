@@ -25,6 +25,13 @@ Unsupported features return `501` in strict mode (and always for the blocking ro
 otherwise succeed with an `X-Emulator-Warning` header. Regenerate the table with
 `uv run python scripts/render_matrix.py`.
 
+`management.rule.*` rows are request rules the Runpod API states in prose (listed with
+their spec sentences in [docs/design.md](docs/design.md#management-prose-rules)). The
+`ignored` ones need Runpod's GPU/CPU catalog or account state (GPU type and vCPU validity,
+CPU disk limits, network volumes per data center, ECR delegations, FlashBoot tier limits),
+so the emulator accepts requests that Runpod may reject with 400 or 409 and says so in
+`X-Emulator-Warning`.
+
 <!-- matrix:start -->
 | Feature | Surface | Status |
 | --- | --- | --- |
@@ -48,6 +55,22 @@ otherwise succeed with an `X-Emulator-Warning` header. Regenerate the table with
 | `management.endpoints.list.filters` | management | unsupported |
 | `management.endpoints.type.LOAD_BALANCER` | management | unsupported |
 | `management.endpoints.update` | management | supported |
+| `management.rule.args-command-agree` | management | supported |
+| `management.rule.args-shape` | management | supported |
+| `management.rule.compute-exactly-one` | management | supported |
+| `management.rule.compute-family-immutable` | management | supported |
+| `management.rule.cpu-disk-limit` | management | ignored |
+| `management.rule.cpu-vcpu-flavor` | management | ignored |
+| `management.rule.cpu-vcpu-power-of-two` | management | supported |
+| `management.rule.cuda-exclusive` | management | supported |
+| `management.rule.ecr-delegation` | management | ignored |
+| `management.rule.flashboot-tier-limit` | management | ignored |
+| `management.rule.gpu-excluded-types-catalog` | management | ignored |
+| `management.rule.idle-timeout-request-count` | management | supported |
+| `management.rule.mounts-one-kind` | management | supported |
+| `management.rule.network-volume-per-data-center` | management | ignored |
+| `management.rule.network-volumes-agree` | management | supported |
+| `management.rule.template-delete-bound` | management | supported |
 | `management.templates.create` | management | supported |
 | `management.templates.delete` | management | supported |
 | `management.templates.get` | management | supported |

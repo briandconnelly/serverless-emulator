@@ -25,6 +25,8 @@ from serverless_emulator.management.common import (
     parse_command,
     validate_request,
 )
+from serverless_emulator.management.merge import ENDPOINT_MERGE_TABLE, merge_patch
+from serverless_emulator.management.rules import enforce_rules, idle_timeout_not_applicable
 from serverless_emulator.pagination import MAX_LIMIT, paginate
 from serverless_emulator.registry import check_feature
 from serverless_emulator.spec import Spec
@@ -37,8 +39,7 @@ ENDPOINT = "#/components/schemas/Endpoint"
 # Container settings a template supplies (CreateEndpointRequest.templateId).
 TEMPLATE_FIELDS = ("image", "args", "disk", "ports", "env", "registry")
 MOUNT_KINDS = ("network", "global", "external")
-# PATCH merges one level into these objects; other fields are replaced whole.
-_NESTED_PATCH_FIELDS = ("workers", "gpu", "mounts")
+IDLE_TIMEOUT = "workers.idleTimeout"
 
 # Mapping-table values for fields the spec gives no default for. All assumed.
 _ASSUMED_DEFAULTS: dict[str, Any] = {
@@ -62,21 +63,32 @@ def _not_found() -> ProblemError:
     return ProblemError(404, "Not Found", "endpoint not found")
 
 
-def idle_timeout_not_applicable(record: dict) -> bool:
-    """`EndpointWorkers.idleTimeout` does not apply to queue endpoints scaling on requests."""
-    return record["type"] == "QUEUE" and record["scaling"]["type"] == "REQUEST_COUNT"
+def _leaf_paths(value: dict, prefix: str = "") -> set[str]:
+    """Dotted paths of the non-object values in `value`."""
+    paths: set[str] = set()
+    for key, child in value.items():
+        if isinstance(child, dict):
+            paths |= _leaf_paths(child, f"{prefix}{key}.")
+        else:
+            paths.add(f"{prefix}{key}")
+    return paths
 
 
-def reject_idle_timeout_with_request_count(body: dict, result: dict) -> None:
-    """Prose rule on `EndpointWorkers.idleTimeout`: rejected on create/update for a queue
-    endpoint scaling on `REQUEST_COUNT`. `body` is the request, `result` the endpoint
-    record it produces."""
-    if "idleTimeout" in body.get("workers", {}) and idle_timeout_not_applicable(result):
-        raise ProblemError(
-            400,
-            "Bad Request",
-            "workers.idleTimeout does not apply to a QUEUE endpoint scaling on REQUEST_COUNT.",
-        )
+def _apply_conditional_defaults(spec: Spec, record: dict) -> None:
+    """`workers.idleTimeout` exists only where it applies (mapping table).
+
+    A defaulted value is dropped where it does not apply, and the default comes back
+    when it applies again. An explicit value is left for the idle-timeout rule to reject.
+    """
+    workers = record["workers"]
+    defaulted = record["defaulted_fields"]
+    if idle_timeout_not_applicable(record):
+        if IDLE_TIMEOUT in defaulted:
+            workers.pop("idleTimeout", None)
+    elif "idleTimeout" not in workers:
+        default = spec.apply_defaults(CREATE_REQUEST, {"workers": {}})["workers"]["idleTimeout"]
+        workers["idleTimeout"] = default
+        defaulted.add(IDLE_TIMEOUT)
 
 
 def _memory_gb(cpu: dict) -> int:
@@ -96,7 +108,7 @@ def to_endpoint_resource(stored: dict, base_url: str) -> dict:
         "max": record["workers"]["max"],
         "initTimeout": record["workers"].get("initTimeout"),
     }
-    if "idleTimeout" in record["workers"] and not idle_timeout_not_applicable(record):
+    if "idleTimeout" in record["workers"]:
         workers["idleTimeout"] = record["workers"]["idleTimeout"]
     resource: dict[str, Any] = {
         "id": record["id"],
@@ -150,8 +162,12 @@ def _apply_template(record: dict, body: dict, template: dict) -> None:
 
 
 def _apply_network_volumes(record: dict, body: dict) -> None:
-    """Store the deprecated `networkVolumes` as `mounts.network` (see the mapping table)."""
-    volumes = record.pop("networkVolumes", None)
+    """Store the deprecated `networkVolumes` as `mounts.network` (see the mapping table).
+
+    Reads `body`, since a PATCH clear (`[]`) has already removed the field from `record`.
+    """
+    record.pop("networkVolumes", None)
+    volumes = body.get("networkVolumes")
     if volumes is not None and "network" not in body.get("mounts", {}):
         record.setdefault("mounts", {})["network"] = [{"volumeId": v} for v in volumes]
 
@@ -170,6 +186,10 @@ def _catalog_warnings(request: Request, response: Response, body: dict) -> None:
             )
 
 
+def _bound_template_name(record: dict) -> str:
+    return f"{record['name']} (endpoint {record['id']})"
+
+
 def _bound_template(spec: Spec, record: dict, template_id: str) -> dict:
     """The template bound to an endpoint, holding its container settings."""
     container = {
@@ -177,10 +197,23 @@ def _bound_template(spec: Spec, record: dict, template_id: str) -> dict:
     }
     template = spec.apply_defaults(
         templates.CREATE_REQUEST,
-        {"name": f"{record['name']} (endpoint {record['id']})", **container, "serverless": True},
+        {"name": _bound_template_name(record), **container, "serverless": True},
     )
     template["id"] = template_id
     return template
+
+
+def _sync_bound_template(store: Store, record: dict) -> None:
+    """Keep the bound template's name and container settings in step with the endpoint."""
+    bound = store.templates.get(record["bound_template_id"])
+    if bound is None:
+        return
+    bound["name"] = _bound_template_name(record)
+    for field in TEMPLATE_FIELDS:
+        if field in record:
+            bound[field] = copy.deepcopy(record[field])
+        else:
+            bound.pop(field, None)  # cleared on the endpoint
 
 
 def _resource(request: Request, spec: Spec, record: dict) -> dict:
@@ -203,12 +236,11 @@ async def create_endpoint(request: Request, response: Response) -> dict:
     validate_request(spec, CREATE_REQUEST, body)
     kind = _resolve_kind(request, body["type"])
     gate(request, response, kind.feature_id)
-    reject_idle_timeout_with_request_count(body, body)
 
     # Child defaults of `workers` apply even when the object is omitted.
     record = spec.apply_defaults(CREATE_REQUEST, {"workers": {}, **body})
-    if idle_timeout_not_applicable(record) and "idleTimeout" not in body.get("workers", {}):
-        del record["workers"]["idleTimeout"]  # conditional default (mapping table)
+    record["defaulted_fields"] = _leaf_paths(record) - _leaf_paths(body)
+    _apply_conditional_defaults(spec, record)
     with store.lock:
         template_id = record.pop("templateId", None)
         if template_id is not None:
@@ -219,6 +251,7 @@ async def create_endpoint(request: Request, response: Response) -> dict:
                 gpu["allowedCudaVersions"] = copy.deepcopy(template["allowedCudaVersions"])
         apply_command(record, body)
         _apply_network_volumes(record, body)
+        enforce_rules(request, response, "endpoint", record, None, body)
         record["id"] = new_id()
         record["createdAt"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         record["bound_template_id"] = new_id()
@@ -271,29 +304,22 @@ async def update_endpoint(endpoint_id: str, request: Request, response: Response
     body = await json_object_body(request)
     validate_request(spec, UPDATE_REQUEST, body)
     with store.lock:
-        record = copy.deepcopy(_get_record(store, endpoint_id))
+        previous = _get_record(store, endpoint_id)
         patch = copy.deepcopy(body)
         template_id = patch.pop("templateId", None)
         if template_id is not None:
             # Applied as if sent in this body; `env` then replaces the endpoint's.
             _apply_template(patch, body, _source_template(store, template_id))
-        # Shallow merge, one level deeper for nested objects, until Task 8's merge_patch.
-        for field, value in patch.items():
-            if field in _NESTED_PATCH_FIELDS and isinstance(record.get(field), dict):
-                record[field] = {**record[field], **value}
-            else:
-                record[field] = value
+        record = merge_patch(previous, patch, ENDPOINT_MERGE_TABLE)
         apply_command(record, body)
         _apply_network_volumes(record, body)
-        reject_idle_timeout_with_request_count(body, record)
+        record["defaulted_fields"] = previous["defaulted_fields"] - _leaf_paths(body)
+        _apply_conditional_defaults(spec, record)
+        enforce_rules(request, response, "endpoint", record, previous, body)
         _catalog_warnings(request, response, body)
         resource = _resource(request, spec, record)
         store.endpoints[endpoint_id] = record
-        bound_id = record["bound_template_id"]
-        if bound_id in store.templates:
-            for field in TEMPLATE_FIELDS:
-                if field in record:
-                    store.templates[bound_id][field] = copy.deepcopy(record[field])
+        _sync_bound_template(store, record)
     return resource
 
 

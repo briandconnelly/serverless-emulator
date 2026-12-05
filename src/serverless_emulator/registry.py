@@ -49,6 +49,72 @@ _JOB_OPERATIONS = {
     "health": "the endpoint /health operation",
 }
 
+# Spec prose rules (management/rules.py; docs/design.md "Management prose rules"). The
+# ignored rows need Runpod's catalog or account state: the request is accepted with a
+# warning, never rejected with 501, because only a check is skipped.
+_MANAGEMENT_RULES = (
+    (
+        "compute-exactly-one",
+        "rejecting endpoint creates with both or neither of gpu and cpu",
+        Status.SUPPORTED,
+    ),
+    (
+        "compute-family-immutable",
+        "rejecting a PATCH that changes an endpoint's compute family",
+        Status.SUPPORTED,
+    ),
+    (
+        "cuda-exclusive",
+        "rejecting allowedCudaVersions together with minCudaVersion",
+        Status.SUPPORTED,
+    ),
+    (
+        "idle-timeout-request-count",
+        "rejecting workers.idleTimeout on queue endpoints scaling on REQUEST_COUNT",
+        Status.SUPPORTED,
+    ),
+    ("cpu-vcpu-power-of-two", "rejecting a vcpuCount that is not a power of two", Status.SUPPORTED),
+    ("mounts-one-kind", "rejecting more than one kind of volume on an endpoint", Status.SUPPORTED),
+    (
+        "network-volumes-agree",
+        "rejecting mounts.network that disagrees with networkVolumes",
+        Status.SUPPORTED,
+    ),
+    ("args-shape", "rejecting args of neither accepted shape", Status.SUPPORTED),
+    ("args-command-agree", "rejecting args that disagree with entrypoint or cmd", Status.SUPPORTED),
+    (
+        "template-delete-bound",
+        "rejecting deletion of a template bound to an endpoint",
+        Status.SUPPORTED,
+    ),
+    (
+        "gpu-excluded-types-catalog",
+        "checking gpu.excludedTypes against the GPU catalog",
+        Status.IGNORED,
+    ),
+    (
+        "cpu-vcpu-flavor",
+        "checking each vcpuCount against its CPU flavor in the catalog",
+        Status.IGNORED,
+    ),
+    (
+        "cpu-disk-limit",
+        "checking a CPU endpoint's disk against the catalog's per-vCPU limit",
+        Status.IGNORED,
+    ),
+    (
+        "network-volume-per-data-center",
+        "checking that network volumes are at most one per data center",
+        Status.IGNORED,
+    ),
+    (
+        "ecr-delegation",
+        "checking private Amazon ECR images against your ECR delegations",
+        Status.IGNORED,
+    ),
+    ("flashboot-tier-limit", "FlashBoot usage-tier limits (409)", Status.IGNORED),
+)
+
 FEATURES: tuple[Feature, ...] = (
     *_crud("templates", "templates", Status.SUPPORTED),
     *_crud("endpoints", "endpoints", Status.SUPPORTED),
@@ -70,6 +136,10 @@ FEATURES: tuple[Feature, ...] = (
         "management",
         "validating GPU, CPU flavor and data center ids",
         Status.IGNORED,
+    ),
+    *(
+        Feature(f"management.rule.{slug}", "management", description, status)
+        for slug, description, status in _MANAGEMENT_RULES
     ),
     *(
         Feature(f"jobs.{op}", "jobs", description, Status.UNSUPPORTED)

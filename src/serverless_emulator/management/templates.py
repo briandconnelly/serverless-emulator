@@ -21,6 +21,8 @@ from serverless_emulator.management.common import (
     parse_command,
     validate_request,
 )
+from serverless_emulator.management.merge import TEMPLATE_MERGE_TABLE, merge_patch
+from serverless_emulator.management.rules import TEMPLATE_DELETE_BOUND_DETAIL, enforce_rules
 from serverless_emulator.pagination import MAX_LIMIT, paginate
 from serverless_emulator.store import Store
 
@@ -69,6 +71,7 @@ async def create_template(request: Request, response: Response) -> dict:
     validate_request(spec, CREATE_REQUEST, body)
     record = spec.apply_defaults(CREATE_REQUEST, body)
     apply_command(record, body)
+    enforce_rules(request, response, "template", record, None, body)
     record["id"] = new_id()
     resource = ensure_valid_resource(spec, TEMPLATE, to_template_resource(record))
     get_store(request).add("templates", record["id"], record)
@@ -108,9 +111,10 @@ async def update_template(template_id: str, request: Request, response: Response
     body = await json_object_body(request)
     validate_request(spec, UPDATE_REQUEST, body)
     with store.lock:
-        # Shallow merge until Task 8's merge_patch and PATCH clear rules.
-        record = {**copy.deepcopy(get_template_record(store, template_id)), **copy.deepcopy(body)}
+        previous = get_template_record(store, template_id)
+        record = merge_patch(previous, body, TEMPLATE_MERGE_TABLE)
         apply_command(record, body)
+        enforce_rules(request, response, "template", record, previous, body)
         resource = ensure_valid_resource(spec, TEMPLATE, to_template_resource(record))
         store.templates[template_id] = record
     return resource
@@ -122,4 +126,8 @@ async def delete_template(template_id: str, request: Request, response: Response
     store = get_store(request)
     with store.lock:
         get_template_record(store, template_id)
+        # deleteTemplate: "Rejected if the template is ... bound to a serverless endpoint."
+        # Only an endpoint's own bound template is; a `templateId` source was copied.
+        if any(e["bound_template_id"] == template_id for e in store.endpoints.values()):
+            raise ProblemError(400, "Bad Request", TEMPLATE_DELETE_BOUND_DETAIL)
         store.remove("templates", template_id)
