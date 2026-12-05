@@ -208,7 +208,6 @@ async def create_endpoint(request: Request, response: Response) -> dict:
     if "timeout" not in body:
         record["timeout"] = 0  # observed live; the spec's default is 300000
     with store.lock:
-        _check_name_reserved(store, record, None)
         template_id = record.pop("templateId", None)
         if template_id is not None:
             template = _source_template(store, template_id)
@@ -219,6 +218,7 @@ async def create_endpoint(request: Request, response: Response) -> dict:
         apply_command(record, body)
         _apply_network_volumes(record, body)
         enforce_rules(request, response, "endpoint", record, None, body)
+        _check_name_reserved(store, record, None)
         record["id"] = new_id()
         record["createdAt"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         _catalog_warnings(request, response, body)

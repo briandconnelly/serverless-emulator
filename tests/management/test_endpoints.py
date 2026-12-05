@@ -367,6 +367,31 @@ def test_deleted_endpoint_name_is_reserved(client: TestClient) -> None:
     assert client.patch(url, json={"name": "other", "disk": 20}).status_code == 200
 
 
+def test_name_reserved_checked_after_template_and_spec_rules(client: TestClient) -> None:
+    # Design, "Order on create" / "Order on PATCH": template resolution and the spec's
+    # prose rules come before `endpoint-name-reserved`, on create and PATCH alike.
+    created = create(client, GPU_BODY)
+    assert client.delete(f"/v2/serverless/{created['id']}").status_code == 204
+    reserved = GPU_BODY["name"]
+    other = create(client, {**GPU_BODY, "name": "other"})
+    url = f"/v2/serverless/{other['id']}"
+
+    missing_template = {"templateId": "missing"}
+    assert_problem(client.post("/v2/serverless", json={**GPU_BODY, **missing_template}), 404)
+    assert_problem(client.patch(url, json={"name": reserved, **missing_template}), 404)
+
+    rule_violation = {
+        "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
+        "workers": {"idleTimeout": 10},
+    }
+    on_create = assert_problem(
+        client.post("/v2/serverless", json={**GPU_BODY, **rule_violation}), 400
+    )
+    on_patch = assert_problem(client.patch(url, json={"name": reserved, **rule_violation}), 400)
+    assert "endpoint template names" not in on_create["detail"]
+    assert on_patch["detail"] == on_create["detail"]
+
+
 def test_conditional_default_not_applied(client: TestClient, spec: Spec) -> None:
     # EndpointWorkers.idleTimeout: not applicable to queue-based endpoints scaling on
     # requestCount — rejected on create/update and omitted from responses.

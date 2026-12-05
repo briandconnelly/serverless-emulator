@@ -230,10 +230,11 @@ The implementation (`to_endpoint_resource`) and its tests follow this table.
 
 Order on create: validate the raw body; resolve the endpoint kind from `type`; apply the
 operation defaults (conditional defaults below); resolve `templateId`; fold
-`entrypoint`/`cmd` into `args`; check the "Management prose rules"; validate the resulting
-resource against `Endpoint`. Order on PATCH: validate the raw body; resolve `templateId`
-into body fields; merge per the "PATCH merge table"; fold `entrypoint`/`cmd`; re-evaluate
-conditional defaults; check the prose rules; validate the resource.
+`entrypoint`/`cmd` into `args`; check the "Management prose rules" (the spec rules first,
+then `endpoint-name-reserved`); validate the resulting resource against `Endpoint`. Order
+on PATCH: validate the raw body; resolve `templateId` into body fields; merge per the
+"PATCH merge table"; fold `entrypoint`/`cmd`; re-evaluate conditional defaults; check the
+prose rules (same order as create); validate the resource.
 
 | Property | Source | Value / rule |
 |---|---|---|
