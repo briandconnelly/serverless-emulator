@@ -1,0 +1,627 @@
+"""The job scheduler: the one owner of every job, transition, worker slot, timer and waiter.
+
+Everything here runs under `Store.lock` (an `RLock`) and a `Condition` built on it, per the
+plan's Concurrency contract. Nothing outside this module sees a `Job`: callers get dicts
+built under the lock, and the worker gets a frozen `ExecutionInput`.
+
+Time moves through a heap of timers. Each locked operation first settles timers due
+strictly before now, applies itself, then settles timers due at or before now, so under the
+manual clock an operation at the instant a timer is due wins the tie. A timer that no longer
+applies (the job moved on, was retried, removed, or the waiter left) is skipped when popped.
+"""
+
+import asyncio
+import copy
+import heapq
+import threading
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import Literal, NamedTuple
+
+from serverless_emulator.clock import Clock, ManualClock
+from serverless_emulator.jobs.behaviors import BehaviorSelector
+from serverless_emulator.jobs.model import TERMINAL, Behavior, Job, JobStatus, status_body
+from serverless_emulator.jobs.worker import Execution, ExecutionInput, ScriptedWorker, Worker
+from serverless_emulator.store import Store
+
+DEFAULT_EXECUTION_TIMEOUT_MS = 600_000
+DEFAULT_TTL_MS = 86_400_000
+RUN_RETENTION_MS = 1_800_000
+RUNSYNC_RETENTION_MS = 60_000
+DRIVER_JOIN_S = 5.0
+DRIVER_THREAD_NAME = "scheduler-driver"
+
+
+class JobUnknown(Exception):
+    """The id was never issued, or was issued on another endpoint."""
+
+
+class JobGone(Exception):
+    """The id was issued on this endpoint and the job has since been removed."""
+
+
+class NotRetryable(Exception):
+    """Only FAILED and TIMED_OUT jobs can be retried."""
+
+
+class ClockNotManual(Exception):
+    """`advance` needs the manual clock."""
+
+
+class EndpointGone(Exception):
+    """The endpoint no longer exists at commit time."""
+
+
+class EndpointPaused(Exception):
+    """The endpoint's `workers.max` is 0 at commit time."""
+
+
+class EmulatorShuttingDown(Exception):
+    """The scheduler has been shut down."""
+
+
+class _Kind(IntEnum):
+    """Timer kinds; the value is the order at one instant."""
+
+    FINISH = 0
+    TIMEOUT = 1
+    WAIT_EXPIRY = 2
+    TTL = 3
+    READY = 4
+    RETENTION = 5
+
+
+class _Timer(NamedTuple):
+    due_ms: int
+    kind: _Kind
+    seq: int  # insertion order, the last tie-break
+    job_id: str
+    attempt: int
+    waiter_id: int  # 0 for timers that are not WAIT_EXPIRY
+
+
+@dataclass
+class _Waiter:
+    job_id: str
+    loop: asyncio.AbstractEventLoop
+    future: asyncio.Future
+
+
+def _resolve(future: asyncio.Future, value: object) -> None:
+    if not future.done():
+        future.set_result(value)
+
+
+def _fail(future: asyncio.Future, error: BaseException) -> None:
+    if not future.done():
+        future.set_exception(error)
+
+
+def _redacted(body: dict) -> dict:
+    request = copy.deepcopy(body)
+    if "s3Config" in request:
+        request["s3Config"] = "<redacted>"
+    return request
+
+
+def _policy(body: dict) -> dict:
+    # Routes validate `policy` before submitting; anything else means "use the defaults".
+    policy = body.get("policy")
+    return policy if isinstance(policy, dict) else {}
+
+
+class Scheduler:
+    def __init__(
+        self,
+        clock: Clock,
+        store: Store,
+        behaviors: BehaviorSelector,
+        worker: Worker | None = None,
+    ) -> None:
+        self._clock = clock
+        self._store = store
+        self._behaviors = behaviors
+        self._worker: Worker = worker if worker is not None else ScriptedWorker()
+        self._cond = threading.Condition(store.lock)
+        self._thread: threading.Thread | None = None
+        self._shut_down = False
+        self._clear()
+
+    def _clear(self) -> None:
+        # Every id issued since the last reset -> its endpoint. Removed jobs keep their
+        # entry, so a later lookup can tell "gone" (404) from "never issued here" (400).
+        self._issued: dict[str, str] = {}
+        # Live and removed jobs (removed ones carry `removed_ms`), for status and snapshots.
+        self._jobs: dict[str, Job] = {}
+        self._by_endpoint: dict[str, list[str]] = {}  # job ids in submit order
+        self._ready: dict[str, list[tuple[int, str]]] = {}  # heap of (queue_seq, job id)
+        self._running: dict[str, set[str]] = {}  # busy slots
+        self._executions: dict[str, Execution] = {}  # the running attempt's outcome
+        self._status_reads: dict[str, int] = {}
+        self._retry_overrides: dict[str, Behavior] = {}
+        self._counters: dict[str, dict[str, int]] = {}  # lifetime completed/failed/retried
+        self._timers: list[_Timer] = []
+        self._waiters: dict[int, _Waiter] = {}
+        self._waiters_by_job: dict[str, set[int]] = {}
+        self._seq = 0  # one counter for submit_seq, queue_seq, timer and waiter ids
+
+    # --- public surface -------------------------------------------------------------
+
+    @property
+    def is_manual(self) -> bool:
+        return isinstance(self._clock, ManualClock)
+
+    def now_ms(self) -> int:
+        return self._clock.now_ms()
+
+    def submit(self, endpoint_id: str, body: dict, *, sync: bool) -> dict:
+        with self._cond:
+            now = self._begin()
+            job = self._enqueue_new(endpoint_id, body, sync, now)
+            # The answer is the job as enqueued, before any transition settles.
+            answer = {"id": job.id, "status": JobStatus.IN_QUEUE.value}
+            self._finish_op(now)
+            return answer
+
+    def submit_and_wait(
+        self, endpoint_id: str, body: dict, wait_ms: int, loop: asyncio.AbstractEventLoop
+    ) -> "asyncio.Future[dict | None]":
+        with self._cond:
+            now = self._begin()
+            job = self._enqueue_new(endpoint_id, body, True, now)
+            future: asyncio.Future[dict | None] = loop.create_future()
+            waiter_id = self._next_seq()
+            self._waiters[waiter_id] = _Waiter(job.id, loop, future)
+            self._waiters_by_job.setdefault(job.id, set()).add(waiter_id)
+            self._push(job.enqueued_ms + wait_ms, _Kind.WAIT_EXPIRY, job, waiter_id)
+            future.add_done_callback(lambda _: self._drop_waiter(waiter_id))
+            self._finish_op(now)
+            return future
+
+    def status(self, endpoint_id: str, job_id: str) -> dict:
+        with self._cond:
+            now = self._begin_read()
+            job = self._lookup(endpoint_id, job_id)
+            self._status_reads[job_id] = self._status_reads.get(job_id, 0) + 1
+            body = status_body(job)
+            self._finish_op(now)
+            return body
+
+    def cancel(self, endpoint_id: str, job_id: str) -> dict:
+        with self._cond:
+            now = self._begin_read()
+            job = self._lookup(endpoint_id, job_id)
+            if job.status in TERMINAL:
+                body = {"status": job.status.value}
+            else:
+                self._end(job, JobStatus.CANCELLED, now, output=None, error=None)
+                body = status_body(job)
+            self._finish_op(now)
+            return body
+
+    def retry(self, endpoint_id: str, job_id: str) -> dict:
+        with self._cond:
+            now = self._begin_read()
+            job = self._lookup(endpoint_id, job_id)
+            if job.status not in (JobStatus.FAILED, JobStatus.TIMED_OUT):
+                raise NotRetryable(job_id)
+            behavior = self._retry_overrides.pop(job_id, None)
+            if behavior is None:
+                behavior = self._behaviors.for_retry(endpoint_id, job_id, job.body)
+            job.attempt += 1
+            job.behavior = behavior
+            job.output = None
+            job.error = None
+            # status_body derives timing from these; a retried job must show none.
+            job.started_ms = None
+            job.ended_ms = None
+            job.timeout_ms = None
+            self._counter(endpoint_id)["retried"] += 1
+            self._enqueue(job, now)
+            answer = {"id": job.id, "status": JobStatus.IN_QUEUE.value}
+            self._finish_op(now)
+            return answer
+
+    def purge(self, endpoint_id: str) -> int:
+        with self._cond:
+            now = self._begin_read()
+            queued = [
+                job
+                for job in self._endpoint_jobs(endpoint_id)
+                if job.removed_ms is None and job.status is JobStatus.IN_QUEUE
+            ]
+            for job in queued:
+                self._remove(job, "purge", now)
+            self._finish_op(now)
+            return len(queued)
+
+    def health(self, endpoint_id: str) -> dict:
+        with self._cond:
+            now = self._begin_read()
+            counters = self._counter(endpoint_id)
+            running = len(self._running.get(endpoint_id, ()))
+            in_queue = sum(
+                job.removed_ms is None and job.status is JobStatus.IN_QUEUE
+                for job in self._endpoint_jobs(endpoint_id)
+            )
+            record = self._store.endpoints.get(endpoint_id)
+            workers_min = record["workers"]["min"] if record is not None else 0
+            body = {
+                "jobs": {
+                    "completed": counters["completed"],
+                    "failed": counters["failed"],
+                    "inProgress": running,
+                    "inQueue": in_queue,
+                    "retried": counters["retried"],
+                },
+                "workers": {"idle": max(workers_min - running, 0), "running": running},
+            }
+            self._finish_op(now)
+            return body
+
+    def endpoint_write(
+        self, endpoint_id: str, apply: Callable[[], None], *, deleted: bool = False
+    ) -> None:
+        with self._cond:
+            now = self._begin_read()  # timers due before now run against the old record
+            apply()
+            if deleted:
+                self._drop_endpoint(endpoint_id)
+            else:
+                self._claim(endpoint_id, now)
+            self._finish_op(now)
+
+    def set_retry_behavior(self, job_id: str, behavior: Behavior) -> None:
+        with self._cond:
+            endpoint_id = self._issued.get(job_id)
+            if endpoint_id is None:
+                raise JobUnknown(job_id)
+            self._lookup(endpoint_id, job_id)
+            self._retry_overrides[job_id] = behavior
+
+    def advance(self, ms: int) -> int:
+        if not isinstance(self._clock, ManualClock):
+            raise ClockNotManual("advance needs the manual clock")
+        if ms < 0:
+            raise ValueError(f"cannot advance by a negative amount: {ms}")
+        with self._cond:
+            target = self._clock.now_ms() + ms
+            self._settle(target, inclusive=True)
+            self._clock.set_ms(target)
+            self._cond.notify_all()
+            return target
+
+    def next_due_ms(self) -> int | None:
+        with self._cond:
+            self._prune()
+            return self._timers[0].due_ms if self._timers else None
+
+    def pending_waiters(self) -> int:
+        with self._cond:
+            return len(self._waiters)
+
+    def snapshot(self, endpoint_id: str) -> list[dict]:
+        with self._cond:
+            return [self._record(job) for job in self._endpoint_jobs(endpoint_id)]
+
+    def start(self) -> None:
+        with self._cond:
+            if self.is_manual or self._shut_down or self._thread is not None:
+                return
+            self._thread = threading.Thread(
+                target=self._drive, name=DRIVER_THREAD_NAME, daemon=True
+            )
+            self._thread.start()
+
+    def shutdown(self) -> None:
+        with self._cond:
+            self._shut_down = True
+            for waiter_id in list(self._waiters):
+                self._release(waiter_id, EmulatorShuttingDown("The emulator is shutting down."))
+            self._cond.notify_all()
+            thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(DRIVER_JOIN_S)
+
+    def reset(self) -> None:
+        with self._cond:
+            for waiter_id in list(self._waiters):
+                self._release(waiter_id, None)
+            self._clear()
+            self._behaviors.reset()
+            self._cond.notify_all()
+
+    # --- operation framing ----------------------------------------------------------
+
+    def _begin_read(self) -> int:
+        now = self._clock.now_ms()
+        self._settle(now, inclusive=False)
+        return now
+
+    def _begin(self) -> int:
+        if self._shut_down:
+            raise EmulatorShuttingDown("The emulator is shutting down.")
+        return self._begin_read()
+
+    def _finish_op(self, now: int) -> None:
+        self._settle(now, inclusive=True)
+        self._cond.notify_all()
+
+    # --- driver ---------------------------------------------------------------------
+
+    def _drive(self) -> None:
+        with self._cond:
+            while not self._shut_down:
+                self._settle(self._clock.now_ms(), inclusive=True)
+                self._prune()
+                if self._timers:
+                    delay_ms = max(self._timers[0].due_ms - self._clock.now_ms(), 0)
+                    self._cond.wait(delay_ms / 1000)
+                else:
+                    self._cond.wait()
+
+    # --- timers ---------------------------------------------------------------------
+
+    def _next_seq(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _push(self, due_ms: int, kind: _Kind, job: Job, waiter_id: int = 0) -> None:
+        timer = _Timer(due_ms, kind, self._next_seq(), job.id, job.attempt, waiter_id)
+        heapq.heappush(self._timers, timer)
+
+    def _is_live(self, timer: _Timer) -> bool:
+        if timer.kind is _Kind.WAIT_EXPIRY:
+            return timer.waiter_id in self._waiters
+        job = self._jobs.get(timer.job_id)
+        if job is None or job.removed_ms is not None or job.attempt != timer.attempt:
+            return False
+        if timer.kind in (_Kind.FINISH, _Kind.TIMEOUT):
+            return job.status is JobStatus.IN_PROGRESS
+        if timer.kind is _Kind.READY:
+            return job.status is JobStatus.IN_QUEUE
+        if timer.kind is _Kind.RETENTION:
+            return job.status in TERMINAL
+        return True  # TTL removes the job whatever its state
+
+    def _prune(self) -> None:
+        while self._timers and not self._is_live(self._timers[0]):
+            heapq.heappop(self._timers)
+
+    def _settle(self, limit_ms: int, *, inclusive: bool) -> None:
+        while True:
+            self._prune()
+            if not self._timers:
+                return
+            due = self._timers[0].due_ms
+            if due > limit_ms or (due == limit_ms and not inclusive):
+                return
+            timer = heapq.heappop(self._timers)
+            # advance() moves the manual clock to each timer's due time as it runs.
+            if isinstance(self._clock, ManualClock) and due > self._clock.now_ms():
+                self._clock.set_ms(due)
+            self._fire(timer)
+
+    def _fire(self, timer: _Timer) -> None:
+        at = timer.due_ms
+        if timer.kind is _Kind.WAIT_EXPIRY:
+            job = self._jobs[timer.job_id]
+            self._release(timer.waiter_id, status_body(job))
+            return
+        job = self._jobs[timer.job_id]
+        if timer.kind is _Kind.FINISH:
+            execution = self._executions[job.id]
+            status = JobStatus(execution.outcome)
+            self._end(job, status, at, output=execution.output, error=execution.error)
+        elif timer.kind is _Kind.TIMEOUT:
+            self._end(job, JobStatus.TIMED_OUT, at, output=None, error=None)
+        elif timer.kind is _Kind.TTL:
+            self._remove(job, "ttl", at)
+        elif timer.kind is _Kind.READY:
+            heapq.heappush(self._ready.setdefault(job.endpoint_id, []), (job.queue_seq, job.id))
+            self._claim(job.endpoint_id, at)
+        else:
+            self._remove(job, "retention", at)
+
+    # --- jobs -----------------------------------------------------------------------
+
+    def _enqueue_new(self, endpoint_id: str, body: dict, sync: bool, now: int) -> Job:
+        record = self._store.endpoints.get(endpoint_id)
+        if record is None:
+            raise EndpointGone(endpoint_id)
+        if record["workers"]["max"] == 0:
+            raise EndpointPaused(endpoint_id)
+        job_id = f"{uuid.uuid4()}-u1"
+        job = Job(
+            id=job_id,
+            endpoint_id=endpoint_id,
+            body=copy.deepcopy(body),
+            sync=sync,
+            submit_seq=self._next_seq(),
+            queue_seq=0,  # set by _enqueue
+            status=JobStatus.IN_QUEUE,
+            enqueued_ms=now,
+            started_ms=None,
+            ended_ms=None,
+            behavior=self._behaviors.for_submission(endpoint_id, body),
+            output=None,
+            error=None,
+            attempt=1,
+            timeout_ms=None,
+            history=[],
+            removed_ms=None,
+            removed_reason=None,
+        )
+        self._issued[job_id] = endpoint_id
+        self._jobs[job_id] = job
+        self._by_endpoint.setdefault(endpoint_id, []).append(job_id)
+        self._enqueue(job, now)
+        return job
+
+    def _enqueue(self, job: Job, now: int) -> None:
+        """Queue the job's current attempt: new FIFO key, READY and TTL from now."""
+        job.status = JobStatus.IN_QUEUE
+        job.queue_seq = self._next_seq()
+        job.enqueued_ms = now
+        job.history.append((JobStatus.IN_QUEUE, now))
+        self._push(now + job.behavior.queueDelayMs, _Kind.READY, job)
+        self._push(now + _policy(job.body).get("ttl", DEFAULT_TTL_MS), _Kind.TTL, job)
+
+    def _claim(self, endpoint_id: str, at: int) -> None:
+        """Start ready jobs in FIFO order while the endpoint has free slots."""
+        record = self._store.endpoints.get(endpoint_id)
+        ready = self._ready.get(endpoint_id)
+        if record is None or not ready:
+            return
+        running = self._running.setdefault(endpoint_id, set())
+        while ready and len(running) < record["workers"]["max"]:
+            queue_seq, job_id = heapq.heappop(ready)
+            job = self._jobs.get(job_id)
+            if (
+                job is None
+                or job.removed_ms is not None
+                or job.status is not JobStatus.IN_QUEUE
+                or job.queue_seq != queue_seq
+            ):
+                continue
+            self._start(job, record, at)
+            running.add(job_id)
+
+    def _start(self, job: Job, record: dict, at: int) -> None:
+        job.status = JobStatus.IN_PROGRESS
+        job.started_ms = at
+        job.history.append((JobStatus.IN_PROGRESS, at))
+        policy_timeout = _policy(job.body).get("executionTimeout")
+        if policy_timeout is not None:
+            job.timeout_ms = policy_timeout
+        elif record["timeout"] > 0:
+            job.timeout_ms = record["timeout"]
+        else:
+            job.timeout_ms = DEFAULT_EXECUTION_TIMEOUT_MS
+        work = ExecutionInput(
+            job_id=job.id,
+            endpoint_id=job.endpoint_id,
+            attempt=job.attempt,
+            behavior=job.behavior.model_copy(deep=True),
+        )
+        execution = self._worker.execute(work)
+        self._executions[job.id] = execution
+        self._push(at + execution.duration_ms, _Kind.FINISH, job)
+        self._push(at + job.timeout_ms, _Kind.TIMEOUT, job)
+
+    def _end(
+        self, job: Job, status: JobStatus, at: int, *, output: object, error: str | None
+    ) -> None:
+        was_running = job.status is JobStatus.IN_PROGRESS
+        job.status = status
+        job.ended_ms = at
+        job.output = output
+        job.error = error
+        job.history.append((status, at))
+        counters = self._counter(job.endpoint_id)
+        if status is JobStatus.COMPLETED:
+            counters["completed"] += 1
+        elif status in (JobStatus.FAILED, JobStatus.TIMED_OUT):
+            counters["failed"] += 1
+        retention = RUNSYNC_RETENTION_MS if job.sync else RUN_RETENTION_MS
+        self._push(at + retention, _Kind.RETENTION, job)
+        self._release_job_waiters(job.id, status_body(job))
+        if was_running:
+            self._free_slot(job, at)
+
+    def _remove(self, job: Job, reason: Literal["ttl", "retention", "purge"], at: int) -> None:
+        job.removed_ms = at
+        job.removed_reason = reason
+        self._retry_overrides.pop(job.id, None)
+        self._release_job_waiters(job.id, None)
+        if job.status is JobStatus.IN_PROGRESS:
+            self._free_slot(job, at)
+
+    def _free_slot(self, job: Job, at: int) -> None:
+        self._running.get(job.endpoint_id, set()).discard(job.id)
+        self._executions.pop(job.id, None)
+        self._claim(job.endpoint_id, at)
+
+    def _drop_endpoint(self, endpoint_id: str) -> None:
+        # The deleted endpoint's jobs are forgotten, but their ids stay in `_issued`, so a
+        # lookup on that endpoint id answers JobGone. Routes 404 the endpoint first anyway.
+        for job_id in self._by_endpoint.pop(endpoint_id, []):
+            self._jobs.pop(job_id, None)
+            self._executions.pop(job_id, None)
+            self._status_reads.pop(job_id, None)
+            self._retry_overrides.pop(job_id, None)
+            self._release_job_waiters(job_id, None)
+        self._ready.pop(endpoint_id, None)
+        self._running.pop(endpoint_id, None)
+        self._counters.pop(endpoint_id, None)
+        self._behaviors.forget_endpoint(endpoint_id)
+
+    def _lookup(self, endpoint_id: str, job_id: str) -> Job:
+        if self._issued.get(job_id) != endpoint_id:
+            raise JobUnknown(job_id)
+        job = self._jobs.get(job_id)
+        if job is None or job.removed_ms is not None:
+            raise JobGone(job_id)
+        return job
+
+    def _endpoint_jobs(self, endpoint_id: str) -> list[Job]:
+        # `_by_endpoint` is appended under the lock as ids are issued: submit_seq order.
+        return [self._jobs[job_id] for job_id in self._by_endpoint.get(endpoint_id, [])]
+
+    def _counter(self, endpoint_id: str) -> dict[str, int]:
+        return self._counters.setdefault(endpoint_id, {"completed": 0, "failed": 0, "retried": 0})
+
+    def _record(self, job: Job) -> dict:
+        removed = None
+        if job.removed_ms is not None:
+            removed = {"atMs": job.removed_ms, "reason": job.removed_reason}
+        return {
+            "id": job.id,
+            "endpointId": job.endpoint_id,
+            "sync": job.sync,
+            "status": job.status.value,
+            "attempt": job.attempt,
+            "request": _redacted(job.body),
+            "behavior": job.behavior.model_dump(mode="json"),
+            "output": copy.deepcopy(job.output),
+            "error": job.error,
+            "statusReads": self._status_reads.get(job.id, 0),
+            "history": [{"status": s.value, "atMs": at} for s, at in job.history],
+            "removed": removed,
+        }
+
+    # --- waiters --------------------------------------------------------------------
+
+    def _release_job_waiters(self, job_id: str, value: dict | None) -> None:
+        for waiter_id in list(self._waiters_by_job.get(job_id, ())):
+            self._release(waiter_id, value)
+
+    def _release(self, waiter_id: int, value: dict | BaseException | None) -> None:
+        """Detach a waiter under the lock and resolve its future on its own loop."""
+        waiter = self._detach(waiter_id)
+        if waiter is None:
+            return
+        try:
+            if isinstance(value, BaseException):
+                waiter.loop.call_soon_threadsafe(_fail, waiter.future, value)
+            else:
+                waiter.loop.call_soon_threadsafe(_resolve, waiter.future, value)
+        except RuntimeError:
+            # The waiter's loop is closed, so nothing can await its future any more.
+            pass
+
+    def _drop_waiter(self, waiter_id: int) -> None:
+        """Done-callback: a cancelled (or resolved) future no longer needs its waiter."""
+        with self._cond:
+            self._detach(waiter_id)
+
+    def _detach(self, waiter_id: int) -> _Waiter | None:
+        waiter = self._waiters.pop(waiter_id, None)
+        if waiter is not None:
+            siblings = self._waiters_by_job[waiter.job_id]
+            siblings.discard(waiter_id)
+            if not siblings:
+                del self._waiters_by_job[waiter.job_id]
+        return waiter
