@@ -238,7 +238,7 @@ conditional defaults; check the prose rules; validate the resource.
 | `cpu` | request+transform | CPU endpoints only; omitted on GPU endpoints ("omitted for GPU endpoints"). Each entry keeps `id` and `vcpuCount` in submitted order and gains `memory` = `vcpuCount` × the flavor's GB per vCPU (spec: "derived from the selected flavor's catalog RAM multiplier"). Multipliers from the public CPU types table at <https://docs.runpod.io/sdk/configuration/cpu-types>: `cpu3c` 2, `cpu5c` 2, `cpu3g` 4. Any other flavor (including `cpu5g`, used in the spec's examples) is accepted with an `X-Emulator-Warning` and uses 4 GB per vCPU (**assumed**). The spec's own CPU example (`cpu5c`, 4 vCPU, `memory: 16`) disagrees with the docs table; the docs table wins until the probe observes the real value |
 | `workers.min` | request / default | copied; default `0` (spec default) |
 | `workers.max` | request / default | copied; default `3` (spec default) |
-| `workers.idleTimeout` | request / conditional default | copied; default `10` (spec default) except for a `QUEUE` endpoint scaling on `REQUEST_COUNT`, where it is never defaulted and explicitly sending it is a 400 (`EndpointWorkers.idleTimeout`: "rejected on create/update and omitted from responses for that combination"). A PATCH switching to `REQUEST_COUNT` drops a defaulted value and is a 400 if the value was set explicitly (forbidden-after-merge; **assumed**, since the spec defines no way to clear it). A PATCH switching back to `QUEUE_DELAY` with no value applies the default `10` again: it was absent only because it was forbidden (**assumed**) |
+| `workers.idleTimeout` | request / conditional default | copied; default `10` (spec default) except for a `QUEUE` endpoint scaling on `REQUEST_COUNT`, where sending it in the request (create or PATCH) is a 400 and the stored value is omitted from responses (`EndpointWorkers.idleTimeout`: "rejected on create/update and omitted from responses for that combination"). The value is always stored: the default `10` is stored even on a `REQUEST_COUNT` create, and a PATCH switching to `REQUEST_COUNT` keeps the stored value (default or explicit) and only hides it. A PATCH switching back to `QUEUE_DELAY` shows the stored value again (**assumed**, to be probed) |
 | `workers.initTimeout` | request / default | copied; `null` when unset ("the endpoint setting, or null if none is set") |
 | `scaling` | request | copied (required on create; replaced whole on PATCH) |
 | `dataCenterIds` | request / default | copied; `[]` when omitted ("Omit or pass an empty array to let the scheduler choose"; the spec's CPU example returns `[]`) |
@@ -250,9 +250,9 @@ conditional defaults; check the prose rules; validate the resource.
 | `costCenter`, `tags`, `userId`, `version` | none | omitted (each is documented as absent or omitted when unavailable or unknown) |
 
 **Conditional defaults.** `workers.idleTimeout` (above) is the only schema default with a
-prose rule forbidding it in some configurations. Endpoint records keep
-`defaulted_fields`, the dotted paths filled by defaults rather than sent; a PATCH that sends
-a path removes it from the set, so a default the client later restates counts as explicit.
+prose rule restricting it in some configurations. The prose rejects only a value sent in
+the request and hides a stored one, so no stored field ever becomes forbidden after a
+merge, and records need not track which fields came from defaults.
 
 **Template resolution** (`templateId` on `CreateEndpointRequest`). Unknown id → 404
 `template not found`; a template with `serverless: false` → 422. The template's `image`,
@@ -368,13 +368,13 @@ would turn every CPU endpoint create into a 501 under strict mode.
 | `compute-exactly-one` | supported | endpoint create | body has both or neither of `gpu`, `cpu` | `Specify exactly one of gpu or cpu.` | createEndpoint: "Callers specify exactly one of `gpu` or `cpu`; neither or both returns 400." |
 | `compute-family-immutable` | supported | endpoint PATCH | body has `gpu` for a CPU endpoint, `cpu` for a GPU endpoint, or both | `Endpoint compute family cannot be changed: send gpu only to a GPU endpoint and cpu only to a CPU endpoint, never both.` | updateEndpoint: "compute family is immutable. `gpu` on CPU, `cpu` on GPU, or both fields returns 400." |
 | `cuda-exclusive` | supported | endpoint create, PATCH | resulting `gpu` has a non-empty `allowedCudaVersions` and a `minCudaVersion` | `A non-empty gpu.allowedCudaVersions and gpu.minCudaVersion are mutually exclusive; on PATCH, clear the one the endpoint already carries in the same request.` | "A non-empty set is mutually exclusive with minCudaVersion (400 if both are sent)."; "Setting one does not clear the other — clear it explicitly in the same patch if the endpoint already carries it." |
-| `idle-timeout-request-count` | supported | endpoint create, PATCH | resulting endpoint is `QUEUE` scaling on `REQUEST_COUNT` and has an explicitly set `workers.idleTimeout` (sent now or earlier) | `workers.idleTimeout does not apply to a QUEUE endpoint scaling on REQUEST_COUNT.` | `EndpointWorkers.idleTimeout`: "Not applicable to queue-based endpoints scaling on `requestCount` — rejected on create/update" |
+| `idle-timeout-request-count` | supported | endpoint create, PATCH | resulting endpoint is `QUEUE` scaling on `REQUEST_COUNT` and the request body sends `workers.idleTimeout` (a stored value is kept and hidden, never rejected) | `workers.idleTimeout does not apply to a QUEUE endpoint scaling on REQUEST_COUNT.` | `EndpointWorkers.idleTimeout`: "Not applicable to queue-based endpoints scaling on `requestCount` — rejected on create/update" |
 | `cpu-vcpu-power-of-two` | supported | endpoint create, PATCH | a resulting `cpu[].vcpuCount` is not a power of two | `cpu[].vcpuCount must be a power of two.` | `BaseCpuConfig.vcpuCount`: "must be a power of two" |
 | `mounts-one-kind` | supported | endpoint create, PATCH | more than one of the resulting `mounts.network`, `mounts.global`, `mounts.external` is non-empty | `An endpoint can carry only one kind of volume (network, global or external); to switch kinds, send [] for the current kind and the new list in the same request.` | `EndpointMountsInput`: "Both kinds cannot be present on the endpoint at once"; `external`: "it cannot be on the endpoint together with a network or global volume" |
 | `network-volumes-agree` | supported | endpoint create, PATCH | body has `networkVolumes` and `mounts.network` with different volume ids | `mounts.network and the deprecated networkVolumes must agree exactly when sent together.` | "`network` may accompany the deprecated `networkVolumes` field only if the two agree exactly." |
 | `args-shape` | supported | template and endpoint create, PATCH | resulting `args` is an unsplittable shell string, or a JSON object not of the `entrypoint`/`cmd` form | `args is not a valid shell command string.` / `args must be a shell command string or a JSON object of the form {"entrypoint":[...],"cmd":[...]} holding lists of strings.` | `BaseContainerConfig.args`: "Two shapes are accepted." |
 | `args-command-agree` | supported | template and endpoint create, PATCH | body has `args` and an `entrypoint` or `cmd` that differs from `args` deconstructed | `args and entrypoint/cmd must describe the same command when sent together.` | "Supplying `args` together with `entrypoint` or `cmd` is allowed only when they describe the same command" |
-| `template-delete-bound` | supported | template DELETE | the template is an endpoint's bound template | `Template is in use by a serverless endpoint and cannot be deleted.` | deleteTemplate: "Rejected if the template is currently referenced by a pod ... or bound to a serverless endpoint." |
+| `template-delete-bound` | supported | template DELETE | the template is an endpoint's bound template | `Template is in use by a pod or serverless endpoint and cannot be deleted` (the spec's 400 description, verbatim) | deleteTemplate: "Rejected if the template is currently referenced by a pod ... or bound to a serverless endpoint." |
 | `gpu-excluded-types-catalog` | ignored | endpoint create, PATCH | body has `gpu.excludedTypes` | — | "Rejected with 400 if a value is not a GPU type in one of `pools`"; createEndpoint: "a selection that leaves none is rejected" |
 | `cpu-vcpu-flavor` | ignored | endpoint create, PATCH | body has `cpu` | — | `vcpuCount`: "Must be valid for the selected CPU flavor" |
 | `cpu-disk-limit` | ignored | endpoint create, PATCH | CPU endpoint, on create (also with `disk` omitted) or when the PATCH sends `disk`, `cpu` or `templateId` | — | `BaseContainerConfig.disk`: "On CPU, bounded by the selected vCPU count times `maxContainerDiskGbPerVcpu` ...; a larger value is a 400." |
@@ -382,9 +382,10 @@ would turn every CPU endpoint create into a 501 under strict mode.
 | `ecr-delegation` | ignored | endpoint create, PATCH | resulting image is in a private Amazon ECR registry with no `registry`, on create or when the PATCH sends `image`, `registry` or `templateId` | — | createEndpoint: "must be covered by one of your ECR delegations ...; otherwise the create returns 400"; updateEndpoint: "a patch that changes neither `image` nor `registry` is not" |
 | `flashboot-tier-limit` | ignored | endpoint create, PATCH | the request turns FlashBoot on | — | createEndpoint/updateEndpoint 409: "the account is at a usage tier limit on endpoints with FlashBoot enabled" |
 
-Not rules here: duplicate `cpu` entries ("Exact duplicate configurations are rejected") and
-`excludedTypes` without `pools` are enforced by the schema (`uniqueItems`,
-`dependentRequired`; 422). Template resolution's 404/422 is in "Template resolution".
+Not rules here: duplicate `cpu` entries ("Exact duplicate configurations are rejected"),
+`excludedTypes` without `pools`, "At most one global volume" and "At most one external
+volume" are enforced by the schema (`uniqueItems`, `dependentRequired`, `maxItems: 1`;
+422). Template resolution's 404/422 is in "Template resolution".
 Ownership (public catalog templates → 404 on PATCH/DELETE), pods and organization roles
 (403) have no emulator counterpart.
 

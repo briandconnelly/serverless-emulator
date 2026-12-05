@@ -262,7 +262,7 @@ def test_rule_template_delete_bound(client: TestClient, state: EmulatorState) ->
     source = client.post("/v2/templates", json={**TEMPLATE, "serverless": True}).json()
     created = create(client, {**GPU_BODY, "templateId": source["id"]})
     bound_id = state.store.endpoints[created["id"]]["bound_template_id"]
-    detail = "Template is in use by a serverless endpoint and cannot be deleted."
+    detail = "Template is in use by a pod or serverless endpoint and cannot be deleted"
     assert problem(client.delete(f"/v2/templates/{bound_id}")) == detail
     assert client.get(f"/v2/templates/{bound_id}").status_code == 200
     # The source template was copied, not bound.

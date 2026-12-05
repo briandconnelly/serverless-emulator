@@ -39,7 +39,6 @@ ENDPOINT = "#/components/schemas/Endpoint"
 # Container settings a template supplies (CreateEndpointRequest.templateId).
 TEMPLATE_FIELDS = ("image", "args", "disk", "ports", "env", "registry")
 MOUNT_KINDS = ("network", "global", "external")
-IDLE_TIMEOUT = "workers.idleTimeout"
 
 # Mapping-table values for fields the spec gives no default for. All assumed.
 _ASSUMED_DEFAULTS: dict[str, Any] = {
@@ -63,34 +62,6 @@ def _not_found() -> ProblemError:
     return ProblemError(404, "Not Found", "endpoint not found")
 
 
-def _leaf_paths(value: dict, prefix: str = "") -> set[str]:
-    """Dotted paths of the non-object values in `value`."""
-    paths: set[str] = set()
-    for key, child in value.items():
-        if isinstance(child, dict):
-            paths |= _leaf_paths(child, f"{prefix}{key}.")
-        else:
-            paths.add(f"{prefix}{key}")
-    return paths
-
-
-def _apply_conditional_defaults(spec: Spec, record: dict) -> None:
-    """`workers.idleTimeout` exists only where it applies (mapping table).
-
-    A defaulted value is dropped where it does not apply, and the default comes back
-    when it applies again. An explicit value is left for the idle-timeout rule to reject.
-    """
-    workers = record["workers"]
-    defaulted = record["defaulted_fields"]
-    if idle_timeout_not_applicable(record):
-        if IDLE_TIMEOUT in defaulted:
-            workers.pop("idleTimeout", None)
-    elif "idleTimeout" not in workers:
-        default = spec.apply_defaults(CREATE_REQUEST, {"workers": {}})["workers"]["idleTimeout"]
-        workers["idleTimeout"] = default
-        defaulted.add(IDLE_TIMEOUT)
-
-
 def _memory_gb(cpu: dict) -> int:
     per_vcpu = CPU_MEMORY_GB_PER_VCPU.get(cpu["id"], ASSUMED_MEMORY_GB_PER_VCPU)
     return cpu["vcpuCount"] * per_vcpu
@@ -108,7 +79,9 @@ def to_endpoint_resource(stored: dict, base_url: str) -> dict:
         "max": record["workers"]["max"],
         "initTimeout": record["workers"].get("initTimeout"),
     }
-    if "idleTimeout" in record["workers"]:
+    # Always stored (default or explicit); omitted from responses where it does not apply
+    # (`EndpointWorkers.idleTimeout`), and shown again when it applies again.
+    if not idle_timeout_not_applicable(record):
         workers["idleTimeout"] = record["workers"]["idleTimeout"]
     resource: dict[str, Any] = {
         "id": record["id"],
@@ -239,8 +212,6 @@ async def create_endpoint(request: Request, response: Response) -> dict:
 
     # Child defaults of `workers` apply even when the object is omitted.
     record = spec.apply_defaults(CREATE_REQUEST, {"workers": {}, **body})
-    record["defaulted_fields"] = _leaf_paths(record) - _leaf_paths(body)
-    _apply_conditional_defaults(spec, record)
     with store.lock:
         template_id = record.pop("templateId", None)
         if template_id is not None:
@@ -313,8 +284,6 @@ async def update_endpoint(endpoint_id: str, request: Request, response: Response
         record = merge_patch(previous, patch, ENDPOINT_MERGE_TABLE)
         apply_command(record, body)
         _apply_network_volumes(record, body)
-        record["defaulted_fields"] = previous["defaulted_fields"] - _leaf_paths(body)
-        _apply_conditional_defaults(spec, record)
         enforce_rules(request, response, "endpoint", record, previous, body)
         _catalog_warnings(request, response, body)
         resource = _resource(request, spec, record)

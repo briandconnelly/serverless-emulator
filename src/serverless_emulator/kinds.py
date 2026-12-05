@@ -46,8 +46,15 @@ def base_url_for(request: Request, config: EmulatorConfig) -> str:
     """
     if config.public_url:
         return config.public_url.rstrip("/")
+    scheme = request.scope.get("scheme", "http")
     host = request.headers.get("host")
-    if not host:
-        server = request.scope.get("server")
-        host = f"{server[0]}:{server[1]}" if server else "localhost"
-    return f"{request.url.scheme}://{host}"
+    if host:
+        return f"{scheme}://{host}"
+    server = request.scope.get("server")
+    # No server address, or a unix socket (path, None): there is no URL host to use.
+    if not server or server[1] is None:
+        return f"{scheme}://localhost"
+    address, port = server
+    if ":" in address:
+        address = f"[{address}]"  # IPv6 literal
+    return f"{scheme}://{address}:{port}"

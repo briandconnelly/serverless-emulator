@@ -184,36 +184,47 @@ def test_patch_worker_counts_kept(client: TestClient) -> None:
     assert body["workers"] == {"min": 1, "max": 6, "idleTimeout": 60, "initTimeout": None}
 
 
-def test_patch_scaler_switch_drops_defaulted_idle_timeout(client: TestClient, spec: Spec) -> None:
+def test_patch_scaler_switch_hides_defaulted_idle_timeout(client: TestClient, spec: Spec) -> None:
     created = create_endpoint(client, GPU_BODY)
     assert created["workers"]["idleTimeout"] == 10  # defaulted
     switched = patch_endpoint(client, created["id"], {"scaling": REQUEST_COUNT})
     assert spec.validate(ENDPOINT, switched) == []
     assert "idleTimeout" not in switched["workers"]
-    # Switching back applies the default again (mapping table, assumed).
+    # Switching back shows the stored value again (mapping table, assumed).
     back = patch_endpoint(client, created["id"], {"scaling": QUEUE_DELAY})
     assert back["workers"]["idleTimeout"] == 10
-    # A REQUEST_COUNT create never stored one; QUEUE_DELAY gets the default.
+    # A REQUEST_COUNT create stores the (hidden) default; QUEUE_DELAY shows it.
     rc = create_endpoint(client, {**GPU_BODY, "scaling": REQUEST_COUNT})
+    assert "idleTimeout" not in rc["workers"]
     assert (
         patch_endpoint(client, rc["id"], {"scaling": QUEUE_DELAY})["workers"]["idleTimeout"] == 10
     )
 
 
-def test_patch_scaler_switch_explicit_idle_timeout_400(client: TestClient) -> None:
-    created = create_endpoint(client, {**GPU_BODY, "workers": {"idleTimeout": 30}})
-    problem = patch_endpoint(client, created["id"], {"scaling": REQUEST_COUNT}, 400)
+def test_patch_scaler_switch_with_idle_timeout_in_body_400(client: TestClient) -> None:
+    created = create_endpoint(client, GPU_BODY)
+    change = {"scaling": REQUEST_COUNT, "workers": {"idleTimeout": 30}}
+    problem = patch_endpoint(client, created["id"], change, 400)
     assert problem["detail"] == (
         "workers.idleTimeout does not apply to a QUEUE endpoint scaling on REQUEST_COUNT."
     )
-    # Unchanged after the rejected PATCH.
     got = client.get(f"/v2/serverless/{created['id']}").json()
     assert got["scaling"] == QUEUE_DELAY
-    assert got["workers"]["idleTimeout"] == 30
-    # A default that a PATCH later sets explicitly counts as explicit.
-    defaulted = create_endpoint(client, GPU_BODY)
-    patch_endpoint(client, defaulted["id"], {"workers": {"idleTimeout": 10}})
-    patch_endpoint(client, defaulted["id"], {"scaling": REQUEST_COUNT}, 400)
+    assert got["workers"]["idleTimeout"] == 10
+
+
+def test_patch_scaler_switch_keeps_explicit_idle_timeout_hidden(
+    client: TestClient, spec: Spec
+) -> None:
+    # EndpointWorkers.idleTimeout: "rejected on create/update and omitted from responses
+    # for that combination" -- a stored value is kept but hidden, not rejected.
+    created = create_endpoint(client, {**GPU_BODY, "workers": {"idleTimeout": 30}})
+    switched = patch_endpoint(client, created["id"], {"scaling": REQUEST_COUNT})
+    assert spec.validate(ENDPOINT, switched) == []
+    assert "idleTimeout" not in switched["workers"]
+    assert "idleTimeout" not in client.get(f"/v2/serverless/{created['id']}").json()["workers"]
+    back = patch_endpoint(client, created["id"], {"scaling": QUEUE_DELAY})
+    assert back["workers"]["idleTimeout"] == 30
 
 
 def test_patch_mounts_lists_merge_and_detach(client: TestClient) -> None:

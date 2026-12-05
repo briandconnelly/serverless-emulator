@@ -26,7 +26,10 @@ type Check = Callable[[dict, dict | None, dict], str | None]
 type Trigger = Callable[[dict, dict | None, dict], bool]
 
 # management.rule.template-delete-bound, checked by the DELETE route itself.
-TEMPLATE_DELETE_BOUND_DETAIL = "Template is in use by a serverless endpoint and cannot be deleted."
+# deleteTemplate's documented 400 description, verbatim.
+TEMPLATE_DELETE_BOUND_DETAIL = (
+    "Template is in use by a pod or serverless endpoint and cannot be deleted"
+)
 
 # Registry host of a private Amazon ECR image.
 _ECR_IMAGE = re.compile(r"^\d{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(\.cn)?/")
@@ -74,9 +77,9 @@ def _cuda_exclusive(result: dict, previous: dict | None, body: dict) -> str | No
 
 
 def _idle_timeout_request_count(result: dict, previous: dict | None, body: dict) -> str | None:
-    # A defaulted idleTimeout has already been dropped, so a remaining one was set
-    # explicitly, by this request or an earlier one (forbidden-after-merge).
-    if idle_timeout_not_applicable(result) and "idleTimeout" in result["workers"]:
+    # "rejected on create/update ... for that combination": only a value sent in this
+    # request is rejected. A stored one is kept and omitted from responses.
+    if idle_timeout_not_applicable(result) and "idleTimeout" in body.get("workers", {}):
         return "workers.idleTimeout does not apply to a QUEUE endpoint scaling on REQUEST_COUNT."
     return None
 
