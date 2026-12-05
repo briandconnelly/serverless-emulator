@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import Depends, FastAPI
 
@@ -6,6 +6,7 @@ from serverless_emulator.auth import require_bearer, require_control_token
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.errors import install_error_handlers
 from serverless_emulator.spec import Spec
+from serverless_emulator.store import Store
 
 
 @dataclass
@@ -13,6 +14,7 @@ class EmulatorState:
     """Mutable server state. Every field must have a default."""
 
     spec: Spec | None = None
+    store: Store = field(default_factory=Store)
 
 
 def create_api_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
