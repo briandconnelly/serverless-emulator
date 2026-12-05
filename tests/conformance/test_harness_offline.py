@@ -339,6 +339,32 @@ def test_interrupted_scenario_still_cleans_up(
     assert state.store.templates == {}
 
 
+def test_run_scenario_passes_its_clock_to_recorder_and_context(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    now = [100.0]
+    seen: list[float] = []
+
+    def timed(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+        seen.append(ctx.clock())
+        now[0] += 2.5
+        rec.step("list", target.request("management", "GET", "/v2/templates"), "GET", "/x")
+
+    allowed_keys, literals = spec_allowlist(spec.document)
+    result = run_scenario(
+        EmulatorTarget(TestClient(create_api_app(config, state))),
+        Scenario("x", "management", timed, "free"),
+        handler_image="i",
+        allowed_keys=allowed_keys,
+        literals=literals,
+        source="serverless-emulator",
+        clock=lambda: now[0],
+    )
+    assert seen == [100.0]
+    assert result.fixture is not None
+    assert result.fixture["steps"][0]["elapsedMs"] == 2500
+
+
 def test_promote_accepts_only_scenario_names(tmp_path: Path) -> None:
     assert main(["--promote", "../../etc/passwd", "--raw-dir", str(tmp_path)]) == 2
     (tmp_path / "template_crud.json").write_text(

@@ -6,18 +6,30 @@ lengths and `_droppedKeys`). `elapsedMs`, `timings`, `observedOn`, `source` and
 `observations` are evidence for the probe, not contract, and are ignored.
 
 `replay` runs a scenario in-process on a fresh emulator, for comparing it with a
-committed fixture offline (tests/conformance/test_fixtures.py).
+committed fixture offline (tests/conformance/test_fixtures.py); `replay_jobs` does the
+same for a job scenario under the manual clock, and `compare_jobs` compares its fixture.
 """
 
+import threading
+import time
+from urllib.parse import urlsplit
+
+import httpx
 from fastapi.testclient import TestClient
 
+from conformance.handler_behaviors import HandlerBehaviors
 from conformance.normalize import spec_allowlist
 from conformance.run import DEFAULT_EMULATOR_IMAGE, ScenarioResult, run_scenario
 from conformance.scenarios import SCENARIOS
-from conformance.targets import EmulatorTarget
+from conformance.targets import Api, EmulatorTarget, Target
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.jobs.scheduler import Scheduler
 from serverless_emulator.spec import Spec
+
+# Wall-clock bounds for a /runsync sent by ClockedTarget.
+RUNSYNC_WALL_S = 10.0
+JOIN_SLICE_S = 0.005
 
 STEP_FIELDS = ("method", "path", "status", "contentType")
 
@@ -81,4 +93,109 @@ def replay(name: str, spec: Spec) -> ScenarioResult:
         allowed_keys=allowed_keys,
         literals=literals,
         source="serverless-emulator",
+    )
+
+
+def _strip_dropped(value: object) -> object:
+    if isinstance(value, dict):
+        return {k: _strip_dropped(v) for k, v in value.items() if k != "_droppedKeys"}
+    if isinstance(value, list):
+        return [_strip_dropped(item) for item in value]
+    return value
+
+
+def compare_jobs(expected: dict, actual: dict) -> list[str]:
+    """`compare` with `_droppedKeys` removed from every body on both sides: the live job
+    API sends keys the design does not name (e.g. on status and health bodies), and the
+    emulator never invents them."""
+
+    def stripped(fixture: dict) -> dict:
+        steps = [{**step, "body": _strip_dropped(step.get("body"))} for step in fixture["steps"]]
+        return {**fixture, "steps": steps}
+
+    return compare(stripped(expected), stripped(actual))
+
+
+class ClockedTarget:
+    """An emulator target whose manual clock moves only while a `/runsync` waits.
+
+    Every other request goes straight through at the current virtual time. A `/runsync`
+    is sent on a worker thread; while it is in flight and has a waiter registered, the
+    clock jumps to the next due timer, so the request returns once its job ends or its
+    `wait` expires. An instant job may register and resolve its waiter in one critical
+    section, so a finished thread with no waiter ever seen is normal. The clock never
+    moves after the thread finishes.
+    """
+
+    name = "emulator"
+
+    def __init__(self, target: Target, scheduler: Scheduler) -> None:
+        self._target = target
+        self._scheduler = scheduler
+
+    def request(
+        self,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        raw_body: bytes | None = None,
+    ) -> httpx.Response:
+        def send() -> httpx.Response:
+            return self._target.request(
+                api, method, path, json=json, headers=headers, raw_body=raw_body
+            )
+
+        if not urlsplit(path).path.endswith("/runsync"):
+            return send()
+        responses: list[httpx.Response] = []
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                responses.append(send())
+            except BaseException as exc:  # re-raised on the calling thread
+                errors.append(exc)
+
+        thread = threading.Thread(target=run, name="clocked-runsync", daemon=True)
+        thread.start()
+        deadline = time.monotonic() + RUNSYNC_WALL_S
+        while thread.is_alive() and time.monotonic() < deadline:
+            due = self._scheduler.next_due_ms()
+            if self._scheduler.pending_waiters() > 0 and due is not None:
+                self._scheduler.advance(max(due - self._scheduler.now_ms(), 0))
+            else:
+                thread.join(JOIN_SLICE_S)
+        thread.join(max(deadline - time.monotonic(), 0))
+        if thread.is_alive():
+            raise TimeoutError(f"/runsync did not answer within {RUNSYNC_WALL_S:g} s")
+        if errors:
+            raise errors[0]
+        return responses[0]
+
+
+def replay_jobs(name: str, spec: Spec) -> ScenarioResult:
+    """Run job scenario `name` in-process on a fresh emulator under the manual clock, with
+    `HandlerBehaviors` standing in for the conformance handler. Scenario waits and poll
+    intervals advance the virtual clock instead of sleeping."""
+    allowed_keys, literals = spec_allowlist(spec.document)
+    config = EmulatorConfig(clock="manual")
+    state = EmulatorState.create(config, spec, behaviors=HandlerBehaviors())
+    scheduler = state.scheduler
+    target = ClockedTarget(EmulatorTarget(TestClient(create_api_app(config, state))), scheduler)
+
+    def sleep(seconds: float) -> None:
+        scheduler.advance(round(seconds * 1000))
+
+    return run_scenario(
+        target,
+        SCENARIOS[name],
+        handler_image=DEFAULT_EMULATOR_IMAGE,
+        allowed_keys=allowed_keys,
+        literals=literals,
+        source="serverless-emulator",
+        sleep=sleep,
+        clock=lambda: scheduler.now_ms() / 1000,
     )

@@ -160,10 +160,15 @@ def run_scenario(
     literals: Mapping[str, frozenset[str]],
     source: str,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> ScenarioResult:
-    """Run one scenario, always cleaning up; build and check its fixture if it passed."""
-    recorder = Recorder(allowed_keys, literals)
-    ctx = ScenarioContext(handler_image=handler_image, sleep=sleep)
+    """Run one scenario, always cleaning up; build and check its fixture if it passed.
+
+    `sleep` and `clock` (seconds) drive waits, poll deadlines and `elapsedMs`; an offline
+    replay passes the emulator's manual clock.
+    """
+    recorder = Recorder(allowed_keys, literals, clock)
+    ctx = ScenarioContext(handler_image=handler_image, sleep=sleep, clock=clock)
     result = ScenarioResult(scenario.name)
     try:
         scenario.run(target, recorder, ctx)

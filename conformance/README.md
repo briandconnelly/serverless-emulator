@@ -34,7 +34,6 @@ uv run python -m conformance.run --promote NAME ...
   non-zero.
 - Without `--scenario`, every scenario except the slow ones runs. Slow scenarios
   (`run_retention`) need `--include-slow`, also when named.
-- The job scenarios answer 501 on the emulator until the job API exists (Plan 2).
 
 ## Handler image
 
@@ -182,11 +181,38 @@ every management scenario that has a fixture on a fresh in-process emulator
 difference: the same steps in the same order, and per step the same method, normalized
 path, status, content type and normalized body (list lengths and `_droppedKeys`
 included). `elapsedMs`, `timings` and `observations` are not compared (the `createdAt`
-observation differs and is inconclusive; design, "Probed rules"). Job fixtures are not
-replayed until the job API exists (Plan 2).
+observation differs and is inconclusive; design, "Probed rules").
 
-It also checks that every supported `management.*` registry row cites fixture steps that
-exist and replay cleanly. `endpoint-name-reserved` is the one exemption
+Job fixtures replay the same way through `conformance.compare.replay_jobs`, offline and in
+well under a second:
+
+- The emulator runs under the manual clock. `run_scenario` gets `sleep` (advances the
+  scheduler) and `clock` (the scheduler's virtual time), so scenario waits, poll intervals
+  and poll deadlines cost no wall-clock time.
+- `conformance.handler_behaviors.HandlerBehaviors` stands in for the handler image: `echo`
+  completes at once, `sleep` runs for `seconds`, and `fail`, an unknown mode or a missing
+  `input` fails after 1 ms (so the first poll sees `IN_PROGRESS`, as live). No job waits in
+  the queue: the fixtures were recorded on a warmed worker.
+- `ClockedTarget` sends each `/runsync` on a worker thread and, while it has a waiter,
+  advances the clock to the next due timer until the request answers (10 s wall bound).
+  Every other request runs at fixed virtual time.
+- `conformance.compare.compare_jobs` is `compare` with `_droppedKeys` removed from every
+  body on both sides: live status and health bodies carry keys the design does not name,
+  and the emulator does not invent them.
+
+Exemptions, each in `tests/conformance/test_fixtures.py` (`test_exemptions_are_live`
+checks each still names a fixture scenario or step):
+
+- `JOB_SCENARIO_EXEMPT`: `execution_timeout_then_retry`, `endpoint_timeout_precedence`.
+  The live API enforced no 5 s timeout on a 10 s job; the emulator enforces the assumed
+  rule. Task 11 re-records these scenarios.
+- `JOB_STEP_EXEMPT`: `run_without_input:runsync without input`, removed from both sides.
+  Live answered `IN_PROGRESS` after a cold start; the emulator has none.
+- `ASSUMED_UNFIXTURED`: `jobs.policy.executionTimeout`, a supported, assumed row that no
+  fixture shows (see the first exemption).
+
+It also checks that every supported `management.*` and `jobs.*` registry row cites
+fixture steps that exist, are not exempt, and replay cleanly. `endpoint-name-reserved` is the one exemption
 (`LIVE_ONLY_UNFIXTURED`): it was observed live only. Its step is in its own scenario,
 `endpoint_name_reserved`, which has no fixture yet and so is not replayed; adding it to
 `management_rules` would have made that committed fixture stop matching. After the next
