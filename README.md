@@ -11,8 +11,9 @@ Early. The management API for templates and queue-based endpoints works, and so 
 API for queue endpoints (run, runsync, status, cancel, retry, purge-queue, health). A control
 API scripts job outcomes and drives a manual clock, and a Python Testcontainers module wraps
 it. `stream`, `status-sync`, and the `webhook`, `s3Config` and `lowPriority` fields return
-`501`; see the matrix. The image is not published yet, and there is no live re-probe of the job
-rules yet, so rows marked *(assumed)* are the emulator's best reading of Runpod's docs.
+`501`; see the matrix. The image is not published yet. The job rules follow a live probe of
+the public API; rows marked *(assumed)* are the emulator's best reading of Runpod's docs where
+the probe was silent.
 
 ## Quickstart
 
@@ -107,7 +108,9 @@ an unknown endpoint or job id is 404, an invalid body is 422.
 
 A behavior is `{"queueDelayMs", "executionMs", "outcome": "COMPLETED"|"FAILED", "output",
 "error"}`, every key optional. With nothing scripted, a job completes at once and echoes its
-`input`.
+`input`. A job still running at its execution timeout (`policy.executionTimeout`, else the
+endpoint's `timeout` if above 0, else 600 000 ms) ends `FAILED`, as on Runpod (never
+`TIMED_OUT`), and its worker stays busy until the behavior's `executionMs` has elapsed.
 
 ## Compatibility
 
@@ -131,11 +134,11 @@ so the emulator accepts requests that Runpod may reject with 400 or 409 and says
 | `jobs.field.s3Config` | jobs | unsupported |
 | `jobs.field.webhook` | jobs | unsupported |
 | `jobs.health` | jobs | supported |
-| `jobs.policy.executionTimeout` | jobs | supported (assumed) |
-| `jobs.policy.ttl` | jobs | supported (assumed) |
+| `jobs.policy.executionTimeout` | jobs | supported |
+| `jobs.policy.ttl` | jobs | supported |
 | `jobs.purge-queue` | jobs | supported |
 | `jobs.retention` | jobs | supported (assumed) |
-| `jobs.retry` | jobs | supported (assumed) |
+| `jobs.retry` | jobs | supported |
 | `jobs.run` | jobs | supported |
 | `jobs.runsync` | jobs | supported |
 | `jobs.status` | jobs | supported |

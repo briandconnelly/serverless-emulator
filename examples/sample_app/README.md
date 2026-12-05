@@ -15,7 +15,7 @@ Without `SERVERLESS_EMULATOR_IMAGE` (or without Docker) the tests are skipped.
 | Test | Shows |
 | --- | --- |
 | `test_fail_then_succeed_retry` | Script a failure then a success; retry the job. |
-| `test_timeout` | An endpoint timeout turns a slow job into `TIMED_OUT` once the clock passes it. |
+| `test_timeout` | An endpoint timeout ends a slow job `FAILED` (as on Runpod) once the clock passes it. |
 | `test_cancel_in_progress` | Cancel a running job. |
 | `test_management_update_affects_later_job` | A management `PATCH` applies to jobs submitted afterwards. |
 | `test_runsync_with_manual_clock` | `run_sync` blocks on the emulator's clock; wait for `pendingRunsync`, then advance. |

@@ -506,7 +506,7 @@ def test_endpoint_update_affects_next_job(jobs: Jobs) -> None:
     jobs.state.scheduler.advance(5000)
     assert jobs.status(after) == {
         "id": after,
-        "status": "TIMED_OUT",
+        "status": "FAILED",  # a timeout ends FAILED, as observed live
         "delayTime": 0,
         "executionTime": 5000,
     }

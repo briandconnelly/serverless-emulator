@@ -1,5 +1,54 @@
 {
-  "observations": {},
+  "observations": {
+    "endpoint timeout settings": {
+      "createdTimeout": 10000,
+      "patch0GetTimeout": 0,
+      "patch0ResponseTimeout": 0
+    },
+    "execution timeout enforcement": {
+      "endpointOnly": {
+        "delayTime": 142,
+        "executionTime": 10608,
+        "status": "FAILED"
+      },
+      "endpointOnlyTimedOut": false,
+      "jobSeconds": 60,
+      "limitMs": 10000,
+      "policyOnly": {
+        "delayTime": 20083,
+        "executionTime": 16734,
+        "status": "FAILED"
+      },
+      "policyOnlyTimedOut": false
+    },
+    "retry after timeout": {
+      "firstAttempt": {
+        "delayTime": 20083,
+        "executionTime": 16734,
+        "status": "FAILED"
+      },
+      "nonTerminalSeenAfterRetry": true,
+      "retriedPolicyOnlyTrial": true,
+      "retryAttempt": {
+        "delayTime": 63593,
+        "executionTime": 12303,
+        "status": "FAILED"
+      },
+      "retryHttpStatus": 200,
+      "statusesAfterRetry": [
+        {
+          "status": "IN_QUEUE"
+        },
+        {
+          "status": "IN_PROGRESS"
+        },
+        {
+          "status": "FAILED"
+        }
+      ],
+      "timedOutJobFound": false
+    }
+  },
   "observedOn": "2026-12-05",
   "scenario": "execution_timeout_then_retry",
   "source": "public Runpod API",
@@ -23,7 +72,7 @@
         "startSsh": "<bool>"
       },
       "contentType": "application/json",
-      "elapsedMs": 202,
+      "elapsedMs": 438,
       "label": "create template",
       "method": "POST",
       "path": "/v2/templates",
@@ -79,7 +128,7 @@
         }
       },
       "contentType": "application/json",
-      "elapsedMs": 1243,
+      "elapsedMs": 1539,
       "label": "create endpoint",
       "method": "POST",
       "path": "/v2/serverless",
@@ -91,8 +140,8 @@
         "status": "IN_QUEUE"
       },
       "contentType": "application/json",
-      "elapsedMs": 48618,
-      "label": "run sleep 10 executionTimeout 5000",
+      "elapsedMs": 157114,
+      "label": "endpoint 10000 no policy run",
       "method": "POST",
       "path": "/v2/<id>/run",
       "status": 200
@@ -105,70 +154,278 @@
         "status": "IN_PROGRESS"
       },
       "contentType": "application/json",
-      "elapsedMs": 48731,
-      "label": "first attempt status 1 IN_PROGRESS",
+      "elapsedMs": 157212,
+      "label": "endpoint 10000 no policy status 1 IN_PROGRESS",
       "method": "GET",
       "path": "/v2/<id>/status/<id>",
       "status": 200,
       "timings": {
-        "delayTime": 51
+        "delayTime": 50
       }
+    },
+    {
+      "body": {
+        "_droppedKeys": 2,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "status": "FAILED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 168497,
+      "label": "endpoint 10000 no policy status 2 FAILED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 142,
+        "executionTime": 10608
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 169262,
+      "label": "patch endpoint timeout 0",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 169582,
+      "label": "get endpoint after timeout 0",
+      "method": "GET",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 169696,
+      "label": "policy 10000 endpoint 0 run",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 169803,
+      "label": "policy 10000 endpoint 0 status 1 IN_QUEUE",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200
     },
     {
       "body": {
         "_droppedKeys": 1,
         "delayTime": "<int>",
-        "executionTime": "<int>",
         "id": "<id>",
-        "output": {
-          "value": "<str>"
-        },
-        "status": "COMPLETED"
+        "status": "IN_PROGRESS"
       },
       "contentType": "application/json",
-      "elapsedMs": 59524,
-      "label": "first attempt status 2 COMPLETED",
+      "elapsedMs": 190010,
+      "label": "policy 10000 endpoint 0 status 2 IN_PROGRESS",
       "method": "GET",
       "path": "/v2/<id>/status/<id>",
       "status": 200,
       "timings": {
-        "delayTime": 135,
-        "executionTime": 10211
+        "delayTime": 20083
       }
     },
     {
       "body": {
-        "detail": "<str>",
-        "status": "<int>",
-        "title": "Bad Request"
+        "_droppedKeys": 2,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "status": "FAILED"
       },
-      "contentType": "application/problem+json",
-      "elapsedMs": 59613,
+      "contentType": "application/json",
+      "elapsedMs": 206721,
+      "label": "policy 10000 endpoint 0 status 3 FAILED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 20083,
+        "executionTime": 16734
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 206832,
       "label": "retry",
       "method": "POST",
       "path": "/v2/<id>/retry/<id>",
-      "status": 400
+      "status": 200
     },
     {
       "body": {
-        "_droppedKeys": 1,
-        "delayTime": "<int>",
-        "executionTime": "<int>",
+        "_droppedKeys": 2,
         "id": "<id>",
-        "output": {
-          "value": "<str>"
-        },
-        "status": "COMPLETED"
+        "status": "IN_QUEUE"
       },
       "contentType": "application/json",
-      "elapsedMs": 59788,
-      "label": "after retry status 1 COMPLETED",
+      "elapsedMs": 206941,
+      "label": "after retry status 1 IN_QUEUE",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "_droppedKeys": 2,
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 207054,
+      "label": "retry attempt status 1 IN_QUEUE",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "_droppedKeys": 2,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 233328,
+      "label": "retry attempt status 2 IN_PROGRESS",
       "method": "GET",
       "path": "/v2/<id>/status/<id>",
       "status": 200,
       "timings": {
-        "delayTime": 135,
-        "executionTime": 10211
+        "delayTime": 63593
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 3,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "status": "FAILED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 246092,
+      "label": "retry attempt status 3 FAILED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 63593,
+        "executionTime": 12303
       }
     }
   ]

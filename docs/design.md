@@ -408,7 +408,7 @@ would turn every CPU endpoint create into a 501 under strict mode.
 | `mounts-one-kind` | supported | endpoint create, PATCH | more than one of the resulting `mounts.network`, `mounts.global`, `mounts.external` is non-empty | `An endpoint can carry only one kind of volume (network, global or external); to switch kinds, send [] for the current kind and the new list in the same request.` | `EndpointMountsInput`: "Both kinds cannot be present on the endpoint at once"; `external`: "it cannot be on the endpoint together with a network or global volume" |
 | `network-volumes-agree` | supported | endpoint create, PATCH | body has `networkVolumes` and `mounts.network` with different volume ids | `mounts.network and the deprecated networkVolumes must agree exactly when sent together.` | "`network` may accompany the deprecated `networkVolumes` field only if the two agree exactly." |
 | `args-command-agree` | supported | template and endpoint create, PATCH | body has `args` and an `entrypoint` or `cmd` that differs from `args` deconstructed | `args and entrypoint/cmd must describe the same command when sent together.` | "Supplying `args` together with `entrypoint` or `cmd` is allowed only when they describe the same command" |
-| `endpoint-name-reserved` | supported | endpoint create, PATCH that changes `name` | the resulting name is one a deleted endpoint had when it was deleted | `endpoint template names must be unique. check that you do not already have an endpoint with a similar template.` (the live detail, verbatim) | none: observed live, not fixtured (see "Probed rules") |
+| `endpoint-name-reserved` | supported | endpoint create, PATCH that changes `name` | the resulting name is one a deleted endpoint had when it was deleted | `endpoint template names must be unique. check that you do not already have an endpoint with a similar template.` (the live detail, verbatim) | none: observed live (`endpoint_name_reserved`; see "Probed rules") |
 | `gpu-excluded-types-catalog` | ignored | endpoint create, PATCH | body has `gpu.excludedTypes` | — | "Rejected with 400 if a value is not a GPU type in one of `pools`"; createEndpoint: "a selection that leaves none is rejected" |
 | `cpu-vcpu-flavor` | ignored | endpoint create, PATCH | body has `cpu` | — | `vcpuCount`: "Must be valid for the selected CPU flavor" |
 | `cpu-disk-limit` | ignored | endpoint create, PATCH | CPU endpoint, on create (also with `disk` omitted) or when the PATCH sends `disk`, `cpu` or `templateId` | — | `BaseContainerConfig.disk`: "On CPU, bounded by the selected vCPU count times `maxContainerDiskGbPerVcpu` ...; a larger value is a 400." |
@@ -436,8 +436,10 @@ job instead of queueing it (409 `ENDPOINT_PAUSED`, before any validation; **prob
 this **contradicts** the earlier "jobs stay `IN_QUEUE`"; see "Probed rules").
 
 Lifecycle: `IN_QUEUE` → (slot free and scripted `queueDelayMs` elapsed) → `IN_PROGRESS`
-→ (scripted `executionMs` elapsed) → `COMPLETED` or `FAILED`; or → `TIMED_OUT` when the
-effective execution timeout elapses first; `CANCELLED` from `IN_QUEUE` or `IN_PROGRESS`.
+→ (scripted `executionMs` elapsed) → `COMPLETED` or `FAILED`; or → `FAILED` when the
+effective execution timeout elapses first (**probed**; this **contradicts** the docs'
+`TIMED_OUT`, which the emulator never produces), its slot staying busy until the scripted
+`executionMs` has elapsed; `CANCELLED` from `IN_QUEUE` or `IN_PROGRESS`.
 
 **Tie-breaking**, when events fall on the same instant: cancel requests win over timers;
 among timers, completion beats timeout. A slot is released in the same transition that
@@ -457,13 +459,16 @@ responds per the probe result.
 **retry** applies only to FAILED and TIMED_OUT, keeps the id, clears output, and takes a
 behavior scripted for that job id if one exists, else the endpoint's next FIFO behavior.
 
-**health** is computed from scheduler state: `workers.running` = busy slots,
-`workers.idle` = `max(workers.min - running, 0)`.
+**health** is computed from scheduler state: `workers.running` = busy slots (including one
+a timed-out job's handler still holds), `workers.idle` = `max(workers.min - running, 0)`.
 
 ### Probed rules
 
-Results of the live conformance probe of 2026-12-05 (Task 10), against the public API with
-a throwaway CPU endpoint running `conformance/handler/handler.py`. Evidence is cited as
+Results of the live conformance probe of 2026-12-05 (Task 10) and its re-probe of execution
+timeouts, ttl on a started job and reserved endpoint names the same day (Task 11), against
+the public API with a throwaway CPU endpoint running `conformance/handler/handler.py`.
+Where the re-probe contradicted the emulator's assumed rules, Task 11 changed the emulator
+to what was observed (rather than exempting the fixtures). Evidence is cited as
 `<scenario>: <step label>` for a step of `fixtures/<scenario>.json`, as `<scenario>:
 observation <name>` for its `observations`, or as **observed live, not fixtured** for what
 was seen in the same session but is not in a committed fixture. `elapsedMs` and `timings`
@@ -522,7 +527,11 @@ Settled and implemented (the mapping tables cite the details):
   the same fresh name are both deleted, creating an endpoint with that name is a 400 with
   detail `endpoint template names must be unique. check that you do not already have an
   endpoint with a similar template.`, still at least 8 minutes later, and the reservation
-  is not visible in either list (**observed live, not fixtured**). The emulator reserves
+  is not visible in either list (**observed live, not fixtured**). The re-probe fixtured
+  the core of it without a template: create an endpoint, delete it, create one with the
+  same body → 400 problem+json (`endpoint_name_reserved: rule endpoint-name-reserved:
+  create endpoint with a deleted endpoint's name`); the detail text, the 8 minutes and the
+  lists stay observed live, not fixtured. The emulator reserves
   the name an endpoint had when it was deleted (which name, creation or final, is reserved
   after a rename is not probed) and rejects a create or a renaming PATCH to it. Whether a
   *live* endpoint's name also blocks a new one was not probed; the emulator allows it.
@@ -584,8 +593,12 @@ Rules (settled unless marked):
   it issued and later removed (ttl, retention, purge) → 404 (next rules).
 - **ttl expiry.** A job still queued when its `policy.ttl` (10000 ms) elapses is removed:
   status → 404 problem+json about 15 s after submission (`ttl_expiry_in_queue: status after
-  ttl`). The ttl origin for a job that has started is not probed; Plan 2 counts ttl from
-  submission (**assumed**). ttl removes only queued or running jobs: a finished job is kept
+  ttl`). A job already running is removed too: a 60 s job with ttl 20000, `IN_PROGRESS`
+  0.2 s after submission, answers status 404 at 30 s, and cancel 404 (`ttl_started_job:
+  status at 30 s`, `cancel job`; `observation ttl on a started job`). On a warm worker
+  submission and start nearly coincide, so the ttl origin for a started job (submission or
+  start) is still not settled; the emulator counts ttl from each enqueue (submission, or a
+  retry; **assumed**). ttl removes only queued or running jobs: a finished job is kept
   until retention, because Runpod's public send-requests docs say "After completion, results
   are retained for a fixed period separate from TTL".
 - **Purge.** `purge-queue` removes queued jobs only (the running job is untouched and can
@@ -604,31 +617,67 @@ Rules (settled unless marked):
   `{status: "COMPLETED"}` (no `id`) plus one undocumented key; the job stays `COMPLETED`
   (`cancel_completed: cancel completed job`, `status after cancel`).
 - **Retry of a completed job** → 400 problem+json; the job stays `COMPLETED` with its
-  output (`retry_completed: retry completed job`, `status after retry`; also
-  `execution_timeout_then_retry: retry`). Consistent with the docs (FAILED/TIMED_OUT only).
+  output (`retry_completed: retry completed job`, `status after retry`). Consistent with
+  the docs (FAILED/TIMED_OUT only).
 - **Failure.** A handler that raises ends `FAILED` (`fail_status: fail status 2 FAILED`).
+- **Execution timeout.** Enforced, and a job past it ends `FAILED`, not `TIMED_OUT`: a
+  60 s job against endpoint `timeout` 10000 alone (`execution_timeout_then_retry: endpoint
+  10000 no policy status 2 FAILED`, `executionTime` 10608) and against
+  `policy.executionTimeout` 10000 alone, with the endpoint PATCHed to 0 (`policy 10000
+  endpoint 0 status 3 FAILED`, `executionTime` 16734; `observation execution timeout
+  enforcement`). The FAILED body has the usual shape, `{id, status, delayTime,
+  executionTime}` plus two undocumented keys. This **contradicts** the docs' `TIMED_OUT`
+  status for a timed-out job; the emulator ends it `FAILED` and keeps `TIMED_OUT` only in
+  its list of documented statuses (retry still accepts it). The first probe's 5 s limits
+  on a 10 s job were never enforced; with 10 s limits they were, 0.6–6.7 s late (see the
+  gaps below).
+- **Timeout precedence.** `policy.executionTimeout` wins over the endpoint `timeout` in
+  both directions: endpoint 10000 / policy 30000 → a 20 s job `COMPLETED` (`executionTime`
+  20095; `endpoint_timeout_precedence: endpoint 10000 policy 30000 status 2 COMPLETED`),
+  endpoint 30000 / policy 10000 → `FAILED` (`executionTime` 12794; `endpoint 30000 policy
+  10000 status 2 FAILED`; `observation timeout precedence`). With no policy the endpoint
+  `timeout` applies (above). So the effective execution timeout is `policy.executionTimeout`
+  when sent, else the endpoint's `timeout` when greater than 0 (0, the live default, sets
+  none), else the documented 600000 ms (that default is not probed); it runs from
+  `IN_PROGRESS` and is computed when an attempt starts. (The scenario's precedence
+  booleans key on `TIMED_OUT`, so all read `false`; the statuses carry the answer.)
+- **The next job waits for a timed-out job's worker.** After the endpoint-only timeout,
+  the policy-only job queued (`execution_timeout_then_retry: policy 10000 endpoint 0
+  status 1 IN_QUEUE`) and started 20083 ms after submission; after the policy-only
+  timeout, the retried attempt queued about 26 s (both start times from `delayTime` and
+  `elapsedMs`). The emulator models this minimally: a
+  timed-out attempt's slot stays busy until its scripted `executionMs` would have ended
+  (`workers.running` counts it, `jobs.inProgress` does not). See the gaps for how the
+  timing differs.
+- **Retry after a timeout.** `POST /retry` on the timed-out job → 200 `{id, status:
+  "IN_QUEUE"}` (`execution_timeout_then_retry: retry`); the job then goes `IN_QUEUE` →
+  `IN_PROGRESS` → `FAILED` (`after retry status 1 IN_QUEUE`, `retry attempt status 1
+  IN_QUEUE` … `retry attempt status 3 FAILED`; `observation retry after timeout`). The
+  retried attempt's `delayTime` (63593) runs from the **original submission**, not from
+  the retry: it equals the attempt's start minus the first submission. Its execution
+  deadline is fresh per attempt (`executionTime` 12303 against 10000). The emulator does
+  both: `delayTime` = attempt start − original submission, and a new deadline per attempt.
 - **Statuses seen:** `IN_QUEUE`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`; no
   status outside the documented list appeared in any scenario. `TIMED_OUT` was never
-  observed (see timeouts), so it stays in the list on the docs' word.
+  observed, not even for jobs that exceeded their execution timeout (they end `FAILED`,
+  above), so it stays in the list on the docs' word only.
+
+Known gaps (the emulator differs from live; `timings` are evidence, not contract, so
+replay does not compare them):
+
+- **Enforcement slack.** Live ended timed-out jobs 0.6–6.7 s after the limit
+  (`executionTime` 10608, 16734, 12303, 12794 against 10000); the emulator ends them
+  exactly at the limit.
+- **How long the worker stays busy.** Live freed the worker about 22–27 s after a
+  timeout, earlier than the handler's 60 s sleep would have ended (consistent with the
+  worker being stopped and replaced rather than the handler running on; not observed
+  directly). The emulator holds the slot until the scripted `executionMs` ends, so its
+  `delayTime` after a timeout is longer (replay: 50000 and 110000 against live 20083 and
+  63593).
 
 Inconclusive:
 
-- **Execution timeout and its precedence.** No timeout was enforced: a 10 s job finished
-  `COMPLETED` (`executionTime` about 10.2 s) with `policy.executionTimeout` 5000 alone
-  (`execution_timeout_then_retry: first attempt status 2 COMPLETED`), with endpoint
-  `timeout` 5000 alone, with endpoint 5000 and policy 20000, and with endpoint 20000 and
-  policy 5000 (`endpoint_timeout_precedence`; every precedence verdict in its observation
-  is `false`). So neither a 5 s endpoint `timeout` nor a 5 s `executionTimeout` stops a
-  10 s job, and no precedence rule can be read off. Plan 2 meanwhile (**assumed**): the
-  effective execution timeout is `policy.executionTimeout` when sent, else the endpoint's
-  `timeout` when it is greater than 0 (0, the live default, sets none), else the
-  documented 600000 ms; it runs from `IN_PROGRESS`; exceeding it ends `TIMED_OUT`. Mark
-  the registry rows that depend on it accordingly, and re-probe with a wider margin (for
-  example a 60 s job against 10 s limits).
-- **Deadlines on retry.** Because the timeout was not enforced, the retry step met a
-  `COMPLETED` job (400) and no retry of a `FAILED` or `TIMED_OUT` job was observed. Plan 2
-  follows the docs (same id, output cleared, back to `IN_QUEUE`) and restarts the
-  execution deadline on each attempt (**assumed**).
+- **ttl origin for a started job** (submission or start; see "ttl expiry").
 - **`/run` retention (30 min).** The slow `run_retention` scenario was skipped. Plan 2
   removes a completed `/run` job 30 min after completion (docs) and answers its status
   with 404, as for the other removals (**assumed** by analogy).
@@ -640,13 +689,13 @@ Each row of the unverified-item map in `conformance/README.md`:
 | Unverified item | Verdict |
 |---|---|
 | `/runsync` response when `wait` expires | **settled**: 200, current status (`IN_PROGRESS`), `{id, status, delayTime}`; the job continues (`runsync_wait_expiry: runsync sleep 10 wait 2000`) |
-| completeness of status list | **settled** for the paths exercised: only documented statuses appeared (`IN_QUEUE`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`); `TIMED_OUT` unobserved, kept per the docs |
+| completeness of status list | **settled** for the paths exercised: only documented statuses appeared (`IN_QUEUE`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`); `TIMED_OUT` never appeared, not even on a timeout (**contradicts** the docs: a timeout ends `FAILED`); kept in the list per the docs, never produced |
 | response after retention / ttl expiry | **settled** for runsync retention (404, `runsync_retention: status after 70 s`) and queued ttl expiry (404, `ttl_expiry_in_queue: status after ttl`); **inconclusive** for `/run` retention (`run_retention` skipped: Plan 2 uses the documented 30 min and 404) |
-| does ttl remove a started job | **assumed**: yes, ttl counted from submission (see "ttl expiry"); not yet probed (`ttl_started_job`, Task 11). That probe starts the job at once on a warm worker, so it answers only whether ttl removes a started job, not the origin; settling the origin would need a job queued ~15 s first (not done) |
+| does ttl remove a started job | **settled**: yes, status and cancel 404 after the ttl (`ttl_started_job: status at 30 s`, `cancel job`). The job started at once on a warm worker, so the ttl origin (submission or start) stays **inconclusive**; settling it would need a job queued ~15 s first (not done) |
 | bare key vs `Bearer` on job API | **settled**: both accepted, none → 401 (`job_auth_forms`) |
-| execution timeout enforced at all | **inconclusive**: no 5 s limit was enforced on a 10 s job (see "Execution timeout and its precedence"); re-probed with 10 s limits on 60 s jobs (`execution_timeout_then_retry`, Task 11) |
-| endpoint timeout vs `policy.executionTimeout` | **inconclusive**: no 5 s limit was enforced on a 10 s job in any trial (`endpoint_timeout_precedence`); Plan 2 uses the assumed rule above and re-probes |
-| deadlines on retry (origin, reset or not) | **inconclusive**: no retry of a FAILED/TIMED_OUT job happened (`execution_timeout_then_retry: retry` met a COMPLETED job, 400); Plan 2 restarts the deadline per attempt (assumed) |
+| execution timeout enforced at all | **settled**: yes, 10 s limits on 60 s jobs, from the endpoint `timeout` alone and from `policy.executionTimeout` alone, 0.6–6.7 s late; the job ends `FAILED` (**contradicts** the docs' `TIMED_OUT`) (`execution_timeout_then_retry: endpoint 10000 no policy status 2 FAILED`, `policy 10000 endpoint 0 status 3 FAILED`) |
+| endpoint timeout vs `policy.executionTimeout` | **settled**: the policy wins either way (`endpoint_timeout_precedence: endpoint 10000 policy 30000 status 2 COMPLETED`, `endpoint 30000 policy 10000 status 2 FAILED`) |
+| deadlines on retry (origin, reset or not) | **settled**: retry → 200 `IN_QUEUE`, then `IN_PROGRESS` → `FAILED`; a fresh execution deadline per attempt, and `delayTime` counted from the original submission (`execution_timeout_then_retry: retry`, `retry attempt status 3 FAILED`; `observation retry after timeout`) |
 | error bodies for invalid job requests | **settled**: all problem+json; no `input` accepted (200), 11 MB → 400, unknown id → 400, cancel of COMPLETED → 200 no-op, retry of COMPLETED → 400 (`run_without_input`, `run_oversized`, `missing_job_status`, `cancel_completed`, `retry_completed`) |
 | run on a paused (`workers.max` 0) endpoint | **settled**: 409 `ENDPOINT_PAUSED` before validation (`health_shape: run on a paused endpoint`) |
 

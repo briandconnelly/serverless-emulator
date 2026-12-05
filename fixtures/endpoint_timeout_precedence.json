@@ -1,19 +1,24 @@
 {
   "observations": {
+    "endpoint timeout settings": {
+      "createdTimeout": 10000,
+      "patch30000GetTimeout": 30000,
+      "patch30000ResponseTimeout": 30000
+    },
     "timeout precedence": {
-      "endpoint20000Policy5000": {
+      "endpoint10000Policy30000": {
+        "delayTime": 16,
+        "executionTime": 20095,
         "status": "COMPLETED"
       },
-      "endpoint5000NoPolicy": {
-        "status": "COMPLETED"
+      "endpoint30000Policy10000": {
+        "delayTime": 19,
+        "executionTime": 12794,
+        "status": "FAILED"
       },
-      "endpoint5000Policy20000": {
-        "status": "COMPLETED"
-      },
-      "endpointTimeoutIgnored": false,
       "endpointWins": false,
       "jobPolicyWins": false,
-      "longerWins": false,
+      "longerWinsOrNoneEnforced": false,
       "shorterWins": false
     }
   },
@@ -40,7 +45,7 @@
         "startSsh": "<bool>"
       },
       "contentType": "application/json",
-      "elapsedMs": 355,
+      "elapsedMs": 251,
       "label": "create template",
       "method": "POST",
       "path": "/v2/templates",
@@ -96,7 +101,7 @@
         }
       },
       "contentType": "application/json",
-      "elapsedMs": 1211,
+      "elapsedMs": 1141,
       "label": "create endpoint",
       "method": "POST",
       "path": "/v2/serverless",
@@ -104,68 +109,12 @@
     },
     {
       "body": {
-        "args": "<str>",
-        "cpu": [
-          {
-            "id": "<str>",
-            "memory": "<int>",
-            "vcpuCount": "<int>"
-          }
-        ],
-        "createdAt": "<str>",
-        "dataCenterIds": [],
-        "disk": "<int>",
-        "flashboot": "OFF",
-        "id": "<id>",
-        "image": "<str>",
-        "mounts": {
-          "external": [],
-          "global": [],
-          "network": []
-        },
-        "name": "<str>",
-        "networkVolumes": [],
-        "requestUrls": {
-          "cancel": "<base>/v2/<id>/cancel/{job_id}",
-          "health": "<base>/v2/<id>/health",
-          "purgeQueue": "<base>/v2/<id>/purge-queue",
-          "retry": "<base>/v2/<id>/retry/{job_id}",
-          "run": "<base>/v2/<id>/run",
-          "runSync": "<base>/v2/<id>/runsync",
-          "status": "<base>/v2/<id>/status/{job_id}",
-          "stream": "<base>/v2/<id>/stream/{job_id}"
-        },
-        "scaling": {
-          "queueDelay": "<int>",
-          "type": "QUEUE_DELAY"
-        },
-        "tags": [],
-        "timeout": "<int>",
-        "type": "QUEUE",
-        "userId": "<str>",
-        "version": "<int>",
-        "workers": {
-          "idleTimeout": "<int>",
-          "initTimeout": null,
-          "max": "<int>",
-          "min": "<int>"
-        }
-      },
-      "contentType": "application/json",
-      "elapsedMs": 30667,
-      "label": "patch endpoint timeout 5000",
-      "method": "PATCH",
-      "path": "/v2/serverless/<id>",
-      "status": 200
-    },
-    {
-      "body": {
         "id": "<id>",
         "status": "IN_QUEUE"
       },
       "contentType": "application/json",
-      "elapsedMs": 30817,
-      "label": "endpoint 5000 no policy run",
+      "elapsedMs": 22646,
+      "label": "endpoint 10000 policy 30000 run",
       "method": "POST",
       "path": "/v2/<id>/run",
       "status": 200
@@ -178,13 +127,13 @@
         "status": "IN_PROGRESS"
       },
       "contentType": "application/json",
-      "elapsedMs": 30942,
-      "label": "endpoint 5000 no policy status 1 IN_PROGRESS",
+      "elapsedMs": 22746,
+      "label": "endpoint 10000 policy 30000 status 1 IN_PROGRESS",
       "method": "GET",
       "path": "/v2/<id>/status/<id>",
       "status": 200,
       "timings": {
-        "delayTime": 47
+        "delayTime": 16
       }
     },
     {
@@ -199,65 +148,14 @@
         "status": "COMPLETED"
       },
       "contentType": "application/json",
-      "elapsedMs": 41624,
-      "label": "endpoint 5000 no policy status 2 COMPLETED",
+      "elapsedMs": 43009,
+      "label": "endpoint 10000 policy 30000 status 2 COMPLETED",
       "method": "GET",
       "path": "/v2/<id>/status/<id>",
       "status": 200,
       "timings": {
-        "delayTime": 131,
-        "executionTime": 10226
-      }
-    },
-    {
-      "body": {
-        "id": "<id>",
-        "status": "IN_QUEUE"
-      },
-      "contentType": "application/json",
-      "elapsedMs": 41780,
-      "label": "endpoint 5000 policy 20000 run",
-      "method": "POST",
-      "path": "/v2/<id>/run",
-      "status": 200
-    },
-    {
-      "body": {
-        "_droppedKeys": 1,
-        "delayTime": "<int>",
-        "id": "<id>",
-        "status": "IN_PROGRESS"
-      },
-      "contentType": "application/json",
-      "elapsedMs": 41891,
-      "label": "endpoint 5000 policy 20000 status 1 IN_PROGRESS",
-      "method": "GET",
-      "path": "/v2/<id>/status/<id>",
-      "status": 200,
-      "timings": {
-        "delayTime": 47
-      }
-    },
-    {
-      "body": {
-        "_droppedKeys": 1,
-        "delayTime": "<int>",
-        "executionTime": "<int>",
-        "id": "<id>",
-        "output": {
-          "value": "<str>"
-        },
-        "status": "COMPLETED"
-      },
-      "contentType": "application/json",
-      "elapsedMs": 52469,
-      "label": "endpoint 5000 policy 20000 status 2 COMPLETED",
-      "method": "GET",
-      "path": "/v2/<id>/status/<id>",
-      "status": 200,
-      "timings": {
-        "delayTime": 134,
-        "executionTime": 10214
+        "delayTime": 16,
+        "executionTime": 20095
       }
     },
     {
@@ -310,9 +208,65 @@
         }
       },
       "contentType": "application/json",
-      "elapsedMs": 53298,
-      "label": "patch endpoint timeout 20000",
+      "elapsedMs": 43836,
+      "label": "patch endpoint timeout 30000",
       "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 44239,
+      "label": "get endpoint after timeout 30000",
+      "method": "GET",
       "path": "/v2/serverless/<id>",
       "status": 200
     },
@@ -322,8 +276,8 @@
         "status": "IN_QUEUE"
       },
       "contentType": "application/json",
-      "elapsedMs": 53473,
-      "label": "endpoint 20000 policy 5000 run",
+      "elapsedMs": 44348,
+      "label": "endpoint 30000 policy 10000 run",
       "method": "POST",
       "path": "/v2/<id>/run",
       "status": 200
@@ -336,35 +290,32 @@
         "status": "IN_PROGRESS"
       },
       "contentType": "application/json",
-      "elapsedMs": 53605,
-      "label": "endpoint 20000 policy 5000 status 1 IN_PROGRESS",
+      "elapsedMs": 44446,
+      "label": "endpoint 30000 policy 10000 status 1 IN_PROGRESS",
       "method": "GET",
       "path": "/v2/<id>/status/<id>",
       "status": 200,
       "timings": {
-        "delayTime": 99
+        "delayTime": 19
       }
     },
     {
       "body": {
-        "_droppedKeys": 1,
+        "_droppedKeys": 2,
         "delayTime": "<int>",
         "executionTime": "<int>",
         "id": "<id>",
-        "output": {
-          "value": "<str>"
-        },
-        "status": "COMPLETED"
+        "status": "FAILED"
       },
       "contentType": "application/json",
-      "elapsedMs": 64356,
-      "label": "endpoint 20000 policy 5000 status 2 COMPLETED",
+      "elapsedMs": 57762,
+      "label": "endpoint 30000 policy 10000 status 2 FAILED",
       "method": "GET",
       "path": "/v2/<id>/status/<id>",
       "status": 200,
       "timings": {
-        "delayTime": 182,
-        "executionTime": 10230
+        "delayTime": 19,
+        "executionTime": 12794
       }
     }
   ]

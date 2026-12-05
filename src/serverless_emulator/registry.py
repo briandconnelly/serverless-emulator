@@ -75,8 +75,7 @@ _ENDPOINT_STEPS = {
 }
 
 
-# Job operations: (description, fixture steps, assumed). /retry is assumed: only the
-# rejection of a COMPLETED job is fixtured, never a retry of a FAILED or TIMED_OUT one.
+# Job operations: (description, fixture steps, assumed).
 _JOB_OPERATIONS: dict[str, tuple[str, tuple[str, ...], bool]] = {
     "run": (
         "the /run operation",
@@ -101,7 +100,15 @@ _JOB_OPERATIONS: dict[str, tuple[str, tuple[str, ...], bool]] = {
         ("cancel_in_progress:cancel", "cancel_completed:cancel completed job"),
         False,
     ),
-    "retry": ("the /retry operation", ("retry_completed:retry completed job",), True),
+    "retry": (
+        "the /retry operation",
+        (
+            "retry_completed:retry completed job",
+            "execution_timeout_then_retry:retry",
+            "execution_timeout_then_retry:retry attempt status 3 FAILED",
+        ),
+        False,
+    ),
     "purge-queue": ("the /purge-queue operation", ("purge_queue:purge-queue",), False),
     "health": (
         "the endpoint /health operation",
@@ -176,13 +183,15 @@ _MANAGEMENT_RULES: tuple[tuple[str, str, Status, tuple[str, ...]], ...] = (
             "with cmd",
         ),
     ),
-    # Observed live, not in the spec: a deleted endpoint's name stays reserved. No fixture
-    # yet: the endpoint_name_reserved scenario records it on the next live run.
+    # Observed live, not in the spec: a deleted endpoint's name stays reserved.
     (
         "endpoint-name-reserved",
         "rejecting an endpoint name that a deleted endpoint used",
         Status.SUPPORTED,
-        (),
+        (
+            "endpoint_name_reserved:rule endpoint-name-reserved: create endpoint with a "
+            "deleted endpoint's name",
+        ),
     ),
     (
         "gpu-excluded-types-catalog",
@@ -247,22 +256,26 @@ FEATURES: tuple[Feature, ...] = (
         Feature(f"jobs.{op}", "jobs", description, Status.SUPPORTED, steps, assumed=assumed)
         for op, (description, steps, assumed) in _JOB_OPERATIONS.items()
     ),
-    # The execution timeout was never enforced live (docs/design.md, "Probed rules").
+    # Enforced and winning over the endpoint `timeout` either way; a timeout ends FAILED.
     Feature(
         "jobs.policy.executionTimeout",
         "jobs",
         "the policy.executionTimeout job field",
         Status.SUPPORTED,
-        assumed=True,
+        (
+            "execution_timeout_then_retry:policy 10000 endpoint 0 status 3 FAILED",
+            "endpoint_timeout_precedence:endpoint 10000 policy 30000 status 2 COMPLETED",
+            "endpoint_timeout_precedence:endpoint 30000 policy 10000 status 2 FAILED",
+        ),
     ),
-    # Only expiry of a queued job is probed; expiry of a started job is assumed.
+    # Expiry of a queued and of a started job are probed; the origin for a started job
+    # (submission or start) is not (docs/design.md, "Probed rules").
     Feature(
         "jobs.policy.ttl",
         "jobs",
         "the policy.ttl job field",
         Status.SUPPORTED,
-        ("ttl_expiry_in_queue:status after ttl",),
-        assumed=True,
+        ("ttl_expiry_in_queue:status after ttl", "ttl_started_job:status at 30 s"),
     ),
     # Only /runsync retention is probed; /run retention (30 min) is assumed from the docs.
     Feature(

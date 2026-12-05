@@ -178,7 +178,7 @@ def _catalog_warnings(request: Request, response: Response, body: dict) -> None:
 
 
 def _check_name_reserved(store: Store, record: dict, previous: dict | None) -> None:
-    """A deleted endpoint's name stays reserved (observed live, not fixtured)."""
+    """A deleted endpoint's name stays reserved (fixture `endpoint_name_reserved`)."""
     renamed = previous is None or record["name"] != previous["name"]
     if renamed and record["name"] in store.reserved_endpoint_names:
         raise ProblemError(400, "Bad Request", ENDPOINT_NAME_RESERVED_DETAIL)

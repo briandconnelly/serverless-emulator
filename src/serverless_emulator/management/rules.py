@@ -26,7 +26,7 @@ type Check = Callable[[dict, dict | None, dict], str | None]
 type Trigger = Callable[[dict, dict | None, dict], bool]
 
 # management.rule.endpoint-name-reserved, checked by the endpoint routes (they need the
-# store). The live API's detail, verbatim (observed live, not fixtured).
+# store). The live API's detail, verbatim (observed live; the fixture masks it).
 ENDPOINT_NAME_RESERVED_DETAIL = (
     "endpoint template names must be unique. check that you do not already have an "
     "endpoint with a similar template."

@@ -223,9 +223,14 @@ def smoke() -> None:
     try:
         timed.output(timeout=10)
     except JobError as exc:
-        assert exc.status == "TIMED_OUT", exc.status
+        # A timed-out job ends FAILED, as observed live, never TIMED_OUT.
+        assert exc.status == "FAILED", exc.status
     else:
         raise AssertionError("a timed-out job did not raise JobError")
+    history = next(j for j in jobs(fail_id) if j["id"] == timed.job_id)["history"]
+    started, ended = history[-2:]
+    assert (started["status"], ended["status"]) == ("IN_PROGRESS", "FAILED"), history
+    assert ended["atMs"] - started["atMs"] == 5000, history  # ended exactly at the limit
 
     # 4. A REST 404 surfaces as QueryError carrying the status code.
     try:

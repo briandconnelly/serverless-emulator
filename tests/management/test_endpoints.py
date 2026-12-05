@@ -373,7 +373,8 @@ def test_template_disk_zero_does_not_fill(client: TestClient) -> None:
 
 
 def test_deleted_endpoint_name_is_reserved(client: TestClient) -> None:
-    # Observed live, not fixtured: the name stays reserved after delete.
+    # The name stays reserved after delete (fixture `endpoint_name_reserved`; the detail
+    # text was observed live, masked in the fixture).
     detail = (
         "endpoint template names must be unique. check that you do not already have an "
         "endpoint with a similar template."

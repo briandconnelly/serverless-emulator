@@ -38,8 +38,8 @@ def test_unsupported_strict_raises_501() -> None:
 
 def test_assumed_rows_are_marked_in_the_matrix() -> None:
     matrix = render_matrix()
-    assert get_feature("jobs.retry").assumed
-    assert "| `jobs.retry` | jobs | supported (assumed) |" in matrix
+    assert get_feature("jobs.retention").assumed
+    assert "| `jobs.retention` | jobs | supported (assumed) |" in matrix
     assert "| `jobs.run` | jobs | supported |" in matrix
     assert "docs/design.md#probed-rules" in matrix
 

@@ -11,6 +11,8 @@ class JobStatus(StrEnum):
     IN_PROGRESS = "IN_PROGRESS"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
+    # In Runpod's documented list, but never observed live: a job that exceeds its execution
+    # timeout ends FAILED (docs/design.md, "Probed rules"). The emulator never produces it.
     TIMED_OUT = "TIMED_OUT"
     CANCELLED = "CANCELLED"
 
@@ -59,7 +61,7 @@ class Job:
     submit_seq: int  # immutable, store-wide
     queue_seq: int  # set on each enqueue; the FIFO key
     status: JobStatus
-    enqueued_ms: int
+    submitted_ms: int  # the original submission; a retry does not move it
     started_ms: int | None
     ended_ms: int | None
     behavior: Behavior
@@ -76,16 +78,17 @@ def status_body(job: Job) -> dict:
     """The job's status as the status routes show it.
 
     A scripted `error` is never included: the probe saw unnamed keys on `FAILED` and the
-    design does not invent them.
+    design does not invent them. `delayTime` runs from the original submission, also for a
+    retried attempt, as observed live.
     """
     body: dict[str, object] = {"id": job.id, "status": job.status.value}
     if job.started_ms is None:
         return body
     if job.status is JobStatus.IN_PROGRESS:
-        body["delayTime"] = job.started_ms - job.enqueued_ms
+        body["delayTime"] = job.started_ms - job.submitted_ms
         return body
     if job.status in TERMINAL and job.ended_ms is not None:
-        body["delayTime"] = job.started_ms - job.enqueued_ms
+        body["delayTime"] = job.started_ms - job.submitted_ms
         body["executionTime"] = job.ended_ms - job.started_ms
     if job.status is JobStatus.COMPLETED:
         body["output"] = job.output

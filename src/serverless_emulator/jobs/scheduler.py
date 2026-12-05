@@ -7,7 +7,9 @@ built under the lock, and the worker gets a frozen `ExecutionInput`.
 Time moves through a heap of timers. Each locked operation first settles timers due
 strictly before now, applies itself, then settles timers due at or before now, so under the
 manual clock an operation at the instant a timer is due wins the tie. A timer that no longer
-applies (the job moved on, was retried, removed, or the waiter left) is skipped when popped.
+applies (the job moved on, was retried, removed, or the waiter left) is skipped when popped,
+except the FINISH timer of an attempt that timed out: it frees the slot that attempt's
+handler still holds.
 """
 
 import asyncio
@@ -44,7 +46,7 @@ class JobGone(Exception):
 
 
 class NotRetryable(Exception):
-    """Only FAILED and TIMED_OUT jobs can be retried."""
+    """Only FAILED and TIMED_OUT jobs can be retried (the emulator produces no TIMED_OUT)."""
 
 
 class ClockNotManual(Exception):
@@ -141,7 +143,10 @@ class Scheduler:
         self._jobs: dict[str, Job] = {}
         self._by_endpoint: dict[str, list[str]] = {}  # job ids in submit order
         self._ready: dict[str, list[tuple[int, str]]] = {}  # heap of (queue_seq, job id)
-        self._running: dict[str, set[str]] = {}  # busy slots
+        self._running: dict[str, set[str]] = {}  # slots running an IN_PROGRESS job
+        # Slots still held by a timed-out attempt's handler, as (job id, attempt), until its
+        # scripted execution would have ended (its FINISH timer).
+        self._draining: dict[str, set[tuple[str, int]]] = {}
         self._executions: dict[str, Execution] = {}  # the running attempt's outcome
         self._status_reads: dict[str, int] = {}
         self._retry_overrides: dict[str, Behavior] = {}
@@ -179,7 +184,7 @@ class Scheduler:
             waiter_id = next(self._waiter_ids)
             self._waiters[waiter_id] = _Waiter(job.id, loop, future)
             self._waiters_by_job.setdefault(job.id, set()).add(waiter_id)
-            self._push(job.enqueued_ms + wait_ms, _Kind.WAIT_EXPIRY, job, waiter_id)
+            self._push(now + wait_ms, _Kind.WAIT_EXPIRY, job, waiter_id)
             future.add_done_callback(lambda done: self._drop_waiter(waiter_id, done))
             self._finish_op(now)
             return future
@@ -246,6 +251,7 @@ class Scheduler:
             now = self._begin_read()
             counters = self._counter(endpoint_id)
             running = len(self._running.get(endpoint_id, ()))
+            busy = self._busy(endpoint_id)
             in_queue = sum(
                 job.removed_ms is None and job.status is JobStatus.IN_QUEUE
                 for job in self._endpoint_jobs(endpoint_id)
@@ -260,7 +266,9 @@ class Scheduler:
                     "inQueue": in_queue,
                     "retried": counters["retried"],
                 },
-                "workers": {"idle": max(workers_min - running, 0), "running": running},
+                # A slot held by a timed-out job's handler is a running worker with no job
+                # in progress.
+                "workers": {"idle": max(workers_min - busy, 0), "running": busy},
             }
             self._finish_op(now)
             return body
@@ -376,9 +384,22 @@ class Scheduler:
         timer = _Timer(due_ms, kind, self._next_seq(), job.id, job.attempt, waiter_id)
         heapq.heappush(self._timers, timer)
 
+    def _drain_key(self, timer: _Timer) -> tuple[str, tuple[str, int]] | None:
+        """(endpoint id, drain key) if `timer` is the FINISH of an attempt that timed out
+        and still holds its slot; checked before the job, which may be gone by then."""
+        if timer.kind is not _Kind.FINISH:
+            return None
+        endpoint_id = self._issued.get(timer.job_id)
+        key = (timer.job_id, timer.attempt)
+        if endpoint_id is None or key not in self._draining.get(endpoint_id, ()):
+            return None
+        return endpoint_id, key
+
     def _is_live(self, timer: _Timer) -> bool:
         if timer.kind is _Kind.WAIT_EXPIRY:
             return timer.waiter_id in self._waiters
+        if self._drain_key(timer) is not None:
+            return True
         job = self._jobs.get(timer.job_id)
         if job is None or job.removed_ms is not None or job.attempt != timer.attempt:
             return False
@@ -415,13 +436,23 @@ class Scheduler:
             job = self._jobs[timer.job_id]
             self._release(timer.waiter_id, status_body(job))
             return
+        drained = self._drain_key(timer)
+        if drained is not None:
+            # The timed-out attempt's handler has finished: its slot is free.
+            endpoint_id, key = drained
+            self._draining[endpoint_id].discard(key)
+            self._claim(endpoint_id, at)
+            return
         job = self._jobs[timer.job_id]
         if timer.kind is _Kind.FINISH:
             execution = self._executions[job.id]
             status = JobStatus(execution.outcome)
             self._end(job, status, at, output=execution.output, error=execution.error)
         elif timer.kind is _Kind.TIMEOUT:
-            self._end(job, JobStatus.TIMED_OUT, at, output=None, error=None)
+            # Live, a job past its execution timeout ends FAILED, never TIMED_OUT, and the
+            # next job waits for the worker (docs/design.md, "Probed rules"): the slot stays
+            # held until the scripted execution would have ended.
+            self._end(job, JobStatus.FAILED, at, output=None, error=None, drain=True)
         elif timer.kind is _Kind.TTL:
             self._remove(job, "ttl", at)
         elif timer.kind is _Kind.READY:
@@ -447,7 +478,7 @@ class Scheduler:
             submit_seq=self._next_seq(),
             queue_seq=0,  # set by _enqueue
             status=JobStatus.IN_QUEUE,
-            enqueued_ms=now,
+            submitted_ms=now,
             started_ms=None,
             ended_ms=None,
             behavior=self._behaviors.for_submission(endpoint_id, body),
@@ -469,7 +500,6 @@ class Scheduler:
         """Queue the job's current attempt: new FIFO key, READY and TTL from now."""
         job.status = JobStatus.IN_QUEUE
         job.queue_seq = self._next_seq()
-        job.enqueued_ms = now
         job.history.append((JobStatus.IN_QUEUE, now))
         self._push(now + job.behavior.queueDelayMs, _Kind.READY, job)
         self._push(now + _policy(job.body).get("ttl", DEFAULT_TTL_MS), _Kind.TTL, job)
@@ -481,7 +511,7 @@ class Scheduler:
         if record is None or not ready:
             return
         running = self._running.setdefault(endpoint_id, set())
-        while ready and len(running) < record["workers"]["max"]:
+        while ready and self._busy(endpoint_id) < record["workers"]["max"]:
             queue_seq, job_id = heapq.heappop(ready)
             job = self._jobs.get(job_id)
             if (
@@ -517,8 +547,17 @@ class Scheduler:
         self._push(at + job.timeout_ms, _Kind.TIMEOUT, job)
 
     def _end(
-        self, job: Job, status: JobStatus, at: int, *, output: object, error: str | None
+        self,
+        job: Job,
+        status: JobStatus,
+        at: int,
+        *,
+        output: object,
+        error: str | None,
+        drain: bool = False,
     ) -> None:
+        """End the job. A running job's slot is freed, or with `drain` held until the
+        attempt's FINISH timer."""
         was_running = job.status is JobStatus.IN_PROGRESS
         job.status = status
         job.ended_ms = at
@@ -533,7 +572,11 @@ class Scheduler:
         retention = RUNSYNC_RETENTION_MS if job.sync else RUN_RETENTION_MS
         self._push(at + retention, _Kind.RETENTION, job)
         self._release_job_waiters(job.id, status_body(job))
-        if was_running:
+        if was_running and drain:
+            self._running.get(job.endpoint_id, set()).discard(job.id)
+            self._executions.pop(job.id, None)
+            self._draining.setdefault(job.endpoint_id, set()).add((job.id, job.attempt))
+        elif was_running:
             self._free_slot(job, at)
 
     def _remove(self, job: Job, reason: Literal["ttl", "retention", "purge"], at: int) -> None:
@@ -560,6 +603,7 @@ class Scheduler:
             self._release_job_waiters(job_id, None)
         self._ready.pop(endpoint_id, None)
         self._running.pop(endpoint_id, None)
+        self._draining.pop(endpoint_id, None)
         self._counters.pop(endpoint_id, None)
         self._behaviors.forget_endpoint(endpoint_id)
 
@@ -574,6 +618,10 @@ class Scheduler:
     def _endpoint_jobs(self, endpoint_id: str) -> list[Job]:
         # `_by_endpoint` is appended under the lock as ids are issued: submit_seq order.
         return [self._jobs[job_id] for job_id in self._by_endpoint.get(endpoint_id, [])]
+
+    def _busy(self, endpoint_id: str) -> int:
+        """Slots in use: running jobs plus timed-out attempts whose handler still runs."""
+        return len(self._running.get(endpoint_id, ())) + len(self._draining.get(endpoint_id, ()))
 
     def _counter(self, endpoint_id: str) -> dict[str, int]:
         return self._counters.setdefault(endpoint_id, {"completed": 0, "failed": 0, "retried": 0})

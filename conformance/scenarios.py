@@ -622,10 +622,10 @@ def management_rules(target: Target, rec: Recorder, ctx: ScenarioContext) -> Non
 
 
 def endpoint_name_reserved(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
-    """`management.rule.endpoint-name-reserved`, observed live but not yet fixtured (design,
-    "Probed rules"): a deleted endpoint's name stays reserved. Its own scenario, so the
-    committed `management_rules` fixture still matches until this one is recorded. The
-    second create goes through `create`, so it is deleted at cleanup if accepted."""
+    """`management.rule.endpoint-name-reserved` (design, "Probed rules"): a deleted
+    endpoint's name stays reserved. Its own scenario, so adding it did not change the
+    committed `management_rules` fixture. The second create goes through `create`, so it is
+    deleted at cleanup if accepted."""
     run = _Run("endpoint_name_reserved", target, rec, ctx)
     body = run.endpoint_body()
     created = run.endpoint("create endpoint", body)
@@ -1006,6 +1006,10 @@ def ttl_expiry_in_queue(target: Target, rec: Recorder, ctx: ScenarioContext) -> 
 # Timeout trials: limits of 10 s against a 60 s job leave a wide margin either way (the
 # first probe's 5 s limits on a 10 s job were never enforced). A worker may keep running a
 # timed-out job's handler, so the next trial first waits for the worker to be free.
+# The re-probe found that a timed-out job ends FAILED, never TIMED_OUT (design, "Probed
+# rules"), so the TIMED_OUT checks below never fired live: no worker wait ran, the retry
+# took the policy-only trial, and the verdict booleans read false. Changing them would
+# change the recorded steps, so they stay as recorded.
 TIMEOUT_LIMIT_MS = 10_000
 TIMEOUT_JOB_S = 60
 # Each follow also covers a cold start, should the worker have scaled down meanwhile; it

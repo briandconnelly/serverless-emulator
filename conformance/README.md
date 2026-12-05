@@ -116,7 +116,12 @@ PATCH, whose response and a GET are recorded (observation `endpoint timeout sett
 but a warm worker that kept the old value would still look like that trial's limit. In
 `execution_timeout_then_retry` that is the policy-only trial (endpoint PATCHed to 0, so a
 `TIMED_OUT` there could be the stale 10 s endpoint limit); in `endpoint_timeout_precedence`
-it is the endpoint 30000 / policy 10000 trial. Cleanup retries a DELETE once after a transport error (a server
+it is the endpoint 30000 / policy 10000 trial. The re-probe found that a timed-out job ends
+`FAILED`, never `TIMED_OUT` (design, "Probed rules"), so these `TIMED_OUT` checks never
+fired live: no `health after wait` step was recorded, the retry took the policy-only trial,
+and the verdict booleans in the observations read `false`; the statuses and timings carry
+the answers. The checks stay as recorded, since changing them would change the steps the
+committed fixtures hold. Cleanup retries a DELETE once after a transport error (a server
 may close the pooled connection after the 11 MB upload) before reporting it. Names are `conformance-<scenario>-<token>[-suffix]`, where `<token>` is a random hex
 token chosen per scenario run (the real API reserves a deleted endpoint's name, so a repeated name
 would fail the next run's create; fixtures mask names, so the token is never recorded);
@@ -177,7 +182,7 @@ in the `management_rules` scenario, except `cuda-exclusive` on PATCH
 | `management.rule.mounts-one-kind` | `management_rules:rule mounts-one-kind: create with network and global volumes` |
 | `management.rule.network-volumes-agree` | `management_rules:rule network-volumes-agree: create with disagreeing networkVolumes` |
 | `management.rule.args-command-agree` | `management_rules:rule args-command-agree: create template with args disagreeing with cmd` |
-| `management.rule.endpoint-name-reserved` | none yet: observed live, not fixtured (design, "Probed rules"). `endpoint_name_reserved:rule endpoint-name-reserved: create endpoint with a deleted endpoint's name` records it on the next live run |
+| `management.rule.endpoint-name-reserved` | `endpoint_name_reserved:rule endpoint-name-reserved: create endpoint with a deleted endpoint's name` |
 
 The probe removed two rows (design, "Probed rules"): `args-shape`, whose step
 `management_rules:rule args-shape: create template with args of neither shape` is a 201
@@ -207,8 +212,10 @@ well under a second:
   and poll deadlines cost no wall-clock time.
 - `conformance.handler_behaviors.HandlerBehaviors` stands in for the handler image: `echo`
   completes at once, `sleep` runs for `seconds`, and `fail`, an unknown mode or a missing
-  `input` fails after 1 ms (so the first poll sees `IN_PROGRESS`, as live). No job waits in
-  the queue: the fixtures were recorded on a warmed worker.
+  `input` fails after 1 ms (so the first poll sees `IN_PROGRESS`, as live). No behavior
+  waits in the queue: the fixtures were recorded on a warmed worker. A job queues only
+  behind a busy slot, including one a timed-out job's sleep still holds, as live
+  (`execution_timeout_then_retry: policy 10000 endpoint 0 status 1 IN_QUEUE`).
 - `ClockedTarget` sends each `/runsync` on a worker thread and, while it has a waiter,
   advances the clock to the next due timer until the request answers (10 s wall bound).
   Every other request runs at fixed virtual time.
@@ -216,24 +223,22 @@ well under a second:
   body on both sides: live status and health bodies carry keys the design does not name,
   and the emulator does not invent them.
 
-Exemptions, each in `tests/conformance/test_fixtures.py` (`test_exemptions_are_live`
-checks each still names a fixture scenario or step):
+Every fixture scenario replays. The one exemption is in `tests/conformance/test_fixtures.py`
+(`test_exemptions_are_live` checks it still names a fixture step); a new one needs Brian's
+approval:
 
-- `JOB_SCENARIO_EXEMPT`: `execution_timeout_then_retry`, `endpoint_timeout_precedence`.
-  The live API enforced no 5 s timeout on a 10 s job; the emulator enforces the assumed
-  rule. Task 11 re-records these scenarios.
 - `JOB_STEP_EXEMPT`: `run_without_input:runsync without input`, removed from both sides.
   Live answered `IN_PROGRESS` after a cold start; the emulator has none.
-- `ASSUMED_UNFIXTURED`: `jobs.policy.executionTimeout`, a supported, assumed row that no
-  fixture shows (see the first exemption).
+
+The Task 11 re-probe removed the others: `execution_timeout_then_retry` and
+`endpoint_timeout_precedence` were re-recorded and replay since the emulator was changed to
+what live showed (a timeout ends `FAILED`, the next job waits for the timed-out job's
+worker, a retried attempt's `delayTime` counts from the original submission); the
+`endpoint_name_reserved` fixture covers `management.rule.endpoint-name-reserved`; and
+`jobs.policy.executionTimeout` cites the new fixtures.
 
 It also checks that every supported `management.*` and `jobs.*` registry row cites
-fixture steps that exist, are not exempt, and replay cleanly. `endpoint-name-reserved` is the one exemption
-(`LIVE_ONLY_UNFIXTURED`): it was observed live only. Its step is in its own scenario,
-`endpoint_name_reserved`, which has no fixture yet and so is not replayed; adding it to
-`management_rules` would have made that committed fixture stop matching. After the next
-live run, promote `endpoint_name_reserved`, fill the row's `fixture_steps` and remove the
-exemption.
+fixture steps that exist, are not exempt, and replay cleanly.
 
 ## Assumed values observed
 
@@ -268,11 +273,11 @@ Each row's verdict (settled or inconclusive) is in the design's "Probed rules".
 | `/runsync` response when `wait` expires | `runsync_wait_expiry` |
 | completeness of status list | all job scenarios (union of observed statuses) |
 | response after retention / ttl expiry | `runsync_retention`, `run_retention`, `ttl_expiry_in_queue` (queued job) |
-| does ttl remove a started job | `ttl_started_job` — `policy.ttl` 20000 on a 60 s job that must be `IN_PROGRESS` before 20 s (else observation `inconclusive`); step `status at 30 s`. On a warm worker the job starts at once, so submission and start nearly coincide and the ttl origin stays open; settling it would need a job queued ~15 s first (not done) |
+| does ttl remove a started job | `ttl_started_job` — `policy.ttl` 20000 on a 60 s job that must be `IN_PROGRESS` before 20 s (else observation `inconclusive`); steps `status at 30 s` (404 live) and `cancel job` (404). On a warm worker the job starts at once, so submission and start nearly coincide and the ttl origin stays open; settling it would need a job queued ~15 s first (not done) |
 | bare key vs `Bearer` on job API | `job_auth_forms` |
-| execution timeout enforced at all | `execution_timeout_then_retry` — 60 s jobs against endpoint `timeout` 10000 alone (set at create), then `policy.executionTimeout` 10000 alone (endpoint PATCHed to 0); observation `execution timeout enforcement` |
+| execution timeout enforced at all | `execution_timeout_then_retry` — 60 s jobs against endpoint `timeout` 10000 alone (set at create), then `policy.executionTimeout` 10000 alone (endpoint PATCHed to 0); observation `execution timeout enforcement` (live: both `FAILED`, so its `…TimedOut` booleans read `false`) |
 | endpoint timeout vs `policy.executionTimeout` | `endpoint_timeout_precedence`, read with `execution_timeout_then_retry` (table below) |
-| deadlines on retry (origin, reset or not) | `execution_timeout_then_retry` — `POST /retry` without a body on a `TIMED_OUT` job (the policy-only one if it timed out, else the endpoint-only one after PATCHing the endpoint back to 10000); steps `after retry status N` until a non-terminal status shows (up to 15 s; the first polls may still show the first attempt's `TIMED_OUT`), then `retry attempt status N` to a terminal status; `delayTime`/`executionTime` per attempt and the steps' `elapsedMs` (observation `retry after timeout`: `nonTerminalSeenAfterRetry` false means `retryAttempt` may still be the first attempt's; `timedOutJobFound` false means no trial timed out and the retry met a finished job) |
+| deadlines on retry (origin, reset or not) | `execution_timeout_then_retry` — `POST /retry` without a body on a `TIMED_OUT` job (the policy-only one if it timed out, else the endpoint-only one after PATCHing the endpoint back to 10000); steps `after retry status N` until a non-terminal status shows (up to 15 s; the first polls may still show the first attempt's `TIMED_OUT`), then `retry attempt status N` to a terminal status; `delayTime`/`executionTime` per attempt and the steps' `elapsedMs` (observation `retry after timeout`: `nonTerminalSeenAfterRetry` false means `retryAttempt` may still be the first attempt's; `timedOutJobFound` false means no trial answered `TIMED_OUT`, so the retry took the policy-only trial — live, that trial had timed out and ended `FAILED`, so the retry still met a timed-out job) |
 | error bodies for invalid job requests | `run_without_input`, `run_oversized` (both on `workers.max` 1), `missing_job_status`, `cancel_completed`, `retry_completed` |
 | run on a paused (`workers.max` 0) endpoint: 409 `ENDPOINT_PAUSED` | `health_shape:run on a paused endpoint` |
 
@@ -292,3 +297,8 @@ jobs, one 10 s limit each) settles that:
 A mix (one enforcement trial `TIMED_OUT`, the other `COMPLETED`) means only that source
 of the limit is enforced; read the precedence trials with that in mind. The `executionTime`
 of a `TIMED_OUT` trial (about 10000) shows which limit cut it.
+
+Live, a timeout ended `FAILED`, not `TIMED_OUT`, so read `FAILED` with `executionTime` near
+the limit for `TIMED_OUT` above. The re-probe answered COMPLETED / FAILED and FAILED,
+FAILED: job policy wins (design, "Probed rules"); the observation's booleans, which key on
+`TIMED_OUT`, all read `false`.

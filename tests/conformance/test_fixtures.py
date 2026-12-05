@@ -46,22 +46,9 @@ JOB_FIXTURES = {
     name: fixture for name, fixture in ALL_FIXTURES.items() if SCENARIOS[name].surface == "jobs"
 }
 
-# Supported rows evidenced only by a live observation that no committed fixture holds.
-# endpoint-name-reserved: design, "Probed rules" ("observed live, not fixtured"). The
-# `endpoint_name_reserved` scenario records it on the next live run; remove the entry
-# and fill the row's fixture_steps once that fixture is promoted.
-LIVE_ONLY_UNFIXTURED = frozenset({"management.rule.endpoint-name-reserved"})
-
-# Job scenarios not replayed: the live API enforced no 5 s timeout on a 10 s job; the
-# emulator enforces the assumed rule (design, "Probed rules"). Task 11 re-records these
-# scenarios.
-JOB_SCENARIO_EXEMPT = frozenset({"execution_timeout_then_retry", "endpoint_timeout_precedence"})
 # Job steps removed from both sides before comparing: live answered `IN_PROGRESS` after a
-# cold start; the emulator has none.
+# cold start; the emulator has none. The only exemption: every fixture scenario replays.
 JOB_STEP_EXEMPT = frozenset({"run_without_input:runsync without input"})
-# Supported job rows settled by an assumed rule that no fixture shows: the execution
-# timeout was never enforced live (design, "Probed rules").
-ASSUMED_UNFIXTURED = frozenset({"jobs.policy.executionTimeout"})
 
 
 def _without_exempt_steps(name: str, fixture: dict) -> dict:
@@ -112,51 +99,43 @@ def test_management_fixtures_match_emulator(name: str) -> None:
 
 
 def test_job_fixtures_were_recorded_live() -> None:
-    assert set(JOB_FIXTURES) - JOB_SCENARIO_EXEMPT >= {
+    assert set(JOB_FIXTURES) >= {
         "run_status_lifecycle",
         "runsync_wait_expiry",
         "fail_status",
         "purge_queue",
+        "execution_timeout_then_retry",
+        "endpoint_timeout_precedence",
+        "ttl_started_job",
     }
     assert {f["source"] for f in JOB_FIXTURES.values()} == {"public Runpod API"}
 
 
-@pytest.mark.parametrize("name", sorted(set(JOB_FIXTURES) - JOB_SCENARIO_EXEMPT))
+@pytest.mark.parametrize("name", sorted(JOB_FIXTURES))
 def test_job_fixtures_match_emulator(name: str) -> None:
     assert list(_differences(name)) == []
 
 
 def test_exemptions_are_live() -> None:
-    assert JOB_SCENARIO_EXEMPT <= set(JOB_FIXTURES)
     for ref in JOB_STEP_EXEMPT:
         scenario, sep, label = ref.partition(":")
         assert sep and scenario in JOB_FIXTURES, ref
-        assert scenario not in JOB_SCENARIO_EXEMPT, ref
         assert label in [step["label"] for step in JOB_FIXTURES[scenario]["steps"]], ref
 
 
 def test_supported_features_have_fixture_steps() -> None:
     fixtures = {**MANAGEMENT_FIXTURES, **JOB_FIXTURES}
-    unfixtured = LIVE_ONLY_UNFIXTURED | ASSUMED_UNFIXTURED
     supported = [f for f in FEATURES if f.status is Status.SUPPORTED]
     assert {f.surface for f in supported} == {"management", "jobs"}
     for feature in supported:
-        if feature.id in unfixtured:
-            # Once fixtured, the row must cite its steps and leave the exemption list.
-            assert feature.fixture_steps == (), f"{feature.id}: drop it from its exemption list"
-            continue
         assert feature.fixture_steps, f"{feature.id} has no fixture_steps"
         for ref in feature.fixture_steps:
             scenario, sep, label = ref.partition(":")
             assert sep and scenario in fixtures, f"{feature.id}: no fixture for {ref!r}"
-            assert scenario not in JOB_SCENARIO_EXEMPT, f"{feature.id}: {ref!r} is not replayed"
             assert ref not in JOB_STEP_EXEMPT, f"{feature.id}: {ref!r} is not compared"
             labels = [step["label"] for step in fixtures[scenario]["steps"]]
             assert label in labels, f"{feature.id}: {ref!r} is not a fixture step"
             assert _differences(scenario) == (), f"{feature.id}: {scenario} does not replay"
-    supported_ids = {f.id for f in supported}
-    assert LIVE_ONLY_UNFIXTURED <= supported_ids
-    assert ASSUMED_UNFIXTURED <= {f.id for f in supported if f.assumed}
 
 
 # --- timeout and ttl probes (Task 11) ---------------------------------------------------
@@ -173,40 +152,56 @@ def _replayed_observations(name: str) -> dict:
     return result.fixture["observations"]
 
 
+# The probes key their verdicts on `TIMED_OUT`, which live never answered (a timeout ends
+# FAILED), so those booleans read false on both targets; the statuses and timings carry the
+# answer (design, "Probed rules").
+
+
 def test_timeout_probe_reads_the_emulator_rules() -> None:
     observed = _replayed_observations("execution_timeout_then_retry")
+    live = JOB_FIXTURES["execution_timeout_then_retry"]["observations"]
     enforcement = observed["execution timeout enforcement"]
-    assert enforcement["policyOnlyTimedOut"] and enforcement["endpointOnlyTimedOut"]
-    assert enforcement["policyOnly"]["executionTime"] == 10_000
+    for trial in ("endpointOnly", "policyOnly"):
+        assert live["execution timeout enforcement"][trial]["status"] == "FAILED"
+        assert enforcement[trial]["status"] == "FAILED"
+        assert enforcement[trial]["executionTime"] == 10_000  # exactly the limit
+    # The policy-only job waits for the endpoint-only job's handler (60 s from its start).
+    assert enforcement["policyOnly"]["delayTime"] == 50_000
     assert observed["endpoint timeout settings"] == {
         "createdTimeout": 10_000,
         "patch0ResponseTimeout": 0,
         "patch0GetTimeout": 0,
     }
-    # The emulator frees the slot at the timeout, so no wait is needed.
-    wait = observed["worker wait"]
-    assert wait["afterEndpointOnlyIdle"] and wait["afterEndpointOnlySeconds"] == 0
-    assert wait["afterPolicyOnlyIdle"] and wait["afterPolicyOnlySeconds"] == 0
+    assert "worker wait" not in observed  # only a TIMED_OUT trial waits
     retry = observed["retry after timeout"]
-    assert retry["timedOutJobFound"] and retry["retryHttpStatus"] == 200
-    assert retry["retriedPolicyOnlyTrial"] and retry["nonTerminalSeenAfterRetry"]
-    # The emulator restarts the deadline on each attempt (design, assumed).
-    assert retry["retryAttempt"] == {"status": "TIMED_OUT", "delayTime": 0, "executionTime": 10_000}
-    assert retry["statusesAfterRetry"][-1] == {"status": "TIMED_OUT"}
+    assert retry["retryHttpStatus"] == 200 and retry["nonTerminalSeenAfterRetry"]
+    assert retry["retriedPolicyOnlyTrial"] and not retry["timedOutJobFound"]
+    assert retry["statusesAfterRetry"] == live["retry after timeout"]["statusesAfterRetry"]
+    # A fresh deadline per attempt; delayTime from the original submission (10 000), so it
+    # covers the first attempt and its handler's remaining run (to 120 000).
+    assert retry["retryAttempt"] == {
+        "status": "FAILED",
+        "delayTime": 110_000,
+        "executionTime": 10_000,
+    }
 
 
 def test_precedence_probe_reads_policy_wins_on_the_emulator() -> None:
     precedence = _replayed_observations("endpoint_timeout_precedence")["timeout precedence"]
-    assert precedence["endpoint10000Policy30000"]["status"] == "COMPLETED"
-    assert precedence["endpoint30000Policy10000"]["status"] == "TIMED_OUT"
-    verdicts = ("jobPolicyWins", "endpointWins", "shorterWins", "longerWinsOrNoneEnforced")
-    assert [precedence[v] for v in verdicts] == [True, False, False, False]
+    live = JOB_FIXTURES["endpoint_timeout_precedence"]["observations"]["timeout precedence"]
+    for trial, status, execution_ms in (
+        ("endpoint10000Policy30000", "COMPLETED", 20_000),
+        ("endpoint30000Policy10000", "FAILED", 10_000),
+    ):
+        assert live[trial]["status"] == status
+        assert precedence[trial]["status"] == status
+        assert precedence[trial]["executionTime"] == execution_ms
 
 
 def test_started_ttl_probe_sees_the_emulator_remove_the_job() -> None:
     ttl = _replayed_observations("ttl_started_job")["ttl on a started job"]
     assert ttl["inProgressBeforeTtl"] and not ttl["inconclusive"]
-    # The emulator counts ttl from submission, also for a running job (design, assumed).
+    # Removed like live (`ttl_started_job: status at 30 s`); the ttl origin is still open.
     assert ttl["httpStatusAtRead"] == 404
     assert ttl["atRead"] == {"status": None}
 

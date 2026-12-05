@@ -133,7 +133,10 @@ def test_timeout(emulator: RunpodServerlessEmulator, endpoint_id: str) -> None:
     emulator.control.advance(5_000)
     with pytest.raises(JobError) as raised:
         job.output(timeout=WAIT_S)
-    assert raised.value.status == "TIMED_OUT"
+    # Runpod ends a timed-out job FAILED, not TIMED_OUT, and the emulator does the same.
+    assert raised.value.status == "FAILED"
+    status = job.rp_client.get(f"{endpoint_id}/status/{job.job_id}")
+    assert status["executionTime"] == 5_000  # cut exactly at the limit
 
 
 def test_cancel_in_progress(emulator: RunpodServerlessEmulator, endpoint_id: str) -> None:
@@ -163,12 +166,13 @@ def test_management_update_affects_later_job(
     emulator.control.advance(5_000)
     with pytest.raises(JobError) as raised:
         first.output(timeout=WAIT_S)
-    assert raised.value.status == "TIMED_OUT"
+    assert raised.value.status == "FAILED"  # the timeout
 
     # The new limit applies to jobs submitted after the PATCH, not to the one that timed out.
+    # The second job starts once the first one's handler ends (at 10 000), then runs 10 s.
     set_timeout(endpoint_id, 20_000)
     second = submit(endpoint_id, "second")
-    emulator.control.advance(10_000)
+    emulator.control.advance(15_000)
     assert second.output(timeout=WAIT_S) == {"ok": True}
 
 

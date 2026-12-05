@@ -190,12 +190,47 @@ def test_timeout_policy_then_endpoint_then_default(
     env.scheduler.advance(expected_ms - 1)
     assert status_of(env, job_id) == "IN_PROGRESS"
     env.scheduler.advance(1)
+    # Live, a timed-out job ends FAILED, never TIMED_OUT (design, "Probed rules").
     assert env.scheduler.status("e1", job_id) == {
         "id": job_id,
-        "status": "TIMED_OUT",
+        "status": "FAILED",
         "delayTime": 0,
         "executionTime": expected_ms,
     }
+    assert env.scheduler.health("e1")["jobs"]["failed"] == 1
+
+
+def test_timed_out_handler_holds_the_slot_until_its_execution_ends() -> None:
+    env = make_env(timeout=5000)
+    env.behaviors.queue("e1", [Behavior(executionMs=12_000), Behavior(output="next")])
+    timed = env.scheduler.submit("e1", {"input": 1}, sync=False)["id"]
+    env.scheduler.advance(5000)
+    assert env.scheduler.status("e1", timed)["status"] == "FAILED"
+    queued = env.scheduler.submit("e1", {"input": 2}, sync=False)["id"]
+    assert env.scheduler.health("e1")["jobs"]["inProgress"] == 0
+    assert env.scheduler.health("e1")["workers"] == {"idle": 0, "running": 1}
+    env.scheduler.advance(6999)
+    assert env.scheduler.status("e1", queued) == {"id": queued, "status": "IN_QUEUE"}
+    env.scheduler.advance(1)
+    assert env.scheduler.status("e1", queued) == {
+        "id": queued,
+        "status": "COMPLETED",
+        "delayTime": 7000,
+        "executionTime": 0,
+        "output": "next",
+    }
+    assert env.scheduler.health("e1")["workers"] == {"idle": 0, "running": 0}
+    assert env.scheduler.status("e1", timed)["status"] == "FAILED"  # unchanged by its FINISH
+
+
+def test_held_slot_is_dropped_with_its_endpoint() -> None:
+    env = make_env(timeout=5000)
+    env.behaviors.queue("e1", [Behavior(executionMs=12_000)])
+    env.scheduler.submit("e1", {"input": 1}, sync=False)
+    env.scheduler.advance(5000)
+    env.scheduler.endpoint_write("e1", lambda: env.store.remove("endpoints", "e1"), deleted=True)
+    assert env.scheduler._draining == {}
+    assert env.scheduler.next_due_ms() is None  # its FINISH timer no longer applies
 
 
 def test_completion_beats_timeout_at_same_instant(env: Env) -> None:
@@ -276,9 +311,42 @@ def test_retry_only_failed_or_timed_out() -> None:
     timed.behaviors.queue("e1", [Behavior(executionMs=10_000), Behavior(output="fine")])
     job_id = timed.scheduler.submit("e1", {"input": 3}, sync=False)["id"]
     timed.scheduler.advance(5000)
-    assert status_of(timed, job_id) == "TIMED_OUT"
+    assert status_of(timed, job_id) == "FAILED"  # the timeout
     timed.scheduler.retry("e1", job_id)
+    timed.scheduler.advance(5000)  # the timed-out attempt's handler frees the slot
     assert timed.scheduler.status("e1", job_id)["output"] == "fine"
+
+
+def test_retry_delay_counts_from_the_original_submission() -> None:
+    # Live: the retried attempt's delayTime ran from the original submission, and it got a
+    # fresh execution timeout (design, "Probed rules").
+    env = make_env(timeout=5000)
+    env.behaviors.queue("e1", [Behavior(executionMs=60_000), Behavior(executionMs=60_000)])
+    job_id = env.scheduler.submit("e1", {"input": 1}, sync=False)["id"]
+    env.scheduler.advance(5000)
+    assert env.scheduler.status("e1", job_id) == {
+        "id": job_id,
+        "status": "FAILED",
+        "delayTime": 0,
+        "executionTime": 5000,
+    }
+    env.scheduler.advance(1000)
+    assert env.scheduler.retry("e1", job_id) == {"id": job_id, "status": "IN_QUEUE"}
+    env.scheduler.advance(53_999)
+    assert env.scheduler.status("e1", job_id) == {"id": job_id, "status": "IN_QUEUE"}
+    env.scheduler.advance(1)  # the first attempt's handler ends at 60 000
+    assert env.scheduler.status("e1", job_id) == {
+        "id": job_id,
+        "status": "IN_PROGRESS",
+        "delayTime": 60_000,
+    }
+    env.scheduler.advance(5000)
+    assert env.scheduler.status("e1", job_id) == {
+        "id": job_id,
+        "status": "FAILED",
+        "delayTime": 60_000,
+        "executionTime": 5000,
+    }
 
 
 def test_retry_behavior_override_used_once(env: Env) -> None:
@@ -303,7 +371,7 @@ def test_retry_uses_current_endpoint_timeout(env: Env) -> None:
     env.scheduler.advance(1)
     assert env.scheduler.status("e1", job_id) == {
         "id": job_id,
-        "status": "TIMED_OUT",
+        "status": "FAILED",
         "delayTime": 0,
         "executionTime": 5000,
     }
@@ -497,6 +565,12 @@ def test_health_counts() -> None:
     }
     env.scheduler.retry("e1", failed)
     assert env.scheduler.health("e1")["jobs"]["inQueue"] == 2
+    env.scheduler.advance(5000)
+    # The timeout counts as failed; its handler holds the slot until 10 000.
+    assert env.scheduler.health("e1") == {
+        "jobs": {"completed": 1, "failed": 2, "inProgress": 1, "inQueue": 2, "retried": 1},
+        "workers": {"idle": 0, "running": 2},
+    }
     env.scheduler.advance(5000)
     assert env.scheduler.health("e1") == {
         "jobs": {"completed": 3, "failed": 2, "inProgress": 1, "inQueue": 0, "retried": 1},

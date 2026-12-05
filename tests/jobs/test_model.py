@@ -16,7 +16,7 @@ def _job(status: JobStatus, **overrides: object) -> Job:
         "submit_seq": 1,
         "queue_seq": 1,
         "status": status,
-        "enqueued_ms": 100,
+        "submitted_ms": 100,
         "started_ms": None,
         "ended_ms": None,
         "behavior": Behavior(),
