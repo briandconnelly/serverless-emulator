@@ -208,6 +208,81 @@ Not implemented here (prose rules and PATCH semantics, Task 8): rejecting `args`
 a different `entrypoint`/`cmd`; `mounts: {}` on PATCH leaving the stored mount unchanged
 (until then PATCH is a shallow merge); rejecting DELETE of a template an endpoint uses.
 
+#### Request-to-resource mapping: Endpoint
+
+How each property of `#/components/schemas/Endpoint` is produced from a
+`CreateEndpointRequest` (and, for PATCH, from the stored endpoint merged with an
+`UpdateEndpointRequest`). Same sources and **assumed** convention as the Template table.
+The implementation (`to_endpoint_resource`) and its tests follow this table.
+
+Order on create: validate the raw body; resolve the endpoint kind from `type`; apply the
+operation defaults (conditional defaults below); resolve `templateId`; fold
+`entrypoint`/`cmd` into `args`; validate the resulting resource against `Endpoint`.
+
+| Property | Source | Value / rule |
+|---|---|---|
+| `id` | server | new emulator id, immutable |
+| `name` | request | copied |
+| `type` | request | copied (required on create, immutable). Only `QUEUE` has an endpoint kind; `LOAD_BALANCER` is a blocking unsupported feature (501, also with strict mode off) |
+| `requestUrls` | server | built per request by the endpoint kind. `QUEUE`: `run`, `runSync`, `status`, `stream`, `cancel`, `retry`, `purgeQueue`, `health` under `<base>/v2/<id>/` with the spec's paths (`runsync`, `status/{job_id}`, `purge-queue`, ...; `{job_id}` is a literal placeholder, as in the spec's examples). `<base>` is `EMULATOR_PUBLIC_URL` (trailing `/` stripped) if set, else `<scheme>://<Host header>` of the request being answered |
+| `image`, `registry` | request / template / default | body, else the template's (see Template resolution); `registry` otherwise `null` (**assumed**, the spec's examples return `null`) |
+| `args`, `entrypoint`, `cmd` | request+transform | as in the Template table: `args` stored, `entrypoint`/`cmd` deconstructed and always returned (`BaseContainerConfig.args`: "Responses always return both representations"). Without body or template value, `args` is `""` (**assumed**) |
+| `disk` | request / template / default | body, else the template's, else `20` (**assumed**: the spec's create examples omit `disk` and their responses show `20`) |
+| `ports` | request / template / default | body, else the template's, else `[]` (**assumed**) |
+| `env` | request+template | the template's env merged per key with the body's, body winning; otherwise body, else `{}` (**assumed**) |
+| `gpu` | request | GPU endpoints only; omitted on CPU endpoints (spec's CPU example). `pools` copied; `excludedTypes` copied, omitted when not sent (**assumed**, per the spec's examples); `count` copied, default `1` (spec default); `allowedCudaVersions` copied, else seeded from the template (see below), else `[]` ("Empty means any version"); `minCudaVersion` copied, else `null` ("Null means no floor") |
+| `cpu` | request+transform | CPU endpoints only; omitted on GPU endpoints ("omitted for GPU endpoints"). Each entry keeps `id` and `vcpuCount` in submitted order and gains `memory` = `vcpuCount` × the flavor's GB per vCPU (spec: "derived from the selected flavor's catalog RAM multiplier"). Multipliers from the public CPU types table at <https://docs.runpod.io/sdk/configuration/cpu-types>: `cpu3c` 2, `cpu5c` 2, `cpu3g` 4. Any other flavor (including `cpu5g`, used in the spec's examples) is accepted with an `X-Emulator-Warning` and uses 4 GB per vCPU (**assumed**). The spec's own CPU example (`cpu5c`, 4 vCPU, `memory: 16`) disagrees with the docs table; the docs table wins until the probe observes the real value |
+| `workers.min` | request / default | copied; default `0` (spec default) |
+| `workers.max` | request / default | copied; default `3` (spec default) |
+| `workers.idleTimeout` | request / conditional default | copied; default `10` (spec default) except for a `QUEUE` endpoint scaling on `REQUEST_COUNT`, where it is never defaulted, explicitly sending it is a 400, and a stored value is omitted from responses (`EndpointWorkers.idleTimeout`: "rejected on create/update and omitted from responses for that combination") |
+| `workers.initTimeout` | request / default | copied; `null` when unset ("the endpoint setting, or null if none is set") |
+| `scaling` | request | copied (required on create; replaced whole on PATCH) |
+| `dataCenterIds` | request / default | copied; `[]` when omitted ("Omit or pass an empty array to let the scheduler choose"; the spec's CPU example returns `[]`) |
+| `mounts` | request / default | always an object with all three lists `network`, `global`, `external`, each `[]` unless set (`EndpointMounts` requires all three). A list sent in `mounts` replaces that list; sending the deprecated `networkVolumes` without `mounts.network` sets `mounts.network` to `[{"volumeId": id}, ...]` |
+| `networkVolumes` | derived | the `volumeId`s of `mounts.network`, in order (the spec's example shows the two agreeing) |
+| `timeout` | request / default | copied; default `300000` (spec default) |
+| `flashboot` | request / default | copied; default `"OFF"` (spec default) |
+| `createdAt` | server | UTC time of creation, RFC 3339 with `Z`, second precision (precision **assumed**) |
+| `costCenter`, `tags`, `userId`, `version` | none | omitted (each is documented as absent or omitted when unavailable or unknown) |
+
+**Conditional defaults.** `workers.idleTimeout` (above) is the only schema default with a
+prose rule forbidding it in some configurations.
+
+**Template resolution** (`templateId` on `CreateEndpointRequest`). Unknown id → 404
+`template not found`; a template with `serverless: false` → 422. The template's `image`,
+`args`, `disk`, `ports`, `env` and `registry` (as its `Template` resource shows them) fill
+body fields that are absent, except `env`, merged per key with body values winning. For a
+create with a `gpu` block that omits both `gpu.allowedCudaVersions` and
+`gpu.minCudaVersion`, the template's `allowedCudaVersions` seeds `gpu.allowedCudaVersions`.
+`startSsh`/`startJupyter` and the template's other fields are ignored. The values are
+copied, so later template edits do not affect the endpoint, and `templateId` is not
+stored. On PATCH (`UpdateEndpointRequest.templateId`) the same container settings apply as
+if sent in the PATCH body, `env` being the template's merged with the body's and replacing
+the endpoint's; no CUDA seeding (the PATCH description names only container settings).
+
+**Bound template** (**assumed**; Task 10's `template_delete_bound` and `endpoint_crud_queue`
+scenarios settle it). `deleteEndpoint` "permanently deletes a serverless endpoint and its
+bound template". The spec never names the bound template, but it rules out the template
+named by `templateId`: that may be a public catalog template, its settings are "resolved at
+create time", "later template edits do not affect the endpoint", and on PATCH "no link to
+the template is retained". So the bound template is one created for the endpoint: on
+create the emulator stores a serverless template named `<endpoint name> (endpoint <id>)`
+(name **assumed**) holding the endpoint's resolved container settings, records its id as
+`bound_template_id`, keeps its container settings in step on PATCH, and deletes it with
+the endpoint. It is an ordinary template, so it appears in `GET /v2/templates`
+(**assumed**). A source template referenced by `templateId` is never deleted.
+
+**Catalog ids.** The spec enumerates no GPU pool, GPU type, CPU flavor or data center ids,
+so every sent `gpu.pools`, `gpu.excludedTypes`, `cpu[].id` and `dataCenterIds` value is
+accepted with the `management.endpoints.catalog-ids` warning.
+
+Not implemented here (prose rules and PATCH semantics, Task 8): exactly one of `gpu`/`cpu`
+on create and compute family on PATCH (400); `allowedCudaVersions`/`minCudaVersion`
+exclusion and PATCH clears (`minCudaVersion: ""`); `pools` without `excludedTypes`
+clearing exclusions on PATCH; `excludedTypes` outside `pools`; `networkVolumes` agreeing
+with `mounts.network`; network and global mounts together; CPU disk limits. Until then a
+PATCH replaces top-level fields and merges one level into `workers`, `gpu` and `mounts`.
+
 ### Job API (v1: run, runsync, status, cancel, retry, purge-queue, health)
 
 **Scheduler.** One scheduler owns all job state and all transitions, driven by the Clock.
