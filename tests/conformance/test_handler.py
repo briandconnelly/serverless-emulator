@@ -1,7 +1,9 @@
+import json
+
 import pytest
 from runpod.serverless.modules.rp_handler import is_generator
 
-from conformance.handler.handler import handler, stream_handler, worker_config
+from conformance.handler.handler import handler, openai_handler, stream_handler, worker_config
 from conformance.handler_behaviors import HandlerBehaviors
 
 
@@ -12,6 +14,22 @@ def test_worker_profiles() -> None:
     assert streaming == {"handler": stream_handler, "return_aggregate_stream": True}
     assert not is_generator(plain["handler"])
     assert is_generator(streaming["handler"])
+    # The openai profile aggregates whatever RETURN_AGGREGATE_STREAM says.
+    shaped = worker_config({"CONFORMANCE_PROFILE": "openai", "RETURN_AGGREGATE_STREAM": "0"})
+    assert shaped == {"handler": openai_handler, "return_aggregate_stream": True}
+    assert is_generator(shaped["handler"])
+
+
+def test_openai_handler_reports_input_shape_in_a_chat_completion() -> None:
+    job = {"input": {"openai_route": "/v1/chat/completions", "openai_input": {"model": "m"}}}
+    shape = {"openai_route": "string", "openai_input": {"model": "string"}}
+    [response] = openai_handler(job)
+    assert response["object"] == "chat.completion"
+    assert response["inputShape"] == shape
+    assert response["openaiRoute"] == "/v1/chat/completions"
+    assert json.loads(response["choices"][0]["message"]["content"]) == shape
+    warm = {"input": {"mode": "echo", "value": "warm"}}
+    assert list(openai_handler(warm)) == [{"value": "warm"}]
 
 
 def test_plain_handler_reports_input_shape_without_echoing_values() -> None:

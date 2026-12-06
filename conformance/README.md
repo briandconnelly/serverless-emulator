@@ -51,6 +51,11 @@ synthetic chunks with ordinal `i` and the marker every `s` seconds. The optional
 `failAfter` raises after that many yields. Other modes yield the plain handler's result
 once. The aggregation trial also sets `RETURN_AGGREGATE_STREAM=1`.
 
+`openai_shaped_worker` sets `CONFORMANCE_PROFILE=openai`. Input without a `mode` yields
+one chat completion, aggregated, that carries the input's shape both as an extra
+top-level `inputShape` field and as JSON message text. Input with a `mode` yields the
+plain handler's result.
+
 ```sh
 docker build -t conformance-handler:dev conformance/handler
 ```
@@ -180,6 +185,7 @@ inputs are synthetic.
 | `stream_cancel_timeout` | jobs | CPU cold start + ~10–35 s of worker time, depending on cancel and timeout |
 | `stream_errors` | jobs | two CPU cold starts + ~20 s worker time, including a 12 s TTL wait |
 | `openai_custom_worker` | jobs | CPU cold start + time for up to nine OpenAI calls (90 s capture budget each) |
+| `openai_shaped_worker` | jobs | CPU cold start + time for up to nine OpenAI calls (90 s capture budget each) |
 | `openai_vllm` (GPU opt-in) | jobs | one GPU, up to ~15 min for cold start and model download, plus short inference calls |
 
 | Probe | Records |
@@ -191,6 +197,7 @@ inputs are synthetic.
 | `stream_cancel_timeout` | Reads around mid-stream cancellation and a job with a five-second execution limit |
 | `stream_errors` | Reads for unknown, cross-endpoint, TTL-expired and completed non-generator jobs |
 | `openai_custom_worker` | Chat with streaming omitted, false and true, completions, models, auth forms, and unknown and paused endpoints |
+| `openai_shaped_worker` | The same calls on the openai profile, whose responses report the job input the route builds |
 | `openai_vllm` | The same OpenAI calls on a vLLM worker, plus models readiness, unknown model, missing messages and disconnect after the first SSE event |
 
 Native `/stream` responses are recorded as JSON polling steps, including array responses

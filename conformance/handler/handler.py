@@ -7,6 +7,7 @@ Input: {"mode": "echo" | "sleep" | "fail", "seconds": number, "value": any}
 - without a mode, reports the shape of the input
 """
 
+import json
 import os
 import time
 from collections.abc import Iterator, Mapping
@@ -67,10 +68,47 @@ def stream_handler(job: dict) -> Iterator[dict]:
             raise RuntimeError("conformance failure")
 
 
+def openai_handler(job: dict) -> Iterator[dict]:
+    """Yield one OpenAI-shaped chat completion that reports the job input's shape.
+
+    `inputShape` and `openaiRoute` (the input's `openai_route` value) ride as extra
+    top-level fields because the fixture normalizer masks message text. Inputs with a
+    `mode` get the plain handler's result.
+    """
+    job_input = job["input"]
+    if "mode" in job_input:
+        yield handler(job)
+        return
+    shape = input_shape(job_input)
+    yield {
+        "id": "chatcmpl-conformance",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "conformance-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": json.dumps(shape)},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "inputShape": shape,
+        "openaiRoute": job_input.get("openai_route"),
+    }
+
+
 def worker_config(env: Mapping[str, str]) -> dict:
-    """Select the callable and options passed to the SDK's worker entry point."""
+    """Select the callable and options passed to the SDK's worker entry point.
+
+    The openai profile always aggregates, so its response is in both `/stream` and the
+    final `/status` output, whichever the OpenAI route reads.
+    """
+    profile = env.get("CONFORMANCE_PROFILE")
+    if profile == "openai":
+        return {"handler": openai_handler, "return_aggregate_stream": True}
     return {
-        "handler": stream_handler if env.get("CONFORMANCE_PROFILE") == "stream" else handler,
+        "handler": stream_handler if profile == "stream" else handler,
         "return_aggregate_stream": env.get("RETURN_AGGREGATE_STREAM") == "1",
     }
 

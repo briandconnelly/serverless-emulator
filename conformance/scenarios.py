@@ -1653,17 +1653,31 @@ def stream_failure_retry(target: Target, rec: Recorder, ctx: ScenarioContext) ->
                     retry_ordinals.extend(run.read("retry terminal reader A read 1", job_id) or [])
     rec.observe(
         "stream retry",
-        {
-            "firstAttemptOrdinals": first_ordinals,
-            "retryHttpStatus": retry_http,
-            "requeueObserved": requeued,
-            "immediateOrdinalOverlap": sorted(set(immediate) & set(first_ordinals))
-            if immediate is not None
-            else None,
-            "retryAttemptOrdinals": retry_ordinals if requeued else None,
-            "retryReadStartedAtZero": retry_ordinals[0] == 0 if retry_ordinals else None,
-        },
+        stream_retry_summary(first_ordinals, retry_http, requeued, immediate, retry_ordinals),
     )
+
+
+def stream_retry_summary(
+    first: list[int],
+    retry_http: int,
+    requeued: bool,
+    immediate: list[int] | None,
+    retry: list[int],
+) -> dict[str, object]:
+    """Summarize a stream retry. `immediate` is the read right after `/retry`; it waits
+    for the new attempt's first chunk, so once a requeue is seen its ordinals belong to
+    the retry attempt."""
+    retry_all = [*(immediate or []), *retry]
+    return {
+        "firstAttemptOrdinals": first,
+        "retryHttpStatus": retry_http,
+        "requeueObserved": requeued,
+        "immediateOrdinalOverlap": sorted(set(immediate) & set(first))
+        if immediate is not None
+        else None,
+        "retryAttemptOrdinals": retry_all if requeued else None,
+        "retryReadStartedAtZero": retry_all[0] == 0 if requeued and retry_all else None,
+    }
 
 
 def stream_cancel_timeout(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
@@ -1830,6 +1844,14 @@ def openai_custom_worker(target: Target, rec: Recorder, ctx: ScenarioContext) ->
     _openai_requests(run, "conformance-model")
 
 
+def openai_shaped_worker(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """The custom-worker calls again, on a handler whose output is OpenAI-shaped and
+    carries `inputShape`, so the job input the route builds reaches the fixture."""
+    run = _OpenAIRun("openai_shaped_worker", target, rec, ctx)
+    run.setup(template_env={"CONFORMANCE_PROFILE": "openai"})
+    _openai_requests(run, "conformance-model")
+
+
 def openai_vllm(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run = _OpenAIRun("openai_vllm", target, rec, ctx)
     # MODEL_NAME and MAX_MODEL_LEN as named in
@@ -1964,6 +1986,12 @@ SCENARIOS: dict[str, Scenario] = {
             "openai_custom_worker",
             "jobs",
             openai_custom_worker,
+            "CPU cold start + time for up to nine OpenAI calls (90 s capture budget each)",
+        ),
+        Scenario(
+            "openai_shaped_worker",
+            "jobs",
+            openai_shaped_worker,
             "CPU cold start + time for up to nine OpenAI calls (90 s capture budget each)",
         ),
         Scenario(

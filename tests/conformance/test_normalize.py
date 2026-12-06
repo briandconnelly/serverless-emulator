@@ -222,3 +222,20 @@ def test_stream_step_records_json_error_body() -> None:
     (step,) = recorder.fixture("openai")["steps"]
     assert step["status"] == 400
     assert step["body"] == {"error": {"message": "<str>"}}
+
+
+@pytest.mark.parametrize(
+    ("route", "kept"),
+    [
+        ("/v1/chat/completions", True),
+        ("/v1/models", True),
+        ("chat/completions", True),
+        ("api.example.com/v1/models", False),
+        ("/v1/models?key=abc", False),
+        ("/V1/Models", False),
+    ],
+)
+def test_normalize_keeps_only_path_like_openai_routes(route: str, kept: bool) -> None:
+    allowed = frozenset({"openaiRoute", "model"})
+    body = normalize({"openaiRoute": route, "model": route}, allowed, {})
+    assert body == {"openaiRoute": route if kept else "<str>", "model": "<str>"}

@@ -57,6 +57,7 @@ JOB_FIELDS = frozenset(
 
 OPENAI_FIELDS = frozenset(
     {
+        "openaiRoute",
         "object",
         "choices",
         "index",
@@ -224,6 +225,11 @@ def _path_segment(segment: str, ids: Collection[str]) -> str:
     return "<str>"
 
 
+# The conformance handler's echo of the route the OpenAI route puts in job input: a
+# lowercase path with no dots, so it can carry no hostname, id or key.
+_ROUTE_PATH = re.compile(r"^/?[a-z0-9_]{1,40}(?:/[a-z0-9_]{1,40}){0,4}$")
+
+
 def _string(
     value: str, key: str | None, literals: Mapping[str, frozenset[str]], ids: Collection[str]
 ) -> str:
@@ -233,6 +239,8 @@ def _string(
     if url:
         return BASE + normalize_path(url.group("rest") or "", ids)
     if key == "marker" or (key is not None and value in literals.get(key, frozenset())):
+        return value
+    if key == "openaiRoute" and _ROUTE_PATH.match(value):
         return value
     return "<str>"
 
