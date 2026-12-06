@@ -387,6 +387,17 @@ class Scheduler:
             self._cond.notify_all()
             return target
 
+    def advance_if_waiting(self) -> bool:
+        """Advance to the next due timer if a waiter is registered, in one critical section,
+        so the clock never moves after the last waiter is answered. Returns whether it
+        moved. For drivers that run the manual clock while a request waits."""
+        with self._cond:
+            due = self.next_due_ms()
+            if not self._waiters or due is None:
+                return False
+            self.advance(max(due - self._clock.now_ms(), 0))
+            return True
+
     def next_due_ms(self) -> int | None:
         with self._cond:
             self._prune()

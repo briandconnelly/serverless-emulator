@@ -12,6 +12,7 @@ same for a job scenario under the manual clock, and `compare_jobs` compares its 
 
 import threading
 import time
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -29,8 +30,8 @@ from serverless_emulator.jobs.scheduler import Scheduler
 from serverless_emulator.spec import Spec
 from serverless_emulator.store import Store
 
-# Wall-clock bounds for a /runsync sent by ClockedTarget.
-RUNSYNC_WALL_S = 10.0
+# Wall-clock bounds for a waiting request sent by ClockedTarget.
+DRIVEN_WALL_S = 10.0
 JOIN_SLICE_S = 0.005
 
 STEP_FIELDS = ("method", "path", "status", "contentType")
@@ -153,14 +154,15 @@ def compare_jobs(expected: dict, actual: dict) -> list[str]:
 
 
 class ClockedTarget:
-    """An emulator target whose manual clock moves only while a `/runsync` waits.
+    """An emulator target whose manual clock moves only while a request waits on a job.
 
-    Every other request goes straight through at the current virtual time. A `/runsync`
-    is sent on a worker thread; while it is in flight and has a waiter registered, the
-    clock jumps to the next due timer, so the request returns once its job ends or its
-    `wait` expires. An instant job may register and resolve its waiter in one critical
-    section, so a finished thread with no waiter ever seen is normal. The clock never
-    moves after the thread finishes.
+    Requests that can wait (`/runsync`, `/stream/{id}`, and the OpenAI route, captured or
+    not) are sent on a worker thread; while one is in flight and a waiter is registered,
+    the clock jumps to the next due timer, so the request returns once its job ends, a
+    chunk arrives or its wait expires. Requests are sequential, so every waiter belongs
+    to the request in flight. An instant job may register and resolve its waiter in one
+    critical section, so a finished thread with no waiter ever seen is normal. The clock
+    never moves after the thread finishes. Every other request runs at fixed virtual time.
     """
 
     name = "emulator"
@@ -181,17 +183,21 @@ class ClockedTarget:
         max_bytes: int,
         stop_after_first_event: bool = False,
     ) -> Capture:
-        if not isinstance(self._target, Target):
+        target = self._target
+        if not isinstance(target, Target):
             raise NotImplementedError("this target does not support stream capture")
-        return self._target.stream(
-            api,
-            method,
+        return self._drive(
             path,
-            json=json,
-            headers=headers,
-            max_s=max_s,
-            max_bytes=max_bytes,
-            stop_after_first_event=stop_after_first_event,
+            lambda: target.stream(
+                api,
+                method,
+                path,
+                json=json,
+                headers=headers,
+                max_s=max_s,
+                max_bytes=max_bytes,
+                stop_after_first_event=stop_after_first_event,
+            ),
         )
 
     def request(
@@ -204,37 +210,38 @@ class ClockedTarget:
         headers: dict[str, str] | None = None,
         raw_body: bytes | None = None,
     ) -> httpx.Response:
-        def send() -> httpx.Response:
-            return self._target.request(
+        return self._drive(
+            path,
+            lambda: self._target.request(
                 api, method, path, json=json, headers=headers, raw_body=raw_body
-            )
+            ),
+        )
 
-        if not urlsplit(path).path.endswith("/runsync"):
+    def _drive[T](self, path: str, send: Callable[[], T]) -> T:
+        route = urlsplit(path).path
+        if not (route.endswith("/runsync") or "/stream/" in route or "/openai/" in route):
             return send()
-        responses: list[httpx.Response] = []
+        results: list[T] = []
         errors: list[BaseException] = []
 
         def run() -> None:
             try:
-                responses.append(send())
+                results.append(send())
             except BaseException as exc:  # re-raised on the calling thread
                 errors.append(exc)
 
-        thread = threading.Thread(target=run, name="clocked-runsync", daemon=True)
+        thread = threading.Thread(target=run, name="clocked-request", daemon=True)
         thread.start()
-        deadline = time.monotonic() + RUNSYNC_WALL_S
+        deadline = time.monotonic() + DRIVEN_WALL_S
         while thread.is_alive() and time.monotonic() < deadline:
-            due = self._scheduler.next_due_ms()
-            if self._scheduler.pending_waiters() > 0 and due is not None:
-                self._scheduler.advance(max(due - self._scheduler.now_ms(), 0))
-            else:
+            if not self._scheduler.advance_if_waiting():
                 thread.join(JOIN_SLICE_S)
         thread.join(max(deadline - time.monotonic(), 0))
         if thread.is_alive():
-            raise TimeoutError(f"/runsync did not answer within {RUNSYNC_WALL_S:g} s")
+            raise TimeoutError(f"{route} did not answer within {DRIVEN_WALL_S:g} s")
         if errors:
             raise errors[0]
-        return responses[0]
+        return results[0]
 
 
 def replay_jobs(name: str, spec: Spec) -> ScenarioResult:

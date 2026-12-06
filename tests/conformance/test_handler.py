@@ -177,7 +177,6 @@ def test_vllm_streams_sse_text_ending_with_done() -> None:
     assert len(events) == 12
     assert all(isinstance(e, str) and e.startswith("data: ") for e in events)
     assert events[-1] == "data: [DONE]\n\n"
-    assert behavior.executionMs > 0  # the first event and the end are different instants
 
 
 @pytest.mark.parametrize(

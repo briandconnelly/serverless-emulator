@@ -26,6 +26,7 @@ from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.jobs.behaviors import ScriptedBehaviors
 from serverless_emulator.jobs.model import Behavior
+from serverless_emulator.jobs.scheduler import STREAM_READ_WAIT_MS
 from serverless_emulator.registry import FEATURES, Status
 from serverless_emulator.spec import Spec, load_spec
 
@@ -313,6 +314,36 @@ def test_clocked_target_does_not_advance_for_instant_jobs_or_other_requests(spec
     assert state.scheduler.now_ms() == 0
 
 
+def test_clocked_target_drives_a_stream_read_to_the_next_chunk(spec: Spec) -> None:
+    target, state, endpoint_id = _clocked(spec, Behavior(executionMs=4000, stream=["a", "b"]))
+    job_id = target.request("jobs", "POST", f"/v2/{endpoint_id}/run", json={}).json()["id"]
+    read = target.request("jobs", "GET", f"/v2/{endpoint_id}/stream/{job_id}")
+    assert read.json() == {"status": "IN_PROGRESS", "stream": [{"output": "a"}]}
+    assert state.scheduler.now_ms() == 2000  # the first chunk, no further
+    read = target.request("jobs", "GET", f"/v2/{endpoint_id}/stream/{job_id}")
+    assert read.json() == {"status": "IN_PROGRESS", "stream": [{"output": "b"}]}
+    assert state.scheduler.now_ms() == 4000
+
+
+def test_clocked_target_drives_a_stream_read_to_its_wait_expiry(spec: Spec) -> None:
+    target, state, endpoint_id = _clocked(spec, Behavior(executionMs=60_000, stream=["a"]))
+    job_id = target.request("jobs", "POST", f"/v2/{endpoint_id}/run", json={}).json()["id"]
+    read = target.request("jobs", "GET", f"/v2/{endpoint_id}/stream/{job_id}")
+    assert read.json() == {"status": "IN_PROGRESS", "stream": []}
+    assert state.scheduler.now_ms() == STREAM_READ_WAIT_MS
+
+
+def test_clocked_target_drives_an_sse_capture_to_the_end(spec: Spec) -> None:
+    events = ["data: 1\n\n", "data: 2\n\n", "data: [DONE]\n\n"]
+    target, state, endpoint_id = _clocked(spec, Behavior(executionMs=3000, stream=events))
+    path = f"/v2/{endpoint_id}/openai/v1/chat/completions"
+    capture = target.stream("jobs", "POST", path, json={"stream": True}, max_s=5, max_bytes=4096)
+    assert capture.status == 200
+    assert not capture.cut_short
+    assert [line for _, line in capture.lines] == ["data: 1", "", "data: 2", "", "data: [DONE]", ""]
+    assert state.scheduler.now_ms() == 3000
+
+
 def test_clocked_target_reraises_the_runsync_exception(spec: Spec) -> None:
     class Broken:
         name = "broken"
@@ -324,7 +355,7 @@ def test_clocked_target_reraises_the_runsync_exception(spec: Spec) -> None:
     target = ClockedTarget(Broken(), state.scheduler)
     with pytest.raises(httpx.ConnectError):
         target.request("jobs", "POST", "/v2/e/runsync", json={})
-    assert not any(t.name == "clocked-runsync" for t in threading.enumerate())
+    assert not any(t.name == "clocked-request" for t in threading.enumerate())
 
 
 # --- compare ---------------------------------------------------------------------------

@@ -7,9 +7,11 @@ import json
 
 from serverless_emulator.jobs.model import Behavior
 
-# Live, a warm worker answered in a few hundred ms; a non-zero run keeps the first event
-# and the end of a streaming answer at different instants.
-EXECUTION_MS = 300
+# Every answer is ready at once. Live, a warm worker answered in a few hundred ms, and
+# the job a client left after the first event had already completed at the next /health
+# read (`openai_vllm: chat disconnect health delta`), which an instant job reproduces
+# without timing the capture against the clock.
+EXECUTION_MS = 0
 FAILURE_MS = 1
 # `openai_vllm: chat stream true` recorded 11 data events, then `data: [DONE]`.
 STREAM_EVENTS = 11
