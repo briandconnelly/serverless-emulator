@@ -107,30 +107,27 @@ def _strip_dropped(value: object) -> object:
     return value
 
 
-def _absorb_named(expected: object, actual: object) -> object:
-    """`actual` without keys the expected body counted only as dropped.
+# Keys the harness allowlisted after some fixtures were recorded, by the body's status:
+# those fixtures count the key only in `_droppedKeys`. `error` on `FAILED` was named by the
+# 2026-12-06 probe.
+LATER_NAMED_KEYS = {"FAILED": frozenset({"error"})}
 
-    A fixture recorded before the harness allowlisted a key shows it only in
-    `_droppedKeys`. Where an expected object dropped `n` keys, up to `n` keys of the
-    matching actual object that the expected one lacks are removed: the live body had
-    keys there that the fixture could not name. Any further extra key stays and is
-    reported. Example: `error` on `FAILED`, named by the 2026-12-06 probe.
+
+def _absorb_named(expected: object, actual: object) -> object:
+    """`actual` without the later-named keys an older fixture could only count as dropped.
+
+    Only a top-level job body is affected, only for the keys `LATER_NAMED_KEYS` lists for
+    its status, and only when the expected body dropped at least that many keys. Any other
+    extra key stays and is reported.
     """
-    if isinstance(expected, dict) and isinstance(actual, dict):
-        allowance = expected.get("_droppedKeys", 0)
-        out: dict = {}
-        for key, value in actual.items():
-            if key in expected:
-                out[key] = _absorb_named(expected[key], value)
-            elif key != "_droppedKeys" and isinstance(allowance, int) and allowance > 0:
-                allowance -= 1
-            else:
-                out[key] = value
-        return out
-    if isinstance(expected, list) and isinstance(actual, list):
-        paired = [_absorb_named(want, got) for want, got in zip(expected, actual, strict=False)]
-        return paired + actual[len(expected) :]
-    return actual
+    if not (isinstance(expected, dict) and isinstance(actual, dict)):
+        return actual
+    allowance = expected.get("_droppedKeys", 0)
+    named = LATER_NAMED_KEYS.get(actual.get("status"), frozenset())
+    absorbed = {key for key in named if key in actual and key not in expected}
+    if not absorbed or not isinstance(allowance, int) or len(absorbed) > allowance:
+        return actual
+    return {key: value for key, value in actual.items() if key not in absorbed}
 
 
 def compare_jobs(expected: dict, actual: dict) -> list[str]:
