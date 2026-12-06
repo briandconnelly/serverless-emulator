@@ -100,7 +100,7 @@ async def get_clock(request: Request) -> dict:
     return {
         "mode": "manual" if scheduler.is_manual else "real",
         "nowMs": scheduler.now_ms(),
-        "pendingRunsync": scheduler.pending_waiters(),
+        "pendingRunsync": scheduler.pending_waiters("runsync"),
     }
 
 
