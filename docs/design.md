@@ -33,8 +33,8 @@ Testcontainers module that starts it.
 
 - Running real worker code or models.
 - GraphQL, so no `runpodctl`.
-- Load-balanced endpoints, `/stream`, `/status-sync`, webhooks, `lowPriority`, `s3Config`
-  handling, rate limits.
+- Load-balanced endpoints, `/status-sync`, webhooks, `lowPriority`, `s3Config` handling,
+  rate limits, OpenAI-route paths other than chat/completions, completions and models.
 - Pods, clusters, volumes, billing, metrics, logs, builds/releases.
 - Ordering guarantees for scripted behaviors across concurrent submissions.
 
@@ -170,7 +170,7 @@ routes.
 ### Strict mode
 
 On by default. A request using an `unsupported` operation or field (e.g. `webhook`,
-`lowPriority`, `s3Config`, `/stream`, `type: LOAD_BALANCER`) fails with 501 and a
+`lowPriority`, `s3Config`, `/status-sync`, `type: LOAD_BALANCER`) fails with 501 and a
 problem body naming the feature and linking the compatibility matrix. With strict mode
 off, such fields are accepted, recorded, ignored, and flagged with `X-Emulator-Warning`.
 
@@ -559,6 +559,8 @@ with `title`, `status`, `detail`, plus `code` on the 409). Keys outside the harn
 allowlist are dropped and counted, so a response may carry keys not listed here:
 
 - `POST /run` → 200 `{id, status: "IN_QUEUE"}` (every job scenario's run step).
+- `GET /stream/{id}` and `/openai/v1/{chat/completions, completions, models}`: see
+  "`/stream` and the OpenAI route".
 - `GET /status/{id}` by state: `IN_QUEUE` → `{id, status}` (`ttl_expiry_in_queue: status
   before ttl`); `IN_PROGRESS` → `{id, status, delayTime}` plus one undocumented key;
   `COMPLETED` → `{id, status, delayTime, executionTime, output}` plus one; `FAILED` →
@@ -810,6 +812,12 @@ The OpenAI-compatible route (`/v2/{id}/openai/v1/...`), settled unless marked:
   answers then; `/v1/...` paths other than the three above. Plan 4 decides these as
   **assumed** rules: no route-level wait limit, other paths a blocking 501
   (`jobs.openai.other`).
+- **Assumed by Plan 4** where the probe was silent: a malformed, non-object or empty body
+  gets the 422 `/run` gives, before any job; the job API's 10 MiB body limit applies; only
+  `stream: true` streams (any other value, or none, is a non-streaming call); a streaming
+  response sends its headers at once; any non-string yield on a streaming call gives the
+  error event, after which the response ends; and a streaming response ends when the job is
+  terminal and every chunk is written.
 
 Known gap from the same probe, outside the job API:
 
@@ -842,12 +850,18 @@ Each row of the unverified-item map in `conformance/README.md`:
 A behavior describes one job:
 
 ```json
-{"queueDelayMs": 0, "executionMs": 0, "outcome": "COMPLETED", "output": {"text": "hi"}, "error": null}
+{"queueDelayMs": 0, "executionMs": 0, "outcome": "COMPLETED", "output": {"text": "hi"}, "error": null,
+ "stream": null, "returnAggregateStream": false}
 ```
 
 `outcome` is `COMPLETED` or `FAILED`. Timeouts come from `executionMs` exceeding the
-effective timeout, so the real policy path runs. The schema is extensible: later fields
-(stream chunks, worker-image reference) are added, never repurposed.
+effective timeout, so the real policy path runs. `stream`, a list, makes the job a
+generator: its chunks are yielded evenly over `executionMs`, the last as the attempt ends
+(one interval before the end for a `FAILED` outcome), and its `output` is `[]`, or every
+chunk with `returnAggregateStream`; `output` must then be unset. `/stream` reads the
+chunks, and the OpenAI route relays them (an object chunk as the non-streaming answer,
+string chunks as SSE text). The schema is extensible: later fields (worker-image
+reference) are added, never repurposed.
 
 - `PUT /_emulator/v1/endpoints/{id}/default-behavior`. Without one, jobs complete
   immediately with `output` equal to `input`.
@@ -946,7 +960,7 @@ conformance observations or documents the gap.
 
 ## Later, if feedback asks for it
 
-Each maps to a seam: `/stream`, `/status-sync`, webhooks, `lowPriority` (registry rows +
+Each maps to a seam: `/status-sync`, webhooks, `lowPriority` (registry rows +
 scheduler); load-balanced endpoints (endpoint kind); real worker images (worker);
 input-matched behaviors for concurrent tests (behavior selection); GraphQL/`runpodctl`
 and other resources (surface modules); Testcontainers modules for other languages

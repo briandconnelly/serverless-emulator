@@ -8,10 +8,11 @@ This is an exploration, not an official Runpod project. See [docs/design.md](doc
 ## Status
 
 Early. The management API for templates and queue-based endpoints works, and so does the job
-API for queue endpoints (run, runsync, status, cancel, retry, purge-queue, health). A control
-API scripts job outcomes and drives a manual clock, and a Python Testcontainers module wraps
-it. `stream`, `status-sync`, and the `webhook`, `s3Config` and `lowPriority` fields return
-`501`; see the matrix. The image is not published yet. The job rules follow a live probe of
+API for queue endpoints (run, runsync, status, stream, cancel, retry, purge-queue, health)
+and the OpenAI-compatible route (chat/completions, completions, models). A control API
+scripts job outcomes and drives a manual clock, and a Python Testcontainers module wraps it.
+`status-sync`, other OpenAI paths, and the `webhook`, `s3Config` and `lowPriority` fields
+return `501`; see the matrix. The image is not published yet. The job rules follow a live probe of
 the public API; rows marked *(assumed)* are the emulator's best reading of Runpod's docs where
 the probe was silent.
 
@@ -107,18 +108,39 @@ an unknown endpoint or job id is 404, an invalid body is 422.
 | `POST /reset` | Clear templates, endpoints, jobs and scripted behaviors (204). The clock keeps its time. |
 
 A behavior is `{"queueDelayMs", "executionMs", "outcome": "COMPLETED"|"FAILED", "output",
-"error"}`, every key optional. With nothing scripted, a job completes at once and echoes its
+"error", "stream", "returnAggregateStream"}`, every key optional. With nothing scripted, a job completes at once and echoes its
 `input`. A job still running at its execution timeout (`policy.executionTimeout`, else the
 endpoint's `timeout` if above 0, else 600 000 ms) ends `FAILED`, as on Runpod (never
 `TIMED_OUT`), and its worker stays busy for the rest of the behavior's `executionMs`, at
 most 25 s (live, the worker was free again about 22–27 s after a timeout).
 
+## Streaming and the OpenAI route
+
+A behavior with `stream` (a list) makes the job a generator: its chunks arrive evenly over
+`executionMs`, the last as it ends (a `FAILED` one fails one interval after its last chunk).
+`GET /v2/{id}/stream/{job_id}` returns `{"status", "stream": [{"output": chunk}, ...]}` with
+the chunks no reader has received yet, waiting up to 10 s for one. The job's `output` is `[]`,
+or every chunk with `"returnAggregateStream": true`.
+
+`POST /v2/{id}/openai/v1/chat/completions` and `.../completions`, and `GET .../models`, each
+submit one job with input `{"openai_route": "/v1/...", "openai_input": <request body>}` and
+relay what it yields, as Runpod does:
+
+- Without `"stream": true`, the answer is the job's first chunk if the job completed and that
+  chunk is a JSON object; anything else (a plain `output`, a failed job, a string chunk) is a
+  `502` HTML page. So script `{"stream": [<a chat completion object>]}`.
+- With `"stream": true`, string chunks are sent verbatim as SSE text, so script
+  `{"stream": ["data: {...}\n\n", "data: [DONE]\n\n"]}`; an object chunk ends the
+  response with one `data: {"error": ...}` event.
+- Unscripted, a job echoes its input and yields nothing: a non-streaming call gets the `502`
+  and a streaming call a `200` with no events, as a non-generator worker does on Runpod.
+
 ## Compatibility
 
 Unsupported management features return `501` in strict mode (and always for the blocking
 rows) and otherwise succeed with an `X-Emulator-Warning` header. The job API works for queue
-endpoints, except `stream` and `status-sync`, which return `501` whatever the strict
-setting. Regenerate the table with `uv run python scripts/render_matrix.py`.
+endpoints, except `status-sync`, which returns `501` whatever the strict setting, as do
+OpenAI paths other than chat/completions, completions and models. Regenerate the table with `uv run python scripts/render_matrix.py`.
 
 `management.rule.*` rows are request rules the Runpod API states in prose (listed with
 their spec sentences in [docs/design.md](docs/design.md#management-prose-rules)). The
