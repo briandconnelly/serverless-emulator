@@ -227,8 +227,11 @@ def test_started_ttl_probe_sees_the_emulator_remove_the_job() -> None:
             Behavior(executionMs=2500, output={"value": 7}),
         ),
         ({"input": {"mode": "echo", "value": "x"}}, Behavior(output={"value": "x"})),
-        ({"input": {"value": [1]}}, Behavior(output={"value": [1]})),
-        ({"input": {}}, Behavior(output={"value": None})),
+        (
+            {"input": {"value": [1]}},
+            Behavior(output={"value": None, "inputShape": {"value": "array"}}),
+        ),
+        ({"input": {}}, Behavior(output={"value": None, "inputShape": {}})),
     ],
 )
 def test_handler_behaviors_mirror_the_handler(body: dict, expected: Behavior) -> None:

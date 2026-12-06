@@ -1,13 +1,12 @@
 """`HandlerBehaviors`: the conformance handler (conformance/handler/handler.py) as a
 `BehaviorSelector`, so job fixtures recorded live replay on the emulator offline.
 
-It mirrors the handler's logic without importing it (the handler needs the runpod SDK,
-which only the handler image installs). No behavior waits in the queue: the live
-fixtures were recorded on a warmed worker.
+No behavior waits in the queue: the live fixtures were recorded on a warmed worker.
 """
 
 import math
 
+from conformance.handler.handler import input_shape
 from serverless_emulator.jobs.model import Behavior
 
 # A failing job runs for 1 ms, so the first poll sees IN_PROGRESS, as `fail_status`
@@ -35,9 +34,10 @@ def _seconds_ms(seconds: object) -> int | None:
 class HandlerBehaviors:
     """What the conformance handler does with a job's `input`:
 
-    - `echo` (the default mode): completes at once with `{"value": value}`;
+    - `echo`: completes at once with `{"value": value}`;
     - `sleep`: completes after `seconds` with `{"value": value}`;
     - `fail`, an unknown mode, or no `input` object: fails.
+    - an input without `mode`: completes at once with a description of the input's shape.
 
     Stateless, so `reset` and `forget_endpoint` do nothing.
     """
@@ -46,7 +46,9 @@ class HandlerBehaviors:
         job_input = body.get("input")
         if not isinstance(job_input, dict):
             return _failed("input is missing")
-        mode = job_input.get("mode", "echo")
+        if "mode" not in job_input:
+            return Behavior(output={"value": None, "inputShape": input_shape(job_input)})
+        mode = job_input["mode"]
         output = {"value": job_input.get("value")}
         if mode == "fail":
             return _failed("conformance failure")

@@ -21,13 +21,15 @@ from typing import Any, Literal
 import httpx
 
 from conformance.normalize import JOB_STATUSES, normalize, normalize_path, snapshot
-from conformance.targets import API_KEY, OMIT, Api, Target
+from conformance.targets import API_KEY, OMIT, Api, Capture, Target
 
 TERMINAL = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
 LIST_KEYS = ("templates", "endpoints")
 MASKED = "<masked>"
 # Upper snake case (`IN_QUEUE`) or lower snake case with an underscore (`not_found`).
 ENUM_LIKE = re.compile(r"^(?:[A-Z][A-Z0-9_]*|[a-z]+(?:_[a-z]+)+)$")
+_SSE_LITERALS = frozenset({"[DONE]"})
+_SSE_FIELDS = frozenset({"event", "id", "retry"})
 
 
 class CheckpointError(Exception):
@@ -45,6 +47,8 @@ class RawStep:
     content_type: str | None
     body: object
     elapsed_ms: int
+    request_ms: int | None = None
+    capture: Capture | None = None
 
 
 class Recorder:
@@ -72,10 +76,13 @@ class Recorder:
     def register_id(self, resource_id: str) -> None:
         self.ids.add(resource_id)
 
-    def step(self, label: str, response: httpx.Response, method: str, path: str) -> dict:
-        """Record `response`; return its JSON object body, or `{}`."""
+    def _check_label(self, label: str) -> None:
         if any(s.label == label for s in self.steps):
             raise ValueError(f"duplicate step label {label!r}")
+
+    def step(self, label: str, response: httpx.Response, method: str, path: str) -> dict:
+        """Record `response`, including arrays. Return its JSON object body, or `{}`."""
+        self._check_label(label)
         body: object = None
         if response.content:
             try:
@@ -83,6 +90,11 @@ class Recorder:
             except ValueError:
                 body = "<non-json>"
         content_type = response.headers.get("content-type")
+        try:
+            request_ms = round(response.elapsed.total_seconds() * 1000)
+        except RuntimeError:
+            # Responses constructed directly by a fake do not have HTTPX timings.
+            request_ms = None
         self.steps.append(
             RawStep(
                 label=label,
@@ -92,9 +104,37 @@ class Recorder:
                 content_type=content_type.split(";")[0].strip() if content_type else None,
                 body=body,
                 elapsed_ms=round((self._clock() - self._start) * 1000),
+                request_ms=request_ms,
             )
         )
         return body if isinstance(body, dict) else {}
+
+    def stream_step(self, label: str, capture: Capture, method: str, path: str) -> None:
+        """Record an SSE capture, or its JSON body when the server answered with JSON.
+
+        SSE blocks become the fixture step's `body`. `timings` keeps the request-relative
+        header and line times. Raw lines stay in memory, just like an ordinary raw body.
+        """
+        self._check_label(label)
+        body: object = None
+        if capture.content_type != "text/event-stream" and capture.lines:
+            try:
+                body = json.loads("\n".join(line for _, line in capture.lines))
+            except ValueError:
+                body = "<non-json>"
+        self.steps.append(
+            RawStep(
+                label=label,
+                method=method,
+                path=path,
+                status=capture.status,
+                content_type=capture.content_type,
+                body=body,
+                elapsed_ms=round((self._clock() - self._start) * 1000),
+                request_ms=capture.elapsed_ms,
+                capture=capture,
+            )
+        )
 
     def observe(self, label: str, facts: dict[str, object]) -> None:
         """Record facts the scenario derived (e.g. a returned default, a visibility flag).
@@ -146,6 +186,40 @@ class Recorder:
             out["pagination"] = {key: MASKED for key in out["pagination"]}
         return out
 
+    def _sse_events(self, capture: Capture) -> list[dict[str, object]]:
+        events: list[dict[str, object]] = []
+        fields: list[str] = []
+        data: list[str] = []
+
+        def add_block() -> None:
+            event: dict[str, object] = {"fields": fields.copy()}
+            if data:
+                payload = "\n".join(data)
+                try:
+                    event["data"] = self._body(json.loads(payload))
+                except ValueError:
+                    event["data"] = payload if payload in _SSE_LITERALS else "<non-json>"
+            events.append(event)
+            fields.clear()
+            data.clear()
+
+        for _, line in capture.lines:
+            if not line:
+                add_block()
+                continue
+            name, _, value = line.partition(":")
+            if name == "data":
+                fields.append(name)
+                data.append(value.removeprefix(" "))
+            elif name in _SSE_FIELDS:
+                fields.append(name)
+            else:
+                fields.append("comment" if line.startswith(":") else "<unknown>")
+        if fields:
+            add_block()
+            events[-1]["terminated"] = False
+        return events
+
     def fixture(self, scenario: str, source: str = "public Runpod API") -> dict:
         steps = []
         for raw in self.steps:
@@ -159,15 +233,26 @@ class Recorder:
                 # Evidence for the probe, not contract: comparisons ignore these.
                 "elapsedMs": raw.elapsed_ms,
             }
+            timings: dict[str, object] = {}
+            if raw.request_ms is not None:
+                timings["requestMs"] = raw.request_ms
             if isinstance(raw.body, dict):
-                timings = {
-                    key: raw.body[key]
-                    for key in ("delayTime", "executionTime")
-                    if isinstance(raw.body.get(key), int | float)
-                    and not isinstance(raw.body.get(key), bool)
-                }
-                if timings:
-                    step["timings"] = timings
+                timings.update(
+                    {
+                        key: raw.body[key]
+                        for key in ("delayTime", "executionTime")
+                        if isinstance(raw.body.get(key), int | float)
+                        and not isinstance(raw.body.get(key), bool)
+                    }
+                )
+            if raw.capture is not None:
+                step["cutShort"] = raw.capture.cut_short
+                timings["headersMs"] = raw.capture.headers_ms
+                timings["lineMs"] = [ms for ms, _ in raw.capture.lines]
+                if raw.content_type == "text/event-stream":
+                    step["body"] = self._sse_events(raw.capture)
+            if timings:
+                step["timings"] = timings
             steps.append(step)
         observations = {
             label: {

@@ -31,7 +31,7 @@ from conformance.scenarios import (
     Scenario,
     ScenarioContext,
 )
-from conformance.targets import EmulatorTarget, RealTarget, Target
+from conformance.targets import Api, Capture, EmulatorTarget, RealTarget, RequestTarget, Target
 from serverless_emulator.spec import SpecError, load_spec
 
 REPO = Path(__file__).resolve().parent.parent
@@ -75,7 +75,7 @@ class ScenarioResult:
 _KINDS = (("endpoint", "/v2/serverless", "endpoints"), ("template", "/v2/templates", "templates"))
 
 
-def _delete(target: Target, path: str) -> str | None:
+def _delete(target: RequestTarget, path: str) -> str | None:
     """DELETE `path`; None when gone (2xx or 404), else the reason it failed.
 
     A transport error (e.g. the server closed a pooled connection after a large upload)
@@ -92,7 +92,7 @@ def _delete(target: Target, path: str) -> str | None:
     return None if 200 <= status < 300 or status == 404 else f"HTTP {status}"
 
 
-def cleanup(target: Target, ctx: ScenarioContext, prefix: str) -> list[CleanupFailure]:
+def cleanup(target: RequestTarget, ctx: ScenarioContext, prefix: str) -> list[CleanupFailure]:
     """Delete what a scenario created; return what may remain.
 
     First every tracked id, endpoints then templates, newest first (404 counts as gone,
@@ -151,8 +151,33 @@ def write_cleanup_report(directory: Path, failures: Sequence[CleanupFailure]) ->
     return path
 
 
+class _RequestOnlyTarget:
+    """Adapter for offline targets that exercise only non-streaming scenarios."""
+
+    def __init__(self, target: RequestTarget) -> None:
+        self.name = target.name
+        self._target = target
+
+    def request(
+        self,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        raw_body: bytes | None = None,
+    ) -> httpx.Response:
+        return self._target.request(
+            api, method, path, json=json, headers=headers, raw_body=raw_body
+        )
+
+    def stream(self, *args: object, **kwargs: object) -> Capture:
+        raise NotImplementedError("this target does not support stream capture")
+
+
 def run_scenario(
-    target: Target,
+    target: RequestTarget,
     scenario: Scenario,
     *,
     handler_image: str,
@@ -171,7 +196,9 @@ def run_scenario(
     ctx = ScenarioContext(handler_image=handler_image, sleep=sleep, clock=clock)
     result = ScenarioResult(scenario.name)
     try:
-        scenario.run(target, recorder, ctx)
+        scenario.run(
+            target if isinstance(target, Target) else _RequestOnlyTarget(target), recorder, ctx
+        )
     except KeyboardInterrupt:
         # Ctrl-C: still clean up (finally), and let the caller stop the run.
         result.error, result.interrupted = "interrupted", True

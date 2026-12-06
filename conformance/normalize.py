@@ -1,8 +1,8 @@
 """Reduce recorded responses to synthetic, allowlisted fixtures, and check the result.
 
 Normalization is an allowlist export: only property names from the public OpenAPI
-document's management resources and the documented job API fields survive; every value
-becomes a type placeholder unless its key has a closed set of literal values. Ids the
+document's management resources and the job and OpenAI probes survive. Values become
+type placeholders except for closed literal sets and synthetic stream ordinals and markers. Ids the
 scenario created become `<id>` and URLs become `<base>/...`. `redact_check` is defense in
 depth on the result.
 """
@@ -48,8 +48,43 @@ JOB_FIELDS = frozenset(
         "workers",
         "idle",
         "running",
+        "stream",
+        "i",
+        "marker",
+        "inputShape",
     }
 )
+
+OPENAI_FIELDS = frozenset(
+    {
+        "object",
+        "choices",
+        "index",
+        "message",
+        "delta",
+        "role",
+        "content",
+        "text",
+        "finish_reason",
+        "model",
+        "usage",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "data",
+        "created",
+        "owned_by",
+        "error",
+        "type",
+        "code",
+        "param",
+    }
+)
+# A shape report's keys are the field names Runpod put in the handler's input (the
+# mapping the OpenAI probe looks for), not values, so any short lowercase identifier is
+# kept; anything else (an id, free text) is dropped and counted.
+_INPUT_SHAPE_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_JSON_TYPES = frozenset({"null", "boolean", "number", "string", "array", "object"})
 
 # Job statuses from the design, plus `/purge-queue`'s `"completed"`.
 JOB_STATUSES = frozenset(
@@ -77,6 +112,11 @@ PATH_WORDS = frozenset(
         "retry",
         "purge-queue",
         "health",
+        "openai",
+        "v1",
+        "chat",
+        "completions",
+        "models",
     }
 )
 
@@ -95,12 +135,12 @@ def spec_allowlist(document: Mapping[str, Any]) -> tuple[frozenset[str], dict[st
     """`(allowed_keys, literals)` for `normalize`, from the OpenAPI document.
 
     `allowed_keys` holds every property name reachable from the management resource,
-    error, pagination and list schemas, plus `JOB_FIELDS`. `literals` maps a key to its
+    error, pagination and list schemas, plus the job and OpenAI fields. `literals` maps a key to its
     closed set: the union of the string enums declared for that property name in those
     schemas (for example `type`, `flashboot`, and `code` from `ConflictCode`), the job
     statuses for `status`, and the HTTP reason phrases for `title`.
     """
-    keys: set[str] = set(JOB_FIELDS)
+    keys: set[str] = set(JOB_FIELDS | OPENAI_FIELDS)
     enums: dict[str, set[str]] = {}
     walker = _SchemaWalker(document)
     for name in _SCHEMAS:
@@ -192,9 +232,23 @@ def _string(
     url = _URL.match(value)
     if url:
         return BASE + normalize_path(url.group("rest") or "", ids)
-    if key is not None and value in literals.get(key, frozenset()):
+    if key == "marker" or (key is not None and value in literals.get(key, frozenset())):
         return value
     return "<str>"
+
+
+def _input_shape(value: object, allowed_keys: frozenset[str]) -> object:
+    """Keep identifier-like field names and fixed JSON type names in shape reports."""
+    if isinstance(value, dict):
+        out = {
+            key: _input_shape(item, allowed_keys)
+            for key, item in value.items()
+            if key in allowed_keys or _INPUT_SHAPE_KEY.match(key)
+        }
+        if len(out) != len(value):
+            out["_droppedKeys"] = len(value) - len(out)
+        return out
+    return value if isinstance(value, str) and value in _JSON_TYPES else "<str>"
 
 
 def normalize(
@@ -210,6 +264,8 @@ def normalize(
     Dict keys outside `allowed_keys` are dropped and counted in `"_droppedKeys"`. Lists
     keep every element. `key` is the property the value sits under, for literal lookup.
     """
+    if key == "inputShape" and isinstance(value, dict):
+        return _input_shape(value, allowed_keys)
     if isinstance(value, dict):
         out: dict[str, object] = {}
         dropped = 0
@@ -226,7 +282,7 @@ def normalize(
     if isinstance(value, bool):
         return "<bool>"
     if isinstance(value, int):
-        return "<int>"
+        return value if key == "i" else "<int>"
     if isinstance(value, float):
         return "<float>"
     if isinstance(value, str):
@@ -247,6 +303,8 @@ def snapshot(
     For scenario observations of defaults and derived facts, whose values are synthetic
     or defaults. Strings other than `""` are still masked unless literal.
     """
+    if key == "inputShape" and isinstance(value, dict):
+        return _input_shape(value, allowed_keys)
     if isinstance(value, dict):
         out: dict[str, object] = {}
         dropped = 0
