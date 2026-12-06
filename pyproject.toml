@@ -15,7 +15,15 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest", "ruff", "ty", "testcontainers-runpod-serverless[sdk]", "runpod==2.4.1"]
+dev = [
+    "pytest",
+    "ruff",
+    "ty",
+    "testcontainers-runpod-serverless[sdk]",
+    "runpod==2.4.1",
+    "prek>=0.6.0",
+    "zizmor>=1.33.1",
+]
 
 [tool.uv.workspace]
 members = ["clients/python"]
