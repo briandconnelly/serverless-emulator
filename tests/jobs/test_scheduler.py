@@ -158,7 +158,7 @@ def test_slots_fifo(env: Env) -> None:
     }
 
 
-def test_failed_has_no_error_key_but_snapshot_keeps_it(env: Env) -> None:
+def test_failed_shows_the_scripted_error(env: Env) -> None:
     env.behaviors.queue("e1", [Behavior(outcome="FAILED", error="boom", executionMs=10)])
     job_id = env.scheduler.submit("e1", {"input": 1}, sync=False)["id"]
     env.scheduler.advance(10)
@@ -167,6 +167,7 @@ def test_failed_has_no_error_key_but_snapshot_keeps_it(env: Env) -> None:
         "status": "FAILED",
         "delayTime": 0,
         "executionTime": 10,
+        "error": "boom",
     }
     [record] = env.scheduler.snapshot("e1")
     assert record["error"] == "boom"
@@ -198,6 +199,7 @@ def test_timeout_policy_then_endpoint_then_default(
         "status": "FAILED",
         "delayTime": 0,
         "executionTime": expected_ms,
+        "error": "job failed",
     }
     assert env.scheduler.health("e1")["jobs"]["failed"] == 1
 
@@ -378,6 +380,7 @@ def test_retry_delay_counts_from_the_original_submission() -> None:
         "status": "FAILED",
         "delayTime": 0,
         "executionTime": 5000,
+        "error": "job failed",
     }
     env.scheduler.advance(1000)
     assert env.scheduler.retry("e1", job_id) == {"id": job_id, "status": "IN_QUEUE"}
@@ -395,6 +398,7 @@ def test_retry_delay_counts_from_the_original_submission() -> None:
         "status": "FAILED",
         "delayTime": 30_000,
         "executionTime": 5000,
+        "error": "job failed",
     }
 
 
@@ -423,6 +427,7 @@ def test_retry_uses_current_endpoint_timeout(env: Env) -> None:
         "status": "FAILED",
         "delayTime": 0,
         "executionTime": 5000,
+        "error": "job failed",
     }
 
 

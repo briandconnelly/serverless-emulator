@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, model_validator
 
 
 class JobStatus(StrEnum):
@@ -35,7 +35,12 @@ def _has_non_finite(value: object) -> bool:
 
 
 class Behavior(BaseModel):
-    """What the scripted worker does for one attempt of a job."""
+    """What the scripted worker does for one attempt of a job.
+
+    With `stream` set the job is a streaming job: its yields, in order, spread evenly over
+    `executionMs` with the last due as the attempt ends. Its final `output` is derived from
+    them (`[]`, or every yield with `returnAggregateStream`), so `output` must stay unset.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -44,12 +49,25 @@ class Behavior(BaseModel):
     outcome: Literal["COMPLETED", "FAILED"] = "COMPLETED"
     output: JsonValue = None
     error: str | None = None
+    stream: list[JsonValue] | None = None
+    returnAggregateStream: StrictBool = False
 
     @model_validator(mode="after")
-    def _output_is_finite(self) -> "Behavior":
+    def _check(self) -> "Behavior":
         if _has_non_finite(self.output):
             raise ValueError("output must not contain NaN or infinite numbers")
+        if self.stream is not None:
+            if _has_non_finite(self.stream):
+                raise ValueError("stream must not contain NaN or infinite numbers")
+            if self.output is not None:
+                raise ValueError("output is derived from stream; set one or the other")
         return self
+
+    def final_output(self) -> object:
+        """The job's `output` when this attempt completes."""
+        if self.stream is None:
+            return self.output
+        return list(self.stream) if self.returnAggregateStream else []
 
 
 @dataclass
@@ -74,11 +92,16 @@ class Job:
     removed_reason: Literal["ttl", "retention", "purge"] | None
 
 
+# `FAILED` bodies carry a string `error`; the live text was masked, so this is the
+# emulator's own for a failure scripted without one and for an execution timeout.
+DEFAULT_FAILED_ERROR = "job failed"
+
+
 def status_body(job: Job) -> dict:
     """The job's status as the status routes show it.
 
-    A scripted `error` is never included: the probe saw unnamed keys on `FAILED` and the
-    design does not invent them. `delayTime` runs from the original submission, also for a
+    `FAILED` carries `error`, the scripted one or `DEFAULT_FAILED_ERROR` (docs/design.md,
+    "`FAILED` carries `error`"). `delayTime` runs from the original submission, also for a
     retried attempt, as observed live.
     """
     body: dict[str, object] = {"id": job.id, "status": job.status.value}
@@ -92,4 +115,6 @@ def status_body(job: Job) -> dict:
         body["executionTime"] = job.ended_ms - job.started_ms
     if job.status is JobStatus.COMPLETED:
         body["output"] = job.output
+    elif job.status is JobStatus.FAILED:
+        body["error"] = job.error if job.error is not None else DEFAULT_FAILED_ERROR
     return body

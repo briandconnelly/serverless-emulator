@@ -250,8 +250,22 @@ def test_compare_jobs_ignores_dropped_keys_at_any_depth() -> None:
     original = copy.deepcopy(expected)
     assert compare_jobs(expected, actual) == []
     assert expected == original
-    actual["steps"][0]["body"]["extra"] = 1
-    assert compare_jobs(expected, actual) == ["step 'create': body.extra: unexpected key"]
+    actual["steps"][1]["body"]["extra"] = 1
+    assert compare_jobs(expected, actual) == [
+        f"step {actual['steps'][1]['label']!r}: body.extra: unexpected key"
+    ]
+
+
+def test_compare_jobs_absorbs_keys_an_older_fixture_counted_as_dropped() -> None:
+    # A fixture recorded before `error` was allowlisted shows it only as a dropped key.
+    expected, actual = _fixture(), _fixture()
+    expected["steps"][0]["body"]["_droppedKeys"] = 2
+    actual["steps"][0]["body"]["error"] = "job failed"
+    assert compare_jobs(expected, actual) == []
+    actual["steps"][0]["body"]["other"] = 1
+    assert compare_jobs(expected, actual) == []
+    actual["steps"][0]["body"]["third"] = 1  # beyond the two dropped keys
+    assert len(compare_jobs(expected, actual)) == 1
 
 
 # --- ClockedTarget ---------------------------------------------------------------------

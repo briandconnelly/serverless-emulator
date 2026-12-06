@@ -430,6 +430,7 @@ def test_cancel_and_retry_routes(jobs: Jobs) -> None:
         "status": "FAILED",
         "delayTime": 0,
         "executionTime": 0,
+        "error": "boom",
     }
     jobs.script(output="second")
     retried = jobs.client.post(jobs.url(f"retry/{failed}"))
@@ -509,6 +510,7 @@ def test_endpoint_update_affects_next_job(jobs: Jobs) -> None:
         "status": "FAILED",  # a timeout ends FAILED, as observed live
         "delayTime": 0,
         "executionTime": 5000,
+        "error": "job failed",
     }
 
 

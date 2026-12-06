@@ -20,6 +20,8 @@ class Execution:
     outcome: JobStatus
     output: object
     error: str | None
+    # The attempt's yields, or None for a job that does not stream.
+    stream: tuple[object, ...] | None = None
 
 
 class Worker(Protocol):
@@ -34,6 +36,7 @@ class ScriptedWorker:
         return Execution(
             duration_ms=behavior.executionMs,
             outcome=JobStatus(behavior.outcome),
-            output=behavior.output,
+            output=behavior.final_output(),
             error=behavior.error,
+            stream=None if behavior.stream is None else tuple(behavior.stream),
         )

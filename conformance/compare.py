@@ -104,16 +104,50 @@ def _strip_dropped(value: object) -> object:
     return value
 
 
+def _absorb_named(expected: object, actual: object) -> object:
+    """`actual` without keys the expected body counted only as dropped.
+
+    A fixture recorded before the harness allowlisted a key shows it only in
+    `_droppedKeys`. Where an expected object dropped `n` keys, up to `n` keys of the
+    matching actual object that the expected one lacks are removed: the live body had
+    keys there that the fixture could not name. Any further extra key stays and is
+    reported. Example: `error` on `FAILED`, named by the 2026-12-06 probe.
+    """
+    if isinstance(expected, dict) and isinstance(actual, dict):
+        allowance = expected.get("_droppedKeys", 0)
+        out: dict = {}
+        for key, value in actual.items():
+            if key in expected:
+                out[key] = _absorb_named(expected[key], value)
+            elif key != "_droppedKeys" and isinstance(allowance, int) and allowance > 0:
+                allowance -= 1
+            else:
+                out[key] = value
+        return out
+    if isinstance(expected, list) and isinstance(actual, list):
+        paired = [_absorb_named(want, got) for want, got in zip(expected, actual, strict=False)]
+        return paired + actual[len(expected) :]
+    return actual
+
+
 def compare_jobs(expected: dict, actual: dict) -> list[str]:
     """`compare` with `_droppedKeys` removed from every body on both sides: the live job
     API sends keys the design does not name (e.g. on status and health bodies), and the
-    emulator never invents them."""
+    emulator never invents them. Keys the emulator names but an older fixture could only
+    count as dropped are absorbed first (`_absorb_named`)."""
+    want = {step["label"]: step.get("body") for step in expected["steps"]}
+    absorbed = [
+        {**step, "body": _absorb_named(want[step["label"]], step.get("body"))}
+        if step["label"] in want
+        else step
+        for step in actual["steps"]
+    ]
 
     def stripped(fixture: dict) -> dict:
         steps = [{**step, "body": _strip_dropped(step.get("body"))} for step in fixture["steps"]]
         return {**fixture, "steps": steps}
 
-    return compare(stripped(expected), stripped(actual))
+    return compare(stripped(expected), stripped({**actual, "steps": absorbed}))
 
 
 class ClockedTarget:
