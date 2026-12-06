@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 # Only spec-drift reads the live OpenAPI digest. The other jobs use the verified document
 # from the GitHub Actions cache (EMULATOR_CACHE_DIR's default, keyed on the pin; never
 # committed), so a live spec change fails only spec-drift. They fetch live only on a cold
@@ -14,23 +17,32 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/serverless-emulator
           key: openapi-${{ hashFiles('src/serverless_emulator/spec-pin.json') }}
-      - run: uv sync
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run ty check
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/prek
+          key: prek-${{ hashFiles('prek.toml') }}
+      # --locked fails on a stale uv.lock instead of rewriting it.
+      - run: uv sync --locked
+      # The commit-stage hooks in prek.toml: ruff, ty, actionlint, zizmor, the uv.lock
+      # check and file hygiene. pytest runs below rather than through its pre-push hook.
+      - run: uv run prek run --all-files --show-diff-on-failure
       # Includes tests/conformance: the emulator replayed against the committed fixtures.
       - run: uv run pytest -v
 
   spec-drift:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Compare live OpenAPI digest with spec-pin.json
         run: |
           # pipefail: a failed fetch must fail the job, not hash an empty body.
@@ -47,9 +59,11 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/cache@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/serverless-emulator
           key: openapi-${{ hashFiles('src/serverless_emulator/spec-pin.json') }}

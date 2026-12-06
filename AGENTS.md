@@ -22,5 +22,7 @@ conformance observations or documents the gap.
 
 - `uv` for everything (`uv sync`, `uv run pytest`); never pip. Dependencies live in
   `pyproject.toml`.
-- `uv run ruff check .`, `uv run ruff format --check .`, `uv run ty check`.
+- `uv run prek install --hook-type pre-commit --hook-type pre-push` once per clone.
+  `uv run prek run --all-files` runs the hooks in `prek.toml` (ruff, ty, actionlint,
+  zizmor, the `uv.lock` check, file hygiene), the same ones CI runs; pytest runs on push.
 - Conventional commits.

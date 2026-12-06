@@ -1,0 +1,43 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+[[repos]]
+repo = "builtin"
+hooks = [
+    { id = "trailing-whitespace" },
+    { id = "end-of-file-fixer" },
+    { id = "check-added-large-files" },
+    # Without --assume-in-merge the hook only scans during an active merge or rebase,
+    # so CI and ordinary commits would skip it.
+    { id = "check-merge-conflict", args = ["--assume-in-merge"] },
+    { id = "check-toml" },
+    { id = "check-yaml" },
+]
+
+[[repos]]
+repo = "https://github.com/astral-sh/uv-pre-commit"
+rev = "0.13.13"
+hooks = [
+    # The upstream pattern matches only root files; include workspace members.
+    { id = "uv-lock", files = "(^|/)(uv\\.lock|pyproject\\.toml|uv\\.toml)$" },
+]
+
+[[repos]]
+repo = "https://github.com/rhysd/actionlint"
+rev = "v1.7.12"
+hooks = [
+    { id = "actionlint" },
+]
+
+# ruff, ty and zizmor run from the project environment, at the versions in uv.lock.
+[[repos]]
+repo = "local"
+hooks = [
+    { id = "ruff-check", name = "ruff check", entry = "uv run --frozen ruff check --fix", language = "system", types_or = ["python", "pyi"] },
+    { id = "ruff-format", name = "ruff format", entry = "uv run --frozen ruff format", language = "system", types_or = ["python", "pyi"] },
+    { id = "zizmor", name = "zizmor", entry = "uv run --frozen zizmor --offline .github/", language = "system", pass_filenames = false, files = "^\\.github/" },
+    # Whole-project check: deleting a module or editing ty settings can break it.
+    { id = "ty", name = "ty check", entry = "uv run --frozen ty check", language = "system", pass_filenames = false, always_run = true },
+    { id = "pytest", name = "pytest", entry = "uv run --frozen pytest -q --tb=short", language = "system", pass_filenames = false, always_run = true, stages = ["pre-push"] },
+]
