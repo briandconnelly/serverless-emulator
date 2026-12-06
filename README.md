@@ -70,7 +70,7 @@ has tests for retry, timeouts, cancellation and `run_sync` under the manual cloc
 ## Quickstart (any language)
 
 Run the image. Port 8000 serves the Runpod APIs; port 8001 serves the emulator's control
-API, which scripts jobs and moves the clock. These commands use `jq`.
+API, which scripts jobs and moves the clock. These commands need `bash` or `zsh` (for the header arrays) and `jq`.
 
 ```sh
 docker run -d --rm --name emulator -p 127.0.0.1:8000:8000 -p 127.0.0.1:8001:8001 \
@@ -112,8 +112,8 @@ A **behavior** says what one job attempt does. Every key is optional:
 ```
 
 `outcome` is `COMPLETED` or `FAILED`; a `FAILED` behavior may carry an `error` string, shown
-in the control API's job records. Each attempt uses, in order: the job's retry behavior (on
-a retry), the endpoint's next queued behavior, the endpoint's default behavior, or else
+in the control API's job records. Each attempt (a new job or a retry) uses, in order: the
+job's retry behavior (retries only), the endpoint's next queued behavior, the endpoint's default behavior, or else
 completes at once and echoes its `input`. A job still running at its execution timeout ends
 `FAILED`, as it does on Runpod.
 
@@ -122,7 +122,7 @@ Control API, under `http://localhost:8001/_emulator/v1`:
 | Route | Effect |
 | --- | --- |
 | `PUT /endpoints/{id}/default-behavior` | Set the endpoint's default behavior. |
-| `POST /endpoints/{id}/behaviors` | Queue behaviors (a non-empty list), one per new job. |
+| `POST /endpoints/{id}/behaviors` | Queue behaviors (a non-empty list); each attempt, a new job or a retry, takes the next one. |
 | `POST /jobs/{job_id}/retry-behavior` | The behavior for that job's next retry. |
 | `GET /endpoints/{id}/jobs` | `{"jobs": [...]}`: each job's request, history and scripted error. |
 | `GET /clock` | `{"mode", "nowMs", "pendingRunsync"}`. |
@@ -145,7 +145,7 @@ Environment variables, all optional:
 | `EMULATOR_CLOCK` | `real` | `manual`: time moves only through `POST /clock/advance`. `real`: queue delays, execution and timeouts take wall-clock time. |
 | `EMULATOR_API_KEY` | unset | Require this key. Management accepts `Authorization: Bearer <key>`; jobs also accept a bare `Authorization: <key>`. |
 | `EMULATOR_CONTROL_TOKEN` | unset | Require this value in the control API's `X-Emulator-Control-Token` header. |
-| `EMULATOR_STRICT` | on | `0` or `false`: unsupported request features are ignored with an `X-Emulator-Warning` header instead of returning `501`. |
+| `EMULATOR_STRICT` | on | `0` or `false`: unsupported request features are ignored with an `X-Emulator-Warning` header instead of returning `501`. Load-balanced endpoints, `/stream` and `/status-sync` return `501` regardless. |
 | `EMULATOR_PUBLIC_URL` | unset | Base of the URLs the emulator returns. Unset: taken from the request's `Host`. |
 | `EMULATOR_SPEC_PATH` | set in the image | Read the OpenAPI document from this file; its digest is still checked. |
 | `EMULATOR_CACHE_DIR` | `~/.cache/serverless-emulator` | Where the verified OpenAPI document is cached when `EMULATOR_SPEC_PATH` is unset. |
