@@ -3,7 +3,7 @@
 Self-contained: run as `python -I smoke_script.py <mode>` with only the variables in the
 environment that the test passes. Modes:
 
-- `smoke`: the SDK's template, endpoint, run, run_sync, failure and 404 paths.
+- `smoke`: the SDK's template, endpoint, run, run_sync, failure, stream and 404 paths.
 - `leak-jobs`: no `RUNPOD_ENDPOINT_BASE_URL`, so `Endpoint.health()` aims at production.
 - `leak-management`: no `RUNPOD_API_BASE_URL`, so `create_template` aims at production.
 
@@ -232,7 +232,17 @@ def smoke() -> None:
     assert (started["status"], ended["status"]) == ("IN_PROGRESS", "FAILED"), history
     assert ended["atMs"] - started["atMs"] == 5000, history  # ended exactly at the limit
 
-    # 4. A REST 404 surfaces as QueryError carrying the status code.
+    # 4. Job.stream polls /stream and yields each chunk's output in order. The shared
+    # cursor keeps unread chunks, so the outcome does not depend on when the SDK reads.
+    stream_id = new_endpoint("smoke-stream")
+    queue_behavior(stream_id, executionMs=3000, stream=["a", {"b": 2}, "c"])
+    streamed = runpod.Endpoint(stream_id).run({"input": {"n": 5}})
+    advance(1000)
+    chunks = Background(lambda: list(streamed.stream()))
+    advance(2000)
+    assert chunks.join(WAIT_S) == ["a", {"b": 2}, "c"]
+
+    # 5. A REST 404 surfaces as QueryError carrying the status code.
     try:
         run_rest_request("GET", "/v2/serverless/doesnotexist")
     except QueryError as exc:

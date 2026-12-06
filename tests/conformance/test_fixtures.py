@@ -26,6 +26,7 @@ from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.jobs.behaviors import ScriptedBehaviors
 from serverless_emulator.jobs.model import Behavior
+from serverless_emulator.jobs.scheduler import STREAM_READ_WAIT_MS
 from serverless_emulator.registry import FEATURES, Status
 from serverless_emulator.spec import Spec, load_spec
 
@@ -46,9 +47,27 @@ JOB_FIXTURES = {
     name: fixture for name, fixture in ALL_FIXTURES.items() if SCENARIOS[name].surface == "jobs"
 }
 
-# Job steps removed from both sides before comparing: live answered `IN_PROGRESS` after a
-# cold start; the emulator has none. The only exemption: every fixture scenario replays.
-JOB_STEP_EXEMPT = frozenset({"run_without_input:runsync without input"})
+# Job steps removed from both sides before comparing, each a known gap in docs/design.md.
+JOB_STEP_EXEMPT = frozenset(
+    {
+        # Live answered `IN_PROGRESS` after a cold start; the emulator has none.
+        "run_without_input:runsync without input",
+        # Live started the queued job about 10 s after the occupier was cancelled; the
+        # emulator frees the slot at the cancel ("Slot after a cancel").
+        *(
+            f"stream_lifecycle:lifecycle reader {reader} read {n}"
+            for reader, n in (("A", 1), ("A", 2), ("B", 1), ("A", 3), ("A", 4), ("B", 2))
+        ),
+        # Live let the stream run past its 5 s limit; the emulator ends it at the limit
+        # ("Timeout enforcement on a streaming job").
+        *(f"stream_cancel_timeout:timeout trial reader A read {n}" for n in range(3, 10)),
+        *(f"stream_cancel_timeout:timeout trial status {n}" for n in range(3, 10)),
+        # Live set `gpu.minCudaVersion` (value masked) with no CUDA field sent; the
+        # emulator leaves it null ("A CUDA floor on GPU endpoints from a template").
+        "openai_vllm:create endpoint",
+        "openai_vllm:create paused endpoint",
+    }
+)
 
 
 def _without_exempt_steps(name: str, fixture: dict) -> dict:
@@ -100,6 +119,15 @@ def test_management_fixtures_match_emulator(name: str) -> None:
 
 def test_job_fixtures_were_recorded_live() -> None:
     assert set(JOB_FIXTURES) >= {
+        "stream_lifecycle",
+        "stream_late_reader",
+        "stream_aggregate",
+        "stream_failure_retry",
+        "stream_cancel_timeout",
+        "stream_errors",
+        "openai_custom_worker",
+        "openai_shaped_worker",
+        "openai_vllm",
         "run_status_lifecycle",
         "runsync_wait_expiry",
         "fail_status",
@@ -226,9 +254,12 @@ def test_started_ttl_probe_sees_the_emulator_remove_the_job() -> None:
             {"input": {"mode": "sleep", "seconds": 2.5, "value": 7}},
             Behavior(executionMs=2500, output={"value": 7}),
         ),
-        ({"input": {"mode": "echo", "value": "x"}}, Behavior(output={"value": "x"})),
-        ({"input": {"value": [1]}}, Behavior(output={"value": [1]})),
-        ({"input": {}}, Behavior(output={"value": None})),
+        ({"input": {"mode": "echo", "value": "x"}}, Behavior(executionMs=1, output={"value": "x"})),
+        (
+            {"input": {"value": [1]}},
+            Behavior(executionMs=1, output={"value": None, "inputShape": {"value": "array"}}),
+        ),
+        ({"input": {}}, Behavior(executionMs=1, output={"value": None, "inputShape": {}})),
     ],
 )
 def test_handler_behaviors_mirror_the_handler(body: dict, expected: Behavior) -> None:
@@ -247,8 +278,32 @@ def test_compare_jobs_ignores_dropped_keys_at_any_depth() -> None:
     original = copy.deepcopy(expected)
     assert compare_jobs(expected, actual) == []
     assert expected == original
-    actual["steps"][0]["body"]["extra"] = 1
-    assert compare_jobs(expected, actual) == ["step 'create': body.extra: unexpected key"]
+    actual["steps"][1]["body"]["extra"] = 1
+    assert compare_jobs(expected, actual) == [
+        f"step {actual['steps'][1]['label']!r}: body.extra: unexpected key"
+    ]
+
+
+def test_compare_jobs_absorbs_keys_an_older_fixture_counted_as_dropped() -> None:
+    # A fixture recorded before `error` was allowlisted shows it only as a dropped key.
+    expected, actual = _fixture(), _fixture()
+    for fixture in (expected, actual):
+        fixture["steps"][0]["body"]["status"] = "FAILED"
+    expected["steps"][0]["body"]["_droppedKeys"] = 2
+    actual["steps"][0]["body"]["error"] = "job failed"
+    assert compare_jobs(expected, actual) == []
+    # Only that key: any other extra key is reported, dropped keys or not.
+    actual["steps"][0]["body"]["output"] = 1
+    assert compare_jobs(expected, actual) == ["step 'create': body.output: unexpected key"]
+
+
+def test_compare_jobs_absorbs_error_only_on_failed_bodies() -> None:
+    expected, actual = _fixture(), _fixture()
+    for fixture in (expected, actual):
+        fixture["steps"][0]["body"]["status"] = "COMPLETED"
+    expected["steps"][0]["body"]["_droppedKeys"] = 1
+    actual["steps"][0]["body"]["error"] = "job failed"
+    assert compare_jobs(expected, actual) == ["step 'create': body.error: unexpected key"]
 
 
 # --- ClockedTarget ---------------------------------------------------------------------
@@ -296,6 +351,36 @@ def test_clocked_target_does_not_advance_for_instant_jobs_or_other_requests(spec
     assert state.scheduler.now_ms() == 0
 
 
+def test_clocked_target_drives_a_stream_read_to_the_next_chunk(spec: Spec) -> None:
+    target, state, endpoint_id = _clocked(spec, Behavior(executionMs=4000, stream=["a", "b"]))
+    job_id = target.request("jobs", "POST", f"/v2/{endpoint_id}/run", json={}).json()["id"]
+    read = target.request("jobs", "GET", f"/v2/{endpoint_id}/stream/{job_id}")
+    assert read.json() == {"status": "IN_PROGRESS", "stream": [{"output": "a"}]}
+    assert state.scheduler.now_ms() == 2000  # the first chunk, no further
+    read = target.request("jobs", "GET", f"/v2/{endpoint_id}/stream/{job_id}")
+    assert read.json() == {"status": "IN_PROGRESS", "stream": [{"output": "b"}]}
+    assert state.scheduler.now_ms() == 4000
+
+
+def test_clocked_target_drives_a_stream_read_to_its_wait_expiry(spec: Spec) -> None:
+    target, state, endpoint_id = _clocked(spec, Behavior(executionMs=60_000, stream=["a"]))
+    job_id = target.request("jobs", "POST", f"/v2/{endpoint_id}/run", json={}).json()["id"]
+    read = target.request("jobs", "GET", f"/v2/{endpoint_id}/stream/{job_id}")
+    assert read.json() == {"status": "IN_PROGRESS", "stream": []}
+    assert state.scheduler.now_ms() == STREAM_READ_WAIT_MS
+
+
+def test_clocked_target_drives_an_sse_capture_to_the_end(spec: Spec) -> None:
+    events = ["data: 1\n\n", "data: 2\n\n", "data: [DONE]\n\n"]
+    target, state, endpoint_id = _clocked(spec, Behavior(executionMs=3000, stream=events))
+    path = f"/v2/{endpoint_id}/openai/v1/chat/completions"
+    capture = target.stream("jobs", "POST", path, json={"stream": True}, max_s=5, max_bytes=4096)
+    assert capture.status == 200
+    assert not capture.cut_short
+    assert [line for _, line in capture.lines] == ["data: 1", "", "data: 2", "", "data: [DONE]", ""]
+    assert state.scheduler.now_ms() == 3000
+
+
 def test_clocked_target_reraises_the_runsync_exception(spec: Spec) -> None:
     class Broken:
         name = "broken"
@@ -307,7 +392,7 @@ def test_clocked_target_reraises_the_runsync_exception(spec: Spec) -> None:
     target = ClockedTarget(Broken(), state.scheduler)
     with pytest.raises(httpx.ConnectError):
         target.request("jobs", "POST", "/v2/e/runsync", json={})
-    assert not any(t.name == "clocked-runsync" for t in threading.enumerate())
+    assert not any(t.name == "clocked-request" for t in threading.enumerate())
 
 
 # --- compare ---------------------------------------------------------------------------
@@ -401,3 +486,24 @@ def test_compare_reports_body_and_request_fields() -> None:
         ]
     )
     assert actual == original  # compare does not mutate its inputs
+
+
+# --- OpenAI route observations ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["openai_custom_worker", "openai_shaped_worker", "openai_vllm"])
+def test_openai_health_deltas_match_the_fixture(name: str) -> None:
+    """`compare` ignores observations, so check the job counts each call left behind:
+    accepted calls add one job, refused calls none, failures count as failed."""
+    result = replay_jobs(name, _spec())
+    assert result.error is None and result.fixture is not None
+    live = JOB_FIXTURES[name]["observations"]
+    replayed = result.fixture["observations"]
+    deltas = sorted(key for key in live if key.endswith("health delta"))
+    assert deltas == sorted(key for key in replayed if key.endswith("health delta"))
+    for key in deltas:
+        assert (replayed[key] or {}).get("jobs") == (live[key] or {}).get("jobs"), key
+    if name == "openai_vllm":
+        for fixture in (JOB_FIXTURES[name], result.fixture):
+            (step,) = [s for s in fixture["steps"] if s["label"] == "chat disconnect"]
+            assert step["cutShort"] is True

@@ -198,6 +198,30 @@ async def runsync(endpoint_id: str, request: Request, response: Response) -> dic
     return result
 
 
+@router.get("/v2/{endpoint_id}/stream/{job_id}", response_model=None)
+async def stream(endpoint_id: str, job_id: str, request: Request) -> dict | Response:
+    """The chunks no reader has received yet, with the job's status; waits up to 10 s for
+    one when there are none (docs/design.md, "`/stream` and the OpenAI route")."""
+    _endpoint_workers_max(request, endpoint_id, "stream")
+    loop = asyncio.get_running_loop()
+    with _job_errors(), _commit_errors():
+        future = get_scheduler(request).read_stream(endpoint_id, job_id, loop)
+    watcher = asyncio.ensure_future(_disconnected(request))
+    try:
+        done, _ = await asyncio.wait({future, watcher}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        watcher.cancel()
+        # Cancelling the future removes its waiter; a claim it missed goes back unread.
+        future.cancel()
+    if future not in done:
+        return Response(status_code=CLIENT_CLOSED_REQUEST)
+    with _commit_errors():
+        result = future.result()
+    if result is None:
+        raise ProblemError(404, "Not Found", "job not found")
+    return result
+
+
 @router.get("/v2/{endpoint_id}/status/{job_id}")
 async def status(endpoint_id: str, job_id: str, request: Request) -> dict:
     _endpoint_workers_max(request, endpoint_id, "status")
@@ -240,10 +264,7 @@ def _blocking_stub(feature_id: str) -> Callable[[], Coroutine[Any, Any, None]]:
     return stub
 
 
-for _path, _feature_id in (
-    ("stream/{job_id}", "jobs.stream"),
-    ("status-sync/{job_id}", "jobs.status-sync"),
-):
+for _path, _feature_id in (("status-sync/{job_id}", "jobs.status-sync"),):
     router.add_api_route(
         f"/v2/{{endpoint_id}}/{_path}", _blocking_stub(_feature_id), methods=["GET"]
     )

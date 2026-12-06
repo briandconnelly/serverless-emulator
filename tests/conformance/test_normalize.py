@@ -1,6 +1,18 @@
+from datetime import timedelta
+
+import httpx
 import pytest
 
-from conformance.normalize import RedactionError, normalize, normalize_path, redact_check
+from conformance.normalize import (
+    RedactionError,
+    normalize,
+    normalize_path,
+    redact_check,
+    spec_allowlist,
+)
+from conformance.scenarios import Recorder
+from conformance.targets import Capture
+from serverless_emulator.spec import Spec
 
 ALLOWED = frozenset({"id", "status", "title", "name", "items", "requestUrls", "run", "count"})
 LITERALS = {"status": frozenset({"IN_QUEUE", "COMPLETED"}), "title": frozenset({"Not Found"})}
@@ -95,3 +107,135 @@ def test_redact_check_accepts_normalized_fixture() -> None:
             ],
         }
     )
+
+
+def test_stream_array_is_recorded_but_not_returned_to_the_scenario() -> None:
+    allowed = frozenset({"output", "i", "marker"})
+    ticks = iter([0, 1])
+    recorder = Recorder(allowed, {}, clock=lambda: next(ticks))
+    body = [{"output": {"i": 0, "marker": "probe"}}]
+    response = httpx.Response(200, json=body)
+    response.elapsed = timedelta(milliseconds=750)
+    assert recorder.step("first read", response, "GET", "/v2/{endpoint_id}/stream/{job_id}") == {}
+    fixture = recorder.fixture("stream")
+    (step,) = fixture["steps"]
+    assert step["body"] == body
+    assert step["elapsedMs"] == 1000
+    assert step["timings"] == {"requestMs": 750}
+    redact_check(fixture)
+
+
+def test_openai_normalization_keeps_shape_and_masks_content(spec: Spec) -> None:
+    allowed, literals = spec_allowlist(spec.document)
+    assert {
+        "stream",
+        "i",
+        "marker",
+        "inputShape",
+        "object",
+        "choices",
+        "index",
+        "message",
+        "delta",
+        "role",
+        "content",
+        "text",
+        "finish_reason",
+        "model",
+        "usage",
+        "prompt_tokens",
+        "completion_tokens",
+        "total_tokens",
+        "data",
+        "created",
+        "owned_by",
+        "error",
+        "type",
+        "code",
+        "param",
+    } <= allowed
+    body = {
+        "object": "chat.completion",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "generated text"}}],
+        "usage": {"total_tokens": 4},
+        "inputShape": {
+            "messages": "array",
+            "stream": "boolean",
+            "openai_input": {"model": "string"},
+            "Not An Identifier": "string",
+            "x" * 41: "string",
+        },
+    }
+    assert normalize(body, allowed, literals) == {
+        "object": "<str>",
+        "choices": [{"index": "<int>", "message": {"role": "<str>", "content": "<str>"}}],
+        "usage": {"total_tokens": "<int>"},
+        "inputShape": {
+            "messages": "array",
+            "stream": "boolean",
+            "openai_input": {"model": "string"},
+            "_droppedKeys": 2,
+        },
+    }
+
+
+def test_sse_records_safe_events_and_separate_timings() -> None:
+    allowed = frozenset({"choices", "delta", "content"})
+    recorder = Recorder(allowed, {})
+    recorder.register_id("fake-endpoint")
+    lines = [
+        (10, ": keepalive"),
+        (10, "id: hidden"),
+        (10, "retry: 1"),
+        (10, "event: hidden"),
+        (10, 'data: {"choices": ['),
+        (11, 'data: {"delta": {"content": "generated text"}}]}'),
+        (11, ""),
+        (20, "data: arbitrary text"),
+        (20, ""),
+        (30, "data: [DONE]"),
+        (30, ""),
+        (32, "private-field: hidden"),
+    ]
+    capture = Capture(200, "text/event-stream", 8, lines, False, 32)
+    recorder.stream_step("stream", capture, "POST", "/v2/fake-endpoint/openai/v1/chat/completions")
+    fixture = recorder.fixture("openai")
+    (step,) = fixture["steps"]
+    assert step["path"] == "/v2/<id>/openai/v1/chat/completions"
+    assert step["body"] == [
+        {
+            "fields": ["comment", "id", "retry", "event", "data", "data"],
+            "data": {"choices": [{"delta": {"content": "<str>"}}]},
+        },
+        {"fields": ["data"], "data": "<non-json>"},
+        {"fields": ["data"], "data": "[DONE]"},
+        {"fields": ["<unknown>"], "terminated": False},
+    ]
+    assert step["timings"] == {"requestMs": 32, "headersMs": 8, "lineMs": [ms for ms, _ in lines]}
+    redact_check(fixture)
+
+
+def test_stream_step_records_json_error_body() -> None:
+    recorder = Recorder(frozenset({"error", "message"}), {})
+    capture = Capture(400, "application/json", 5, [(5, '{"error":{"message":"detail"}}')], False, 5)
+    recorder.stream_step("stream", capture, "POST", "/v2/{endpoint_id}/openai/v1/completions")
+    (step,) = recorder.fixture("openai")["steps"]
+    assert step["status"] == 400
+    assert step["body"] == {"error": {"message": "<str>"}}
+
+
+@pytest.mark.parametrize(
+    ("route", "kept"),
+    [
+        ("/v1/chat/completions", True),
+        ("/v1/models", True),
+        ("chat/completions", True),
+        ("api.example.com/v1/models", False),
+        ("/v1/models?key=abc", False),
+        ("/V1/Models", False),
+    ],
+)
+def test_normalize_keeps_only_path_like_openai_routes(route: str, kept: bool) -> None:
+    allowed = frozenset({"openaiRoute", "model"})
+    body = normalize({"openaiRoute": route, "model": route}, allowed, {})
+    assert body == {"openaiRoute": route if kept else "<str>", "model": "<str>"}

@@ -26,12 +26,12 @@ def test_supported_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_unsupported_strict_raises_501() -> None:
     with pytest.raises(ProblemError) as exc:
-        check_feature("jobs.stream", strict=True)
+        check_feature("jobs.status-sync", strict=True)
     assert exc.value.status == 501
     assert exc.value.title == "Not Implemented"
     assert exc.value.code == "emulator_unsupported"
     assert exc.value.detail == (
-        f"The emulator does not support {get_feature('jobs.stream').description} yet. "
+        f"The emulator does not support {get_feature('jobs.status-sync').description} yet. "
         "See the compatibility matrix in the README."
     )
 

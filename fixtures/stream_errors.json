@@ -1,0 +1,418 @@
+{
+  "observations": {
+    "non-generator stream read": {
+      "completedBeforeRead": true
+    },
+    "stream TTL trial": {
+      "submitted": true
+    },
+    "stream ordinals by read": {
+      "after ttl reader A read 1": [],
+      "before ttl reader A read 1": [
+        0
+      ],
+      "other endpoint reader A read 1": null,
+      "plain job reader A read 1": [],
+      "unknown job reader A read 1": null
+    }
+  },
+  "observedOn": "2026-12-06",
+  "scenario": "stream_errors",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 307,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201,
+      "timings": {
+        "requestMs": 306
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1227,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 920
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Bad Request"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 88836,
+      "label": "unknown job reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<str>",
+      "status": 400,
+      "timings": {
+        "requestMs": 92
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 88957,
+      "label": "run short ttl",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200,
+      "timings": {
+        "requestMs": 121
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 89063,
+      "label": "short ttl status 1 IN_PROGRESS",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 54,
+        "requestMs": 105
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": [],
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 92059,
+      "label": "short ttl status 2 COMPLETED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 144,
+        "executionTime": 2345,
+        "requestMs": 84
+      }
+    },
+    {
+      "body": {
+        "status": "COMPLETED",
+        "stream": [
+          {
+            "output": {
+              "i": 0,
+              "marker": "short ttl"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 92208,
+      "label": "before ttl reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 148
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": [],
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 104346,
+      "label": "status after ttl",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 144,
+        "executionTime": 2345,
+        "requestMs": 133
+      }
+    },
+    {
+      "body": {
+        "status": "COMPLETED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 104470,
+      "label": "after ttl reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 123
+      }
+    },
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {},
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 104846,
+      "label": "create plain template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201,
+      "timings": {
+        "requestMs": 375
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 105651,
+      "label": "create plain endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 805
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 176249,
+      "label": "run plain echo",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200,
+      "timings": {
+        "requestMs": 113
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 176341,
+      "label": "plain echo status 1 IN_PROGRESS",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 57,
+        "requestMs": 91
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": {
+          "value": "<str>"
+        },
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 176943,
+      "label": "plain echo status 2 COMPLETED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 144,
+        "executionTime": 219,
+        "requestMs": 98
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 177047,
+      "label": "other endpoint reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 404,
+      "timings": {
+        "requestMs": 103
+      }
+    },
+    {
+      "body": {
+        "status": "COMPLETED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 177137,
+      "label": "plain job reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 89
+      }
+    }
+  ]
+}

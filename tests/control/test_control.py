@@ -86,6 +86,8 @@ def test_default_behavior_applies_to_new_jobs(rig: Rig) -> None:
         "outcome": "COMPLETED",
         "output": {"scripted": True},
         "error": None,
+        "stream": None,
+        "returnAggregateStream": False,
     }
     job_id = rig.run()
     assert rig.status(job_id) == {"id": job_id, "status": "IN_PROGRESS", "delayTime": 0}
@@ -105,6 +107,24 @@ def test_queued_behaviors_bind_in_submission_order(rig: Rig) -> None:
     assert [rig.status(job_id)["output"] for job_id in ids] == ["first", "second", "default"]
 
 
+def test_stream_behavior_round_trips(rig: Rig) -> None:
+    behavior = {"executionMs": 300, "stream": ["a", {"b": 1}], "returnAggregateStream": True}
+    response = rig.put_default(behavior)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "queueDelayMs": 0,
+        "executionMs": 300,
+        "outcome": "COMPLETED",
+        "output": None,
+        "error": None,
+        "stream": ["a", {"b": 1}],
+        "returnAggregateStream": True,
+    }
+    job_id = rig.run()
+    rig.control.post(f"{V1}/clock/advance", json={"ms": 300})
+    assert rig.status(job_id)["output"] == ["a", {"b": 1}]
+
+
 def test_queued_behaviors_must_be_a_non_empty_list(rig: Rig) -> None:
     url = f"{V1}/endpoints/{rig.endpoint_id}/behaviors"
     for body in ([], {"output": 1}, [{"nope": 1}], [1]):
@@ -112,7 +132,14 @@ def test_queued_behaviors_must_be_a_non_empty_list(rig: Rig) -> None:
 
 
 def test_invalid_behavior_422_stores_nothing(rig: Rig) -> None:
-    for body in ({"outcome": "NOPE"}, {"executionMs": -1}, {"executionMs": 1.5}, {"extra": 1}, []):
+    for body in (
+        {"outcome": "NOPE"},
+        {"executionMs": -1},
+        {"executionMs": 1.5},
+        {"extra": 1},
+        [],
+        {"stream": [1], "output": 1},
+    ):
         assert_problem(rig.put_default(body), 422, "Unprocessable Entity")
     job_id = rig.run({"input": "echo"})
     assert rig.status(job_id)["output"] == "echo"

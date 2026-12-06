@@ -1,0 +1,1841 @@
+{
+  "observations": {
+    "chat bare auth health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat disconnect after 1 s health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat disconnect after 5 s health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat disconnect health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat missing messages health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 0,
+        "failed": 1,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat paused endpoint health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 0,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat stream false health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat stream omitted health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": -1,
+        "running": 1
+      }
+    },
+    "chat stream true health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat unknown endpoint health delta": {
+      "afterHttpStatus": 404,
+      "beforeHttpStatus": 404
+    },
+    "chat unknown model health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 0,
+        "failed": 1,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "chat without auth health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 0,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "completions health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    },
+    "models health delta": {
+      "afterHttpStatus": 200,
+      "beforeHttpStatus": 200,
+      "jobs": {
+        "completed": 1,
+        "failed": 0,
+        "inProgress": 0,
+        "inQueue": 0,
+        "retried": 0
+      },
+      "workers": {
+        "idle": 0,
+        "running": 0
+      }
+    }
+  },
+  "observedOn": "2026-12-06",
+  "scenario": "openai_vllm",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 385,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201,
+      "timings": {
+        "requestMs": 384
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "gpu": {
+          "allowedCudaVersions": [],
+          "count": "<int>",
+          "minCudaVersion": "<str>",
+          "pools": [
+            "<str>"
+          ]
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1220,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 835
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 98823,
+      "label": "chat stream omitted health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 112
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 8,
+        "choices": [
+          {
+            "_droppedKeys": 4,
+            "finish_reason": "<str>",
+            "index": "<int>",
+            "message": {
+              "_droppedKeys": 5,
+              "content": "<str>",
+              "role": "<str>"
+            }
+          }
+        ],
+        "created": "<int>",
+        "id": "<str>",
+        "model": "<str>",
+        "object": "<str>",
+        "usage": {
+          "_droppedKeys": 2,
+          "completion_tokens": "<int>",
+          "prompt_tokens": "<int>",
+          "total_tokens": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "cutShort": false,
+      "elapsedMs": 99121,
+      "label": "chat stream omitted",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 200,
+      "timings": {
+        "headersMs": 298,
+        "lineMs": [
+          298
+        ],
+        "requestMs": 298
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 99226,
+      "label": "chat stream omitted health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 104
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 99332,
+      "label": "chat stream false health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 106
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 8,
+        "choices": [
+          {
+            "_droppedKeys": 4,
+            "finish_reason": "<str>",
+            "index": "<int>",
+            "message": {
+              "_droppedKeys": 5,
+              "content": "<str>",
+              "role": "<str>"
+            }
+          }
+        ],
+        "created": "<int>",
+        "id": "<str>",
+        "model": "<str>",
+        "object": "<str>",
+        "usage": {
+          "_droppedKeys": 2,
+          "completion_tokens": "<int>",
+          "prompt_tokens": "<int>",
+          "total_tokens": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "cutShort": false,
+      "elapsedMs": 104240,
+      "label": "chat stream false",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 200,
+      "timings": {
+        "headersMs": 4908,
+        "lineMs": [
+          4908
+        ],
+        "requestMs": 4908
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 104347,
+      "label": "chat stream false health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 106
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 104444,
+      "label": "chat stream true health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 97
+      }
+    },
+    {
+      "body": [
+        {
+          "data": {
+            "_droppedKeys": 2,
+            "choices": [
+              {
+                "_droppedKeys": 1,
+                "delta": {
+                  "content": "<str>",
+                  "role": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "_droppedKeys": 2,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": {
+            "_droppedKeys": 1,
+            "choices": [
+              {
+                "_droppedKeys": 3,
+                "delta": {
+                  "content": "<str>"
+                },
+                "finish_reason": "<str>",
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        },
+        {
+          "data": "[DONE]",
+          "fields": [
+            "data"
+          ]
+        }
+      ],
+      "contentType": "text/event-stream",
+      "cutShort": false,
+      "elapsedMs": 104856,
+      "label": "chat stream true",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 200,
+      "timings": {
+        "headersMs": 103,
+        "lineMs": [
+          219,
+          219,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412,
+          412
+        ],
+        "requestMs": 412
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 104982,
+      "label": "chat stream true health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 125
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 105120,
+      "label": "completions health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 137
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 5,
+        "choices": [
+          {
+            "_droppedKeys": 6,
+            "finish_reason": "<str>",
+            "index": "<int>",
+            "text": "<str>"
+          }
+        ],
+        "created": "<int>",
+        "id": "<str>",
+        "model": "<str>",
+        "object": "<str>",
+        "usage": {
+          "_droppedKeys": 2,
+          "completion_tokens": "<int>",
+          "prompt_tokens": "<int>",
+          "total_tokens": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "cutShort": false,
+      "elapsedMs": 109871,
+      "label": "completions",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/completions",
+      "status": 200,
+      "timings": {
+        "headersMs": 4751,
+        "lineMs": [
+          4751
+        ],
+        "requestMs": 4751
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 109985,
+      "label": "completions health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 113
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 110085,
+      "label": "models health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 100
+      }
+    },
+    {
+      "body": {
+        "data": [
+          {
+            "_droppedKeys": 4,
+            "created": "<int>",
+            "id": "<str>",
+            "object": "<str>",
+            "owned_by": "<str>"
+          }
+        ],
+        "object": "<str>"
+      },
+      "contentType": "application/json",
+      "cutShort": false,
+      "elapsedMs": 110295,
+      "label": "models",
+      "method": "GET",
+      "path": "/v2/<id>/openai/v1/models",
+      "status": 200,
+      "timings": {
+        "headersMs": 210,
+        "lineMs": [
+          210
+        ],
+        "requestMs": 210
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 110402,
+      "label": "models health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 106
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 110504,
+      "label": "chat bare auth health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 102
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 8,
+        "choices": [
+          {
+            "_droppedKeys": 4,
+            "finish_reason": "<str>",
+            "index": "<int>",
+            "message": {
+              "_droppedKeys": 5,
+              "content": "<str>",
+              "role": "<str>"
+            }
+          }
+        ],
+        "created": "<int>",
+        "id": "<str>",
+        "model": "<str>",
+        "object": "<str>",
+        "usage": {
+          "_droppedKeys": 2,
+          "completion_tokens": "<int>",
+          "prompt_tokens": "<int>",
+          "total_tokens": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "cutShort": false,
+      "elapsedMs": 110813,
+      "label": "chat bare auth",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 200,
+      "timings": {
+        "headersMs": 288,
+        "lineMs": [
+          309
+        ],
+        "requestMs": 309
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 110912,
+      "label": "chat bare auth health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 99
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 111025,
+      "label": "chat without auth health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 112
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Unauthorized"
+      },
+      "contentType": "application/problem+json",
+      "cutShort": false,
+      "elapsedMs": 111114,
+      "label": "chat without auth",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 401,
+      "timings": {
+        "headersMs": 89,
+        "lineMs": [
+          89
+        ],
+        "requestMs": 89
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 111222,
+      "label": "chat without auth health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 107
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 111342,
+      "label": "chat unknown model health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 119
+      }
+    },
+    {
+      "body": "<non-json>",
+      "contentType": "text/html",
+      "cutShort": false,
+      "elapsedMs": 115849,
+      "label": "chat unknown model",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 502,
+      "timings": {
+        "headersMs": 4506,
+        "lineMs": [
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4506,
+          4507
+        ],
+        "requestMs": 4507
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 115956,
+      "label": "chat unknown model health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 107
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 116064,
+      "label": "chat missing messages health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 108
+      }
+    },
+    {
+      "body": "<non-json>",
+      "contentType": "text/html",
+      "cutShort": false,
+      "elapsedMs": 116269,
+      "label": "chat missing messages",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 502,
+      "timings": {
+        "headersMs": 204,
+        "lineMs": [
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204,
+          204
+        ],
+        "requestMs": 204
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 116385,
+      "label": "chat missing messages health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 116
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 116489,
+      "label": "chat disconnect health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 103
+      }
+    },
+    {
+      "body": [
+        {
+          "data": {
+            "_droppedKeys": 2,
+            "choices": [
+              {
+                "_droppedKeys": 1,
+                "delta": {
+                  "content": "<str>",
+                  "role": "<str>"
+                },
+                "finish_reason": null,
+                "index": "<int>"
+              }
+            ],
+            "created": "<int>",
+            "id": "<str>",
+            "model": "<str>",
+            "object": "<str>"
+          },
+          "fields": [
+            "data"
+          ]
+        }
+      ],
+      "contentType": "text/event-stream",
+      "cutShort": true,
+      "elapsedMs": 121381,
+      "label": "chat disconnect",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 200,
+      "timings": {
+        "headersMs": 100,
+        "lineMs": [
+          4891,
+          4891
+        ],
+        "requestMs": 4892
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 121561,
+      "label": "chat disconnect health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 180
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 122677,
+      "label": "chat disconnect after 1 s health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 114
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 126793,
+      "label": "chat disconnect after 5 s health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 112
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 126961,
+      "label": "chat unknown endpoint health before",
+      "method": "GET",
+      "path": "/v2/<str>/health",
+      "status": 404,
+      "timings": {
+        "requestMs": 167
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "cutShort": false,
+      "elapsedMs": 127052,
+      "label": "chat unknown endpoint",
+      "method": "POST",
+      "path": "/v2/<str>/openai/v1/chat/completions",
+      "status": 404,
+      "timings": {
+        "headersMs": 90,
+        "lineMs": [
+          91
+        ],
+        "requestMs": 91
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 127137,
+      "label": "chat unknown endpoint health after",
+      "method": "GET",
+      "path": "/v2/<str>/health",
+      "status": 404,
+      "timings": {
+        "requestMs": 85
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "gpu": {
+          "allowedCudaVersions": [],
+          "count": "<int>",
+          "minCudaVersion": "<str>",
+          "pools": [
+            "<str>"
+          ]
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 128089,
+      "label": "create paused endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 951
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 128280,
+      "label": "chat paused endpoint health before",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 191
+      }
+    },
+    {
+      "body": {
+        "code": "ENDPOINT_PAUSED",
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Conflict"
+      },
+      "contentType": "application/problem+json",
+      "cutShort": false,
+      "elapsedMs": 128366,
+      "label": "chat paused endpoint",
+      "method": "POST",
+      "path": "/v2/<id>/openai/v1/chat/completions",
+      "status": 409,
+      "timings": {
+        "headersMs": 86,
+        "lineMs": [
+          86
+        ],
+        "requestMs": 86
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 128503,
+      "label": "chat paused endpoint health after",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 137
+      }
+    }
+  ]
+}

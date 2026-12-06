@@ -4,7 +4,14 @@ import pytest
 from pydantic import ValidationError
 
 from serverless_emulator.ids import new_job_id
-from serverless_emulator.jobs.model import TERMINAL, Behavior, Job, JobStatus, status_body
+from serverless_emulator.jobs.model import (
+    DEFAULT_FAILED_ERROR,
+    TERMINAL,
+    Behavior,
+    Job,
+    JobStatus,
+    status_body,
+)
 
 
 def _job(status: JobStatus, **overrides: object) -> Job:
@@ -59,6 +66,10 @@ def test_terminal_set() -> None:
         {"output": [1, [float("nan")]]},
         {"output": [float("inf")]},
         {"output": {"a": {"b": [float("-inf")]}}},
+        {"stream": [1, float("nan")]},
+        {"stream": [1], "output": 1},
+        {"stream": {"a": 1}},
+        {"returnAggregateStream": "yes"},
     ],
 )
 def test_behavior_rejects_unknown_fields_and_bad_ms(raw: dict) -> None:
@@ -102,9 +113,17 @@ def test_status_body_completed_null_output() -> None:
     assert set(body) == {"id", "status", "delayTime", "executionTime", "output"}
 
 
-def test_status_body_failed_has_no_error() -> None:
+def test_status_body_failed_carries_error() -> None:
     body = status_body(_job(JobStatus.FAILED, started_ms=130, ended_ms=180, error="boom"))
-    assert body == {"id": "j1", "status": "FAILED", "delayTime": 30, "executionTime": 50}
+    assert body == {
+        "id": "j1",
+        "status": "FAILED",
+        "delayTime": 30,
+        "executionTime": 50,
+        "error": "boom",
+    }
+    unscripted = status_body(_job(JobStatus.FAILED, started_ms=130, ended_ms=180))
+    assert unscripted["error"] == DEFAULT_FAILED_ERROR
 
 
 def test_status_body_timed_out() -> None:
@@ -120,3 +139,26 @@ def test_status_body_cancelled_before_start() -> None:
 def test_status_body_cancelled_after_start() -> None:
     body = status_body(_job(JobStatus.CANCELLED, started_ms=130, ended_ms=160))
     assert body == {"id": "j1", "status": "CANCELLED", "delayTime": 30, "executionTime": 30}
+
+
+def test_stream_behavior_derives_its_final_output() -> None:
+    assert Behavior().stream is None
+    assert Behavior(output=3).final_output() == 3
+    assert Behavior(stream=[1, {"a": 2}]).final_output() == []
+    assert Behavior(stream=[1, {"a": 2}], returnAggregateStream=True).final_output() == [
+        1,
+        {"a": 2},
+    ]
+    assert Behavior(stream=[]).final_output() == []  # a streaming job with no yields
+
+
+def test_scripted_worker_reports_the_yields() -> None:
+    from serverless_emulator.jobs.worker import ExecutionInput, ScriptedWorker
+
+    def run(behavior: Behavior):
+        return ScriptedWorker().execute(ExecutionInput("j", "e", 1, behavior))
+
+    plain = run(Behavior(output="x"))
+    assert (plain.stream, plain.output) == (None, "x")
+    streaming = run(Behavior(stream=["a", "b"], returnAggregateStream=True, executionMs=4))
+    assert (streaming.stream, streaming.output) == (("a", "b"), ["a", "b"])

@@ -17,7 +17,14 @@ from conformance.run import (
     run_scenario,
     write_cleanup_report,
 )
-from conformance.scenarios import SCENARIOS, Recorder, Scenario, ScenarioContext, _Run
+from conformance.scenarios import (
+    SCENARIOS,
+    Recorder,
+    Scenario,
+    ScenarioContext,
+    _Run,
+    stream_retry_summary,
+)
 from conformance.targets import Api, EmulatorTarget, Target
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
@@ -394,3 +401,13 @@ def test_management_scenarios_run_offline(
     assert result.fixture["scenario"] == name
     assert result.fixture["steps"]
     redact_check(result.fixture)
+
+
+def test_stream_retry_summary_counts_the_read_right_after_retry() -> None:
+    # The live run: the first attempt streamed 0 and 1, the read right after /retry
+    # waited for the new attempt's chunk 0, and the retry reads then saw chunk 1.
+    summary = stream_retry_summary([0, 1], 200, True, [0], [1])
+    assert summary["retryAttemptOrdinals"] == [0, 1]
+    assert summary["retryReadStartedAtZero"] is True
+    assert summary["immediateOrdinalOverlap"] == [0]
+    assert stream_retry_summary([0, 1], 200, False, [], [])["retryAttemptOrdinals"] is None

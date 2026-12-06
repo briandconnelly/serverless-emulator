@@ -39,6 +39,10 @@ RUNSYNC_RETENTION_MS = 60_000
 # attempt started about 22 s and 27 s after the previous attempt failed); an observed
 # value, not a documented contract.
 TIMED_OUT_SLOT_HOLD_MS = 25_000
+# A /stream read with nothing to return waits for the next chunk or the job's end, at most
+# this long, then answers an empty stream. Observed live (`stream_lifecycle: queued reader A
+# read 1` answered after about 10 s); an observed value, not a documented contract.
+STREAM_READ_WAIT_MS = 10_000
 DRIVER_JOIN_S = 5.0
 DRIVER_THREAD_NAME = "scheduler-driver"
 
@@ -48,7 +52,8 @@ class JobUnknown(Exception):
 
 
 class JobGone(Exception):
-    """The id was issued on this endpoint and the job has since been removed."""
+    """The id was issued on this endpoint and the job has since been removed, or (for
+    `/stream` only) it was issued on another endpoint."""
 
 
 class NotRetryable(Exception):
@@ -72,15 +77,21 @@ class EmulatorShuttingDown(Exception):
 
 
 class _Kind(IntEnum):
-    """Timer kinds; the value is the order at one instant."""
+    """Timer kinds; the value is the order at one instant.
 
-    FINISH = 0
-    TIMEOUT = 1
-    WAIT_EXPIRY = 2
-    TTL = 3
-    READY = 4
-    RETENTION = 5
-    RELEASE = 6  # frees the slot a timed-out attempt still holds
+    CHUNK comes first: a reader woken by an attempt's last yield claims it while the job is
+    still IN_PROGRESS, before FINISH ends it, as observed live (`stream_lifecycle:
+    lifecycle reader B read 2`, then `lifecycle status 4` COMPLETED).
+    """
+
+    CHUNK = 0
+    FINISH = 1
+    TIMEOUT = 2
+    WAIT_EXPIRY = 3
+    TTL = 4
+    READY = 5
+    RETENTION = 6
+    RELEASE = 7  # frees the slot a timed-out attempt still holds
 
 
 class _Timer(NamedTuple):
@@ -90,6 +101,10 @@ class _Timer(NamedTuple):
     job_id: str
     attempt: int
     waiter_id: int  # 0 for timers that are not WAIT_EXPIRY
+    chunk: int = 0  # the yield's index, for CHUNK timers
+
+
+WaiterKind = Literal["runsync", "stream", "openai"]
 
 
 @dataclass
@@ -97,6 +112,12 @@ class _Waiter:
     job_id: str
     loop: asyncio.AbstractEventLoop
     future: asyncio.Future
+    # runsync: resolved with the terminal status body. stream: resolved with a /stream body
+    # holding the chunks it claimed, when a chunk arrives, the job ends, or its wait expires.
+    # openai: resolved with the chunks yielded past `position`, when there are any or the
+    # job ends; it claims nothing, so /stream readers are unaffected.
+    kind: WaiterKind = "runsync"
+    position: int = 0
 
 
 def _resolve(future: asyncio.Future, value: object) -> None:
@@ -155,6 +176,11 @@ class Scheduler:
         # timer.
         self._draining: dict[str, set[tuple[str, int]]] = {}
         self._executions: dict[str, Execution] = {}  # the running attempt's outcome
+        # The current attempt's yields so far, and those no /stream reader has claimed yet.
+        self._yielded: dict[str, list[object]] = {}
+        # Unread chunks are kept as positions in the yields, in order, so a claim that
+        # comes back from a reader who left returns to its place, whatever the order.
+        self._unread: dict[str, list[int]] = {}
         self._status_reads: dict[str, int] = {}
         self._retry_overrides: dict[str, Behavior] = {}
         self._counters: dict[str, dict[str, int]] = {}  # lifetime completed/failed/retried
@@ -196,6 +222,52 @@ class Scheduler:
             self._finish_op(now)
             return future
 
+    def read_stream(
+        self, endpoint_id: str, job_id: str, loop: asyncio.AbstractEventLoop
+    ) -> "asyncio.Future[dict | None]":
+        """A `/stream` read: the chunks no reader has claimed yet, with the job's status.
+
+        Answers as soon as there is a chunk to claim or the job is terminal; otherwise waits
+        for either, at most STREAM_READ_WAIT_MS, then answers an empty stream. Resolves to
+        None if the job is removed meanwhile. A job issued on another endpoint is JobGone
+        (404, probed for /stream), not JobUnknown.
+        """
+        with self._cond:
+            now = self._begin()
+            job = self._lookup(endpoint_id, job_id, foreign_is_gone=True)
+            future: asyncio.Future[dict | None] = loop.create_future()
+            claimed = self._claim_unread(job)
+            if claimed or job.status in TERMINAL:
+                self._deliver(loop, future, job, claimed)
+            else:
+                waiter_id = next(self._waiter_ids)
+                self._waiters[waiter_id] = _Waiter(job.id, loop, future, kind="stream")
+                self._waiters_by_job.setdefault(job.id, set()).add(waiter_id)
+                self._push(now + STREAM_READ_WAIT_MS, _Kind.WAIT_EXPIRY, job, waiter_id)
+                future.add_done_callback(lambda done: self._drop_waiter(waiter_id, done))
+            self._finish_op(now)
+            return future
+
+    def watch_chunks(
+        self, endpoint_id: str, job_id: str, position: int, loop: asyncio.AbstractEventLoop
+    ) -> "asyncio.Future[dict | None]":
+        """The OpenAI relay's read: `{"status", "chunks"}` with the chunks yielded past
+        `position`, as soon as there are any or the job is terminal. There is no deadline
+        (the job's own timeout and ttl end it). Resolves to None if the job is removed."""
+        with self._cond:
+            now = self._begin()
+            job = self._lookup(endpoint_id, job_id)
+            future: asyncio.Future[dict | None] = loop.create_future()
+            if not self._answer_watch(job, position, loop, future):
+                waiter_id = next(self._waiter_ids)
+                self._waiters[waiter_id] = _Waiter(
+                    job.id, loop, future, kind="openai", position=position
+                )
+                self._waiters_by_job.setdefault(job.id, set()).add(waiter_id)
+                future.add_done_callback(lambda done: self._drop_waiter(waiter_id, done))
+            self._finish_op(now)
+            return future
+
     def status(self, endpoint_id: str, job_id: str) -> dict:
         with self._cond:
             now = self._begin_read()
@@ -230,6 +302,10 @@ class Scheduler:
             job.behavior = behavior
             job.output = None
             job.error = None
+            # The new attempt streams afresh (`stream_failure_retry`); unread chunks of the
+            # old one are dropped (assumed: live, the old attempt had been read to the end).
+            self._yielded.pop(job_id, None)
+            self._unread.pop(job_id, None)
             # status_body derives timing from these; a retried job must show none.
             job.started_ms = None
             job.ended_ms = None
@@ -312,14 +388,28 @@ class Scheduler:
             self._cond.notify_all()
             return target
 
+    def advance_if_waiting(self) -> bool:
+        """Advance to the next due timer if a waiter is registered, in one critical section,
+        so the clock never moves after the last waiter is answered. Returns whether it
+        moved. For drivers that run the manual clock while a request waits."""
+        with self._cond:
+            due = self.next_due_ms()
+            if not self._waiters or due is None:
+                return False
+            self.advance(max(due - self._clock.now_ms(), 0))
+            return True
+
     def next_due_ms(self) -> int | None:
         with self._cond:
             self._prune()
             return self._timers[0].due_ms if self._timers else None
 
-    def pending_waiters(self) -> int:
+    def pending_waiters(self, kind: WaiterKind | None = None) -> int:
+        """Waiters registered now, of one kind or all."""
         with self._cond:
-            return len(self._waiters)
+            if kind is None:
+                return len(self._waiters)
+            return sum(waiter.kind == kind for waiter in self._waiters.values())
 
     def snapshot(self, endpoint_id: str) -> list[dict]:
         with self._cond:
@@ -387,8 +477,8 @@ class Scheduler:
         self._seq += 1
         return self._seq
 
-    def _push(self, due_ms: int, kind: _Kind, job: Job, waiter_id: int = 0) -> None:
-        timer = _Timer(due_ms, kind, self._next_seq(), job.id, job.attempt, waiter_id)
+    def _push(self, due_ms: int, kind: _Kind, job: Job, waiter_id: int = 0, chunk: int = 0) -> None:
+        timer = _Timer(due_ms, kind, self._next_seq(), job.id, job.attempt, waiter_id, chunk)
         heapq.heappush(self._timers, timer)
 
     def _drain_key(self, timer: _Timer) -> tuple[str, tuple[str, int]] | None:
@@ -410,7 +500,7 @@ class Scheduler:
         job = self._jobs.get(timer.job_id)
         if job is None or job.removed_ms is not None or job.attempt != timer.attempt:
             return False
-        if timer.kind in (_Kind.FINISH, _Kind.TIMEOUT):
+        if timer.kind in (_Kind.CHUNK, _Kind.FINISH, _Kind.TIMEOUT):
             return job.status is JobStatus.IN_PROGRESS
         if timer.kind is _Kind.READY:
             return job.status is JobStatus.IN_QUEUE
@@ -441,7 +531,12 @@ class Scheduler:
         at = timer.due_ms
         if timer.kind is _Kind.WAIT_EXPIRY:
             job = self._jobs[timer.job_id]
-            self._release(timer.waiter_id, status_body(job))
+            waiter = self._waiters[timer.waiter_id]
+            if waiter.kind == "stream":
+                self._detach(timer.waiter_id)
+                self._deliver(waiter.loop, waiter.future, job, [])
+            else:
+                self._release(timer.waiter_id, status_body(job))
             return
         if timer.kind is _Kind.RELEASE:
             drained = self._drain_key(timer)
@@ -451,7 +546,15 @@ class Scheduler:
             self._claim(endpoint_id, at)
             return
         job = self._jobs[timer.job_id]
-        if timer.kind is _Kind.FINISH:
+        if timer.kind is _Kind.CHUNK:
+            execution = self._executions[job.id]
+            assert execution.stream is not None  # CHUNK timers exist only for streams
+            chunk = copy.deepcopy(execution.stream[timer.chunk])
+            yielded = self._yielded.setdefault(job.id, [])
+            yielded.append(chunk)
+            self._unread.setdefault(job.id, []).append(len(yielded) - 1)
+            self._wake_readers(job)
+        elif timer.kind is _Kind.FINISH:
             execution = self._executions[job.id]
             status = JobStatus(execution.outcome)
             self._end(job, status, at, output=execution.output, error=execution.error)
@@ -553,6 +656,15 @@ class Scheduler:
         )
         execution = self._worker.execute(work)
         self._executions[job.id] = execution
+        if execution.stream is not None:
+            # Yield k of n is due at start + (k + 1)/n of the execution, the last as it ends;
+            # a failing stream fails one interval after its last yield, so its n yields
+            # take n + 1 intervals (`stream_failure_retry: first attempt status 2`).
+            count = len(execution.stream)
+            intervals = count + (execution.outcome is JobStatus.FAILED)
+            for index in range(count):
+                due = at + round((index + 1) * execution.duration_ms / intervals)
+                self._push(due, _Kind.CHUNK, job, chunk=index)
         self._push(at + execution.duration_ms, _Kind.FINISH, job)
         self._push(at + job.timeout_ms, _Kind.TIMEOUT, job)
 
@@ -581,6 +693,7 @@ class Scheduler:
             counters["failed"] += 1
         retention = RUNSYNC_RETENTION_MS if job.sync else RUN_RETENTION_MS
         self._push(at + retention, _Kind.RETENTION, job)
+        self._wake_readers(job)
         self._release_job_waiters(job.id, status_body(job))
         if was_running and hold_ms > 0:
             self._running.get(job.endpoint_id, set()).discard(job.id)
@@ -594,6 +707,8 @@ class Scheduler:
         job.removed_ms = at
         job.removed_reason = reason
         self._retry_overrides.pop(job.id, None)
+        self._yielded.pop(job.id, None)
+        self._unread.pop(job.id, None)
         self._release_job_waiters(job.id, None)
         if job.status is JobStatus.IN_PROGRESS:
             self._free_slot(job, at)
@@ -609,6 +724,8 @@ class Scheduler:
         for job_id in self._by_endpoint.pop(endpoint_id, []):
             self._jobs.pop(job_id, None)
             self._executions.pop(job_id, None)
+            self._yielded.pop(job_id, None)
+            self._unread.pop(job_id, None)
             self._status_reads.pop(job_id, None)
             self._retry_overrides.pop(job_id, None)
             self._release_job_waiters(job_id, None)
@@ -618,8 +735,11 @@ class Scheduler:
         self._counters.pop(endpoint_id, None)
         self._behaviors.forget_endpoint(endpoint_id)
 
-    def _lookup(self, endpoint_id: str, job_id: str) -> Job:
-        if self._issued.get(job_id) != endpoint_id:
+    def _lookup(self, endpoint_id: str, job_id: str, *, foreign_is_gone: bool = False) -> Job:
+        issued_on = self._issued.get(job_id)
+        if issued_on != endpoint_id:
+            if foreign_is_gone and issued_on is not None:
+                raise JobGone(job_id)
             raise JobUnknown(job_id)
         job = self._jobs.get(job_id)
         if job is None or job.removed_ms is not None:
@@ -656,10 +776,93 @@ class Scheduler:
             "removed": removed,
         }
 
+    # --- stream reads ---------------------------------------------------------------
+
+    def _claim_unread(self, job: Job) -> list[int]:
+        """Take every unread chunk's position, oldest first."""
+        unread = self._unread.get(job.id)
+        if not unread:
+            return []
+        claimed = list(unread)
+        unread.clear()
+        return claimed
+
+    def _answer_watch(
+        self, job: Job, position: int, loop: asyncio.AbstractEventLoop, future: asyncio.Future
+    ) -> bool:
+        """Resolve an OpenAI watch if it has chunks past `position` or the job is terminal."""
+        fresh = self._yielded.get(job.id, [])[position:]
+        if not fresh and job.status not in TERMINAL:
+            return False
+        body = {"status": job.status.value, "chunks": fresh}
+        try:
+            loop.call_soon_threadsafe(_resolve, future, body)
+        except RuntimeError:
+            pass  # the watcher's loop is closed; nothing claims, so nothing is lost
+        return True
+
+    def _wake_readers(self, job: Job) -> None:
+        """Answer waiting /stream readers, oldest first: each claims what is unread, and on
+        a terminal job every reader answers (later ones with an empty stream). OpenAI
+        watchers answer whenever they have chunks to read or the job is terminal."""
+        terminal = job.status in TERMINAL
+        for waiter_id in sorted(self._waiters_by_job.get(job.id, ())):
+            waiter = self._waiters.get(waiter_id)
+            if waiter is None:
+                continue  # answered by a nested wake-up (a claim returned by _unclaim)
+            if waiter.kind == "openai":
+                if self._answer_watch(job, waiter.position, waiter.loop, waiter.future):
+                    self._detach(waiter_id)
+                continue
+            if waiter.kind != "stream":
+                continue
+            claimed = self._claim_unread(job)
+            if claimed or terminal:
+                self._detach(waiter_id)
+                self._deliver(waiter.loop, waiter.future, job, claimed)
+
+    def _deliver(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        future: asyncio.Future,
+        job: Job,
+        claimed: list[int],
+    ) -> None:
+        """Resolve a /stream read on its loop. If the reader is gone by then, its claim goes
+        back among the unread chunks in yield order, so a disconnect never loses a chunk."""
+        yielded = self._yielded.get(job.id, [])
+        body = {"status": job.status.value, "stream": [{"output": yielded[i]} for i in claimed]}
+        attempt = job.attempt
+
+        def resolve() -> None:
+            if not future.done():
+                future.set_result(body)
+            elif claimed:
+                self._unclaim(job.id, attempt, claimed)
+
+        try:
+            loop.call_soon_threadsafe(resolve)
+        except RuntimeError:
+            # The reader's loop is closed: nobody will read the claim, so return it now.
+            self._unclaim(job.id, attempt, claimed)
+
+    def _unclaim(self, job_id: str, attempt: int, claimed: list[int]) -> None:
+        with self._cond:
+            job = self._jobs.get(job_id)
+            if job is None or job.removed_ms is not None or job.attempt != attempt:
+                return
+            unread = self._unread.setdefault(job_id, [])
+            unread[:] = sorted({*unread, *claimed})
+            self._wake_readers(job)
+
     # --- waiters --------------------------------------------------------------------
 
     def _release_job_waiters(self, job_id: str, value: dict | None) -> None:
+        """Resolve the job's waiters with `value`; a terminal body goes to runsync waiters
+        only (stream readers were answered by `_wake_readers`), None to every waiter."""
         for waiter_id in list(self._waiters_by_job.get(job_id, ())):
+            if value is not None and self._waiters[waiter_id].kind != "runsync":
+                continue
             self._release(waiter_id, value)
 
     def _release(self, waiter_id: int, value: dict | BaseException | None) -> None:

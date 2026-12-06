@@ -4,9 +4,10 @@ Test code that uses [Runpod Serverless](https://docs.runpod.io/serverless/overvi
 a Runpod account, GPUs or spend.
 
 serverless-emulator runs locally in Docker and serves Runpod Serverless's REST APIs: the
-management API (templates and queue-based endpoints) and the job API (`run`, `runsync`,
-`status`, `cancel`, `retry`, `purge-queue`, `health`). Point the Runpod SDK or any HTTP
-client at it. No worker image runs: you script what each job does, and the image name is
+management API (templates and queue-based endpoints), the job API (`run`, `runsync`,
+`status`, `stream`, `cancel`, `retry`, `purge-queue`, `health`) and the OpenAI-compatible
+route (`chat/completions`, `completions`, `models`). Point the Runpod SDK or any HTTP client
+at it. No worker image runs: you script what each job does, and the image name is
 just metadata.
 
 This is an independent project, not an official Runpod product.
@@ -112,10 +113,11 @@ A **behavior** says what one job attempt does. Every key is optional:
 ```
 
 `outcome` is `COMPLETED` or `FAILED`; a `FAILED` behavior may carry an `error` string, shown
-in the control API's job records. Each attempt (a new job or a retry) uses, in order: the
+in the job's `FAILED` status and the control API's job records. Each attempt (a new job or a retry) uses, in order: the
 job's retry behavior (retries only), the endpoint's next queued behavior, the endpoint's default behavior, or else
 completes at once and echoes its `input`. A job still running at its execution timeout ends
-`FAILED`, as it does on Runpod.
+`FAILED`, as it does on Runpod. Two more keys script streaming jobs; see
+[Streaming and the OpenAI route](#streaming-and-the-openai-route).
 
 Control API, under `http://localhost:8001/_emulator/v1`:
 
@@ -136,6 +138,31 @@ running. So call it from another thread, wait (bounded) until `GET /clock` shows
 [Testcontainers module](clients/python/README.md#waiting-on-the-manual-clock) shows this
 with the SDK.
 
+## Streaming and the OpenAI route
+
+A behavior with `stream`, a list, makes the job a generator: its chunks arrive evenly over
+`executionMs`, the last as the job ends (a `FAILED` one fails one interval after its last
+chunk). `GET /v2/{id}/stream/{job_id}` returns `{"status", "stream": [{"output": chunk},
+...]}` with the chunks no reader has received yet, waiting up to 10 s for one. The job's
+`output` is `[]`, or every chunk with `"returnAggregateStream": true`.
+
+```json
+{"executionMs": 3000, "stream": ["a", "b", "c"]}
+```
+
+`POST /v2/{id}/openai/v1/chat/completions` and `.../completions`, and `GET .../models`, each
+submit one job with input `{"openai_route": "/v1/...", "openai_input": <request body>}` and
+relay what it yields, as Runpod does:
+
+- Without `"stream": true`, the response is the job's first chunk if the job completed and
+  that chunk is a JSON object; anything else (a plain `output`, a failed job, a string
+  chunk) is a `502` HTML page. So script `{"stream": [<a chat completion object>]}`.
+- With `"stream": true`, string chunks are sent verbatim as SSE text, so script
+  `{"stream": ["data: {...}\n\n", "data: [DONE]\n\n"]}`; an object chunk ends the
+  response with one `data: {"error": ...}` event.
+- Unscripted, a job echoes its input and yields nothing: a non-streaming call gets the `502`
+  and a streaming call a `200` with no events, as a non-generator worker does on Runpod.
+
 ## Configuration
 
 Environment variables, all optional:
@@ -145,7 +172,7 @@ Environment variables, all optional:
 | `EMULATOR_CLOCK` | `real` | `manual`: time moves only through `POST /clock/advance`. `real`: queue delays, execution and timeouts take wall-clock time. |
 | `EMULATOR_API_KEY` | unset | Require this key. Management accepts `Authorization: Bearer <key>`; jobs also accept a bare `Authorization: <key>`. |
 | `EMULATOR_CONTROL_TOKEN` | unset | Require this value in the control API's `X-Emulator-Control-Token` header. |
-| `EMULATOR_STRICT` | on | `0` or `false`: unsupported request features are ignored with an `X-Emulator-Warning` header instead of returning `501`. Load-balanced endpoints, `/stream` and `/status-sync` return `501` regardless. |
+| `EMULATOR_STRICT` | on | `0` or `false`: unsupported request features are ignored with an `X-Emulator-Warning` header instead of returning `501`. Load-balanced endpoints, `/status-sync` and other OpenAI paths return `501` regardless. |
 | `EMULATOR_PUBLIC_URL` | unset | Base of the URLs the emulator returns. Unset: taken from the request's `Host`. |
 | `EMULATOR_SPEC_PATH` | set in the image | Read the OpenAPI document from this file; its digest is still checked. |
 | `EMULATOR_CACHE_DIR` | `~/.cache/serverless-emulator` | Where the verified OpenAPI document is cached when `EMULATOR_SPEC_PATH` is unset. |
@@ -162,7 +189,8 @@ not the documented `TIMED_OUT`. [docs/design.md](docs/design.md) lists every rul
 evidence.
 
 **Not supported:**
-- Load-balanced endpoints, `/stream` and `/status-sync` always return `501`.
+- Load-balanced endpoints, `/status-sync` and OpenAI paths other than `chat/completions`,
+  `completions` and `models` always return `501`.
 - `webhook`, `s3Config` and `policy.lowPriority` return `501` in strict mode.
 - Checks that need Runpod's GPU catalog or your account (for example, whether a GPU type or
   CPU flavor exists) are skipped. Such requests succeed with an `X-Emulator-Warning`
@@ -181,6 +209,10 @@ evidence.
 | `jobs.field.s3Config` | jobs | unsupported |
 | `jobs.field.webhook` | jobs | unsupported |
 | `jobs.health` | jobs | supported |
+| `jobs.openai.chat-completions` | jobs | supported (assumed) |
+| `jobs.openai.completions` | jobs | supported (assumed) |
+| `jobs.openai.models` | jobs | supported (assumed) |
+| `jobs.openai.other` | jobs | unsupported |
 | `jobs.policy.executionTimeout` | jobs | supported (assumed) |
 | `jobs.policy.ttl` | jobs | supported (assumed) |
 | `jobs.purge-queue` | jobs | supported |
@@ -190,7 +222,7 @@ evidence.
 | `jobs.runsync` | jobs | supported |
 | `jobs.status` | jobs | supported |
 | `jobs.status-sync` | jobs | unsupported |
-| `jobs.stream` | jobs | unsupported |
+| `jobs.stream` | jobs | supported (assumed) |
 | `management.endpoints.catalog-ids` | management | ignored |
 | `management.endpoints.create` | management | supported |
 | `management.endpoints.delete` | management | supported |

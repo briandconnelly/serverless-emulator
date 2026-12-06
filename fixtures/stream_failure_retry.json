@@ -1,0 +1,426 @@
+{
+  "observations": {
+    "stream ordinals by read": {
+      "after retry reader A read 1": [
+        0
+      ],
+      "first attempt reader A read 1": [
+        0
+      ],
+      "first attempt reader A read 2": [
+        1
+      ],
+      "first attempt reader A read 3": [],
+      "first attempt terminal reader A read 1": [],
+      "retry attempt reader A read 1": [
+        1
+      ],
+      "retry attempt reader A read 2": [],
+      "retry terminal reader A read 1": []
+    },
+    "stream retry": {
+      "firstAttemptOrdinals": [
+        0,
+        1
+      ],
+      "immediateOrdinalOverlap": [
+        0
+      ],
+      "requeueObserved": true,
+      "retryAttemptOrdinals": [
+        1
+      ],
+      "retryHttpStatus": 200,
+      "retryReadStartedAtZero": false
+    }
+  },
+  "observedOn": "2026-12-06",
+  "scenario": "stream_failure_retry",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 259,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201,
+      "timings": {
+        "requestMs": 258
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1182,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 922
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 48398,
+      "label": "run failure",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200,
+      "timings": {
+        "requestMs": 138
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 0,
+              "marker": "failure"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 50687,
+      "label": "first attempt reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2289
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 50780,
+      "label": "first attempt status 1",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 140,
+        "requestMs": 92
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 1,
+              "marker": "failure"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 52825,
+      "label": "first attempt reader A read 2",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2044
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 52930,
+      "label": "first attempt status 2",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 140,
+        "requestMs": 105
+      }
+    },
+    {
+      "body": {
+        "status": "FAILED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 53310,
+      "label": "first attempt reader A read 3",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 379
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "error": "<str>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "status": "FAILED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 53406,
+      "label": "first attempt status 3",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 140,
+        "executionTime": 4586,
+        "requestMs": 95
+      }
+    },
+    {
+      "body": {
+        "status": "FAILED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 53502,
+      "label": "first attempt terminal reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 95
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 53612,
+      "label": "retry stream job",
+      "method": "POST",
+      "path": "/v2/<id>/retry/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 110
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 0,
+              "marker": "failure"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 55907,
+      "label": "after retry reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2294
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 2,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 56029,
+      "label": "after retry status 1 IN_PROGRESS",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 5355,
+        "requestMs": 121
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 1,
+              "marker": "failure"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 58041,
+      "label": "retry attempt reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2012
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 2,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 58195,
+      "label": "retry attempt status 1",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 5355,
+        "requestMs": 154
+      }
+    },
+    {
+      "body": {
+        "status": "FAILED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 58426,
+      "label": "retry attempt reader A read 2",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 231
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 2,
+        "delayTime": "<int>",
+        "error": "<str>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "status": "FAILED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 58516,
+      "label": "retry attempt status 2",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 5355,
+        "executionTime": 4566,
+        "requestMs": 89
+      }
+    },
+    {
+      "body": {
+        "status": "FAILED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 58607,
+      "label": "retry terminal reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 91
+      }
+    }
+  ]
+}

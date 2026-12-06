@@ -7,6 +7,7 @@ from serverless_emulator.clock import Clock, ManualClock, make_clock
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.control import routes as control_routes
 from serverless_emulator.errors import install_error_handlers
+from serverless_emulator.jobs import openai as openai_routes
 from serverless_emulator.jobs import routes as job_routes
 from serverless_emulator.jobs.behaviors import BehaviorSelector, ScriptedBehaviors
 from serverless_emulator.jobs.scheduler import Scheduler
@@ -62,7 +63,9 @@ def create_api_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
     app.include_router(templates.router, dependencies=bearer)
     # Management routes first, so `/v2/serverless/...` never matches a job route.
     app.include_router(endpoints.router, dependencies=bearer)
-    app.include_router(job_routes.router, dependencies=[Depends(require_job_auth(config))])
+    job_auth = [Depends(require_job_auth(config))]
+    app.include_router(job_routes.router, dependencies=job_auth)
+    app.include_router(openai_routes.router, dependencies=job_auth)
     return app
 
 

@@ -33,8 +33,8 @@ Testcontainers module that starts it.
 
 - Running real worker code or models.
 - GraphQL, so no `runpodctl`.
-- Load-balanced endpoints, `/stream`, `/status-sync`, webhooks, `lowPriority`, `s3Config`
-  handling, rate limits.
+- Load-balanced endpoints, `/status-sync`, webhooks, `lowPriority`, `s3Config` handling,
+  rate limits, OpenAI-route paths other than chat/completions, completions and models.
 - Pods, clusters, volumes, billing, metrics, logs, builds/releases.
 - Ordering guarantees for scripted behaviors across concurrent submissions.
 
@@ -170,7 +170,7 @@ routes.
 ### Strict mode
 
 On by default. A request using an `unsupported` operation or field (e.g. `webhook`,
-`lowPriority`, `s3Config`, `/stream`, `type: LOAD_BALANCER`) fails with 501 and a
+`lowPriority`, `s3Config`, `/status-sync`, `type: LOAD_BALANCER`) fails with 501 and a
 problem body naming the feature and linking the compatibility matrix. With strict mode
 off, such fields are accepted, recorded, ignored, and flagged with `X-Emulator-Warning`.
 
@@ -559,11 +559,14 @@ with `title`, `status`, `detail`, plus `code` on the 409). Keys outside the harn
 allowlist are dropped and counted, so a response may carry keys not listed here:
 
 - `POST /run` → 200 `{id, status: "IN_QUEUE"}` (every job scenario's run step).
+- `GET /stream/{id}` and `/openai/v1/{chat/completions, completions, models}`: see
+  "`/stream` and the OpenAI route".
 - `GET /status/{id}` by state: `IN_QUEUE` → `{id, status}` (`ttl_expiry_in_queue: status
   before ttl`); `IN_PROGRESS` → `{id, status, delayTime}` plus one undocumented key;
   `COMPLETED` → `{id, status, delayTime, executionTime, output}` plus one; `FAILED` →
   `{id, status, delayTime, executionTime}` plus two, no `output` (`fail_status: fail
-  status 2 FAILED`); `CANCELLED` → `{id, status, delayTime, executionTime}` plus one
+  status 2 FAILED`; one of the two is a string `error`, named by the 2026-12-06 probe, see
+  "`/stream` and the OpenAI route"); `CANCELLED` → `{id, status, delayTime, executionTime}` plus one
   (`cancel_in_progress: after cancel status 1 CANCELLED`). The undocumented keys' names
   were not recorded; Plan 2 should not invent them (a later probe can extend the allowlist,
   for example to learn whether the FAILED one carries the handler's error).
@@ -692,6 +695,139 @@ Inconclusive:
   removes a completed `/run` job 30 min after completion (docs) and answers its status
   with 404, as for the other removals (**assumed** by analogy).
 
+#### `/stream` and the OpenAI route
+
+Results of the live probe of 2026-12-06 (Plan 3, Task 6): CPU endpoints running
+`conformance/handler/handler.py` on its stream and openai profiles, and one GPU endpoint
+running the public vLLM worker image `runpod/worker-v1-vllm:v2.30.3` with
+`Qwen/Qwen2.5-0.5B-Instruct` as the positive control. Plan 4 implements these rules and
+promoted the fixtures; they replay except for the steps the known gaps below name.
+
+`/stream` (`GET /v2/{id}/stream/{jobId}`), settled unless marked:
+
+- **Shape.** 200 `application/json` `{"status": <job status>, "stream": [{"output": <one
+  yield>}, ...]}` in every state, as `runpod-python`'s `Job.stream()` expects
+  (`stream_lifecycle`, every read). This **contradicts** the docs' example, a bare JSON array
+  of `{metrics, output}` chunks.
+- **One shared cursor.** A read returns the chunks no reader has received yet, and removes
+  them for every reader: with readers A and B alternating, each chunk reached exactly one of
+  them (`stream_lifecycle: observation stream ordinals by read`); after completion the first
+  late read returned all three chunks and the second `[]` (`stream_late_reader`).
+- **Reads wait.** With no unread chunk and the job not finished, a read waits for the next
+  chunk or the end, at most about 10 s: a read of a queued job answered `{"status":
+  "IN_QUEUE", "stream": []}` after 10.1 s (`stream_lifecycle: queued reader A read 1`), and
+  reads of a running job answered about 2 s later with the one chunk the handler had just
+  yielded (`lifecycle reader A read 2`…). A read of a finished job answers at once. The
+  10 s is a `timings` value (evidence, not contract).
+- **Finished jobs.** Once the job is terminal, a read returns any unread chunks with the
+  final status, then `[]` from then on (`stream_lifecycle: completed reader A read 1`,
+  `stream_late_reader`). Chunks yielded before a failure, a cancel or an execution timeout
+  stay readable before the end; after it, reads answer `FAILED` or `CANCELLED` with `[]`
+  (`stream_failure_retry`, `stream_cancel_timeout`). The failure's error is not in the
+  stream.
+- **Ending after the last chunk.** The read woken by a completing job's last chunk answered
+  `IN_PROGRESS` with it, and the `/status` right after `COMPLETED` (`stream_lifecycle:
+  lifecycle reader B read 2`, `lifecycle status 4`). A failing job was still `IN_PROGRESS`
+  right after its last chunk and `FAILED` about 0.4 s later (`stream_failure_retry: first
+  attempt status 2`, `first attempt status 3`; `retry attempt status 1`, `status 2`). So a
+  scripted stream's last chunk is due as the attempt ends when it completes, and one
+  interval before the end when it fails (n chunks over n + 1 intervals).
+- **`FAILED` carries `error`.** A `FAILED` `/status` body has a string `error` key, for a
+  handler that raised and for an execution timeout alike (`stream_failure_retry: first
+  attempt status 3`, `retry attempt status 2`; `stream_cancel_timeout: timeout trial
+  status 9`). This names one of the `FAILED` body's undocumented keys (see "Shapes" under
+  "Job API"); the value was masked, so its text is the emulator's own. The other key is
+  still unnamed.
+- **Final output.** With `return_aggregate_stream` off, a streaming job's `/status` and
+  `/runsync` `output` is `[]`; with it on, the list of every yield, in order
+  (`stream_aggregate`: `aggregate on status 2 COMPLETED`, `runsync aggregate on`, `runsync
+  aggregate off`). `/status` while streaming has the usual `IN_PROGRESS` shape, no output.
+- **Retry.** A retried stream job streams the new attempt's chunks from its first yield
+  (ordinal 0 again) (`stream_failure_retry: after retry reader A read 1`,
+  `observation stream retry`). The first attempt had been read to the end, so whether a
+  retry discards unread chunks of the old attempt is **not settled**; the emulator discards
+  them (**assumed**).
+- **Non-streaming job.** 200 with the job's status and `[]`; its output appears only on
+  `/status` (`stream_errors: plain job reader A read 1`).
+- **Errors.** An id not in Runpod's format → 400 problem+json, like `/status`
+  (`stream_errors: unknown job reader A read 1`); another endpoint's job id → 404
+  problem+json (`other endpoint reader A read 1`).
+- **ttl on a finished job.** A completed stream job with `policy.ttl` 10000 was still
+  readable (`COMPLETED`, `[]`) 12 s later (`stream_errors: after ttl reader A read 1`),
+  consistent with ttl removing only unfinished jobs (see "ttl expiry").
+
+Known gaps for `/stream` (the emulator differs from live; `timings` are not compared):
+
+- **Timeout enforcement on a streaming job.** A 10-chunk job at 2 s per chunk with
+  `policy.executionTimeout` 5000 streamed 9 chunks and ended `FAILED` about 21 s after
+  submission (`stream_cancel_timeout: timeout trial status 9`), far later than the slack
+  seen for 10 s limits (see "Enforcement slack"). The emulator ends it exactly at the limit,
+  so the trial's later reads cannot replay (exempt: `timeout trial reader A read 3`–`9`,
+  `timeout trial status 3`–`9`).
+- **Slot after a cancel.** With one worker, the job queued behind a cancelled streaming job
+  started about 10.2 s after the cancel (`stream_lifecycle: lifecycle reader A read 1`
+  answered `IN_QUEUE` after its 10 s wait, `lifecycle status 1` `IN_PROGRESS`), but in
+  `stream_cancel_timeout` the next job started about 2.5 s after one (`timeout trial reader
+  A read 1`). Two samples disagree, so the emulator keeps freeing the slot at the cancel,
+  and the six `stream_lifecycle` reads from `lifecycle reader A read 1` to `lifecycle reader
+  B read 2` are exempt from replay (they see each chunk one read earlier).
+
+The OpenAI-compatible route (`/v2/{id}/openai/v1/...`), settled unless marked:
+
+- **Every call is one job.** `POST chat/completions`, `POST completions` and `GET models`
+  each add exactly one job to `/health` (`openai_custom_worker`, `openai_shaped_worker`,
+  `openai_vllm`: `observation <request> health delta`). The job's input is
+  `{"openai_route": <route>, "openai_input": <the request body as sent>}`, with `<route>`
+  `/v1/chat/completions`, `/v1/completions` or `/v1/models`, and `openai_input` `{}` for
+  `models` (`openai_shaped_worker`, every 200 step's `openaiRoute` and `inputShape`). No
+  field is added or dropped: `stream` is present only when the client sent it.
+- **Refused before any job**, as on the job API: no auth → 401, unknown endpoint → 404,
+  paused endpoint → 409 `ENDPOINT_PAUSED`, all `application/problem+json`, health
+  unchanged (`chat without auth`, `chat unknown endpoint`, `chat paused endpoint` in each
+  OpenAI fixture). The bare key works like `Bearer` (`chat bare auth`).
+- **Non-streaming response.** The worker's single yield, a JSON object, becomes the 200
+  `application/json` body unchanged, extra fields included (`openai_shaped_worker: chat
+  stream omitted`, `completions`, `models`; `openai_vllm` likewise). A worker whose handler
+  returns a plain object, not a yield, gives a 502 `text/html` page even though its job
+  completes (`openai_custom_worker: chat stream omitted`, `models`). The probe's yielding
+  handler also aggregated, so whether the route reads the stream or the aggregated output is
+  **not settled**; the emulator serves the first streamed chunk (**assumed**), and a job
+  with more than one chunk on a non-streaming call is **not probed** (the emulator still
+  serves the first).
+- **Streaming response.** 200 `text/event-stream`. On vLLM, events are `data: <JSON
+  chunk>` ending with `data: [DONE]` (`openai_vllm: chat stream true`), so the worker's
+  chunks are passed through as SSE text (**inferred**: the vLLM worker's yields were not
+  recorded). A yield that is a JSON object rather than SSE text gives one event `data:
+  {"error": {"message", "type"}}` (`openai_shaped_worker: chat stream true`); its message
+  text was masked, so the emulator's wording is its own. A worker with no yields gives no
+  events; the connection closed after 10.3 s (`openai_custom_worker: chat stream true`).
+  When the headers are sent, whether a non-object, non-string yield also gives the error
+  event, and whether the response ends after it are **not probed**.
+- **Failed job.** A job that fails (vLLM with an unknown model or a request without
+  `messages`) gives a 502 `text/html` page and counts as `failed` on `/health`
+  (`openai_vllm: chat unknown model`, `chat missing messages`), not an OpenAI-style error.
+- **Client disconnect.** Closing a streaming request after its first event does not cancel
+  the job; it completes (`openai_vllm: observation chat disconnect health delta`).
+- **Not probed:** how long the route waits for a queued job before giving up, and what it
+  answers then; `/v1/...` paths other than the three above. Plan 4 decides these as
+  **assumed** rules: no route-level wait limit, other paths a blocking 501
+  (`jobs.openai.other`).
+- **Assumed by Plan 4** where the probe was silent: a malformed, non-object or empty body
+  gets the 422 `/run` gives, before any job; the job API's 10 MiB body limit applies; only
+  `stream: true` streams (any other value, or none, is a non-streaming call); a streaming
+  response sends its headers at once; any non-string yield on a streaming call gives the
+  error event, after which the response ends; and a streaming response ends when the job is
+  terminal and every chunk is written.
+
+Known gap from the same probe, outside the job API:
+
+- **A CUDA floor on GPU endpoints from a template.** The vLLM endpoint, created from a
+  template with a `gpu` block of `pools` only, came back with a string
+  `gpu.minCudaVersion` (value masked; `openai_vllm: create endpoint`, `create paused
+  endpoint`), where the Endpoint table expects `null` when none is sent. The value and its
+  source (image, template or a platform default) are unknown, so the emulator keeps `null`
+  and the two steps are exempt from replay; a later probe can record the value.
+
 #### Unverified items
 
 Each row of the unverified-item map in `conformance/README.md`:
@@ -714,12 +850,18 @@ Each row of the unverified-item map in `conformance/README.md`:
 A behavior describes one job:
 
 ```json
-{"queueDelayMs": 0, "executionMs": 0, "outcome": "COMPLETED", "output": {"text": "hi"}, "error": null}
+{"queueDelayMs": 0, "executionMs": 0, "outcome": "COMPLETED", "output": {"text": "hi"}, "error": null,
+ "stream": null, "returnAggregateStream": false}
 ```
 
 `outcome` is `COMPLETED` or `FAILED`. Timeouts come from `executionMs` exceeding the
-effective timeout, so the real policy path runs. The schema is extensible: later fields
-(stream chunks, worker-image reference) are added, never repurposed.
+effective timeout, so the real policy path runs. `stream`, a list, makes the job a
+generator: its chunks are yielded evenly over `executionMs`, the last as the attempt ends
+(one interval before the end for a `FAILED` outcome), and its `output` is `[]`, or every
+chunk with `returnAggregateStream`; `output` must then be unset. `/stream` reads the
+chunks, and the OpenAI route relays them (an object chunk as the non-streaming answer,
+string chunks as SSE text). The schema is extensible: later fields (worker-image
+reference) are added, never repurposed.
 
 - `PUT /_emulator/v1/endpoints/{id}/default-behavior`. Without one, jobs complete
   immediately with `output` equal to `input`.
@@ -818,7 +960,7 @@ conformance observations or documents the gap.
 
 ## Later, if feedback asks for it
 
-Each maps to a seam: `/stream`, `/status-sync`, webhooks, `lowPriority` (registry rows +
+Each maps to a seam: `/status-sync`, webhooks, `lowPriority` (registry rows +
 scheduler); load-balanced endpoints (endpoint kind); real worker images (worker);
 input-matched behaviors for concurrent tests (behavior selection); GraphQL/`runpodctl`
 and other resources (surface modules); Testcontainers modules for other languages

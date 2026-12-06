@@ -13,7 +13,7 @@ uv run python -m conformance.run --target emulator [--scenario NAME ...] [--emul
 # Against real Runpod. The key is read from the environment only and is never logged,
 # printed or written.
 RUNPOD_API_KEY=... CONFORMANCE_HANDLER_IMAGE=<published handler image> \
-  uv run python -m conformance.run --target real [--scenario NAME ...] [--include-slow]
+  uv run python -m conformance.run --target real [--scenario NAME ...] [--include-slow] [--include-gpu]
 
 # After reviewing the raw fixtures by eye, copy them into fixtures/:
 uv run python -m conformance.run --promote NAME ...
@@ -32,15 +32,29 @@ uv run python -m conformance.run --promote NAME ...
   name>: <reason>` (never a real id), the real ids are written to an owner-only
   `cleanup-failures-<time>.txt` in the raw dir whose path is printed, and the run exits
   non-zero.
-- Without `--scenario`, every scenario except the slow ones runs. Slow scenarios
-  (`run_retention`) need `--include-slow`, also when named.
+- Without `--scenario`, the default selection excludes `run_retention` and `openai_vllm`.
+  Those scenarios require `--include-slow` and `--include-gpu` respectively, even when
+  explicitly named.
 
 ## Handler image
 
-The job scenarios need a worker image running `conformance/handler/handler.py` (the public
-`runpod` SDK, pinned in the Dockerfile). Input: `{"mode": "echo" | "sleep" | "fail",
-"seconds": number, "value": any}`; echo returns `{"value": value}`, sleep sleeps and then
-echoes, fail raises `RuntimeError("conformance failure")`.
+The CPU job scenarios use a worker image running `conformance/handler/handler.py` (the
+public `runpod` SDK, pinned in the Dockerfile). The plain profile accepts
+`{"mode": "echo" | "sleep" | "fail", "seconds": number, "value": any}`. Echo returns
+`{"value": value}`, sleep sleeps and then echoes, and fail raises
+`RuntimeError("conformance failure")`. Input without a `mode` reports field names and JSON
+types up to two levels deep, with a null `value`.
+
+The stream probes set `CONFORMANCE_PROFILE=stream` on the template. Input
+`{"mode": "stream", "count": n, "seconds": s, "marker": str, "failAfter": k}` yields
+synthetic chunks with ordinal `i` and the marker every `s` seconds. The optional
+`failAfter` raises after that many yields. Other modes yield the plain handler's result
+once. The aggregation trial also sets `RETURN_AGGREGATE_STREAM=1`.
+
+`openai_shaped_worker` sets `CONFORMANCE_PROFILE=openai`. Input without a `mode` yields
+one chat completion, aggregated, that carries the input's shape both as an extra
+top-level `inputShape` field and as JSON message text. Input with a `mode` yields the
+plain handler's result.
 
 ```sh
 docker build -t conformance-handler:dev conformance/handler
@@ -48,6 +62,12 @@ docker build -t conformance-handler:dev conformance/handler
 
 Runpod pulls the image, so a live run needs it published; set its reference in
 `CONFORMANCE_HANDLER_IMAGE`.
+
+`openai_vllm` uses a separate worker image. Set `CONFORMANCE_VLLM_IMAGE` to a published
+Runpod vLLM worker image for a real run. `CONFORMANCE_VLLM_MODEL` defaults to
+`Qwen/Qwen2.5-0.5B-Instruct` and is passed to the template as `MODEL_NAME`. Before a live
+run, verify the variable against the [vLLM worker environment variables](https://docs.runpod.io/serverless/vllm/environment-variables)
+and confirm the chosen image serves the configured model name.
 
 ## Fixtures
 
@@ -69,8 +89,12 @@ Runpod pulls the image, so a live run needs it published; set its reference in
   URLs become `<base>/v2/<id>/...`. Other path segments become `<str>`.
 - **List steps** keep only items the scenario created and mask `pagination`, so fixtures
   do not depend on what else is in the account.
-- **`elapsedMs` and `timings`** (raw `delayTime`/`executionTime` of job responses) are
-  evidence for the probe, not contract; comparisons ignore them.
+- **`elapsedMs` and `timings`** are evidence for the probe and are ignored by comparisons.
+  `timings` may include the request duration, job `delayTime`/`executionTime`, or time to
+  headers and individual lines for an OpenAI capture. SSE fixtures retain the event
+  framing, the `[DONE]` terminator and whether the capture was cut short. The allowlist
+  also covers stream and OpenAI fields, preserving synthetic chunk ordinals and markers
+  and masking generated text.
 - **`observations`** are facts a scenario derived, for replacing the design's `assumed`
   values: numbers, booleans, `null` and `""` keep their values; other strings are masked
   as in steps.
@@ -154,6 +178,34 @@ inputs are synthetic.
 | `health_shape` | jobs | free: no job runs, ~5 s |
 | `fail_status` | jobs | cold start + ~5 s CPU worker |
 | `run_retention` (slow) | jobs | 31 min wall clock |
+| `stream_lifecycle` | jobs | CPU cold start + ~10–30 s of worker time, including the occupying job |
+| `stream_late_reader` | jobs | CPU cold start + ~15 s of worker time, including a 5 s wait |
+| `stream_aggregate` | jobs | two CPU cold starts + ~20 s of worker time across both endpoints |
+| `stream_failure_retry` | jobs | CPU cold start + ~10–30 s of worker time, longer if retry needs another cold start |
+| `stream_cancel_timeout` | jobs | CPU cold start + ~10–35 s of worker time, depending on cancel and timeout |
+| `stream_errors` | jobs | two CPU cold starts + ~20 s worker time, including a 12 s TTL wait |
+| `openai_custom_worker` | jobs | CPU cold start + time for up to nine OpenAI calls (90 s capture budget each) |
+| `openai_shaped_worker` | jobs | CPU cold start + time for up to nine OpenAI calls (90 s capture budget each) |
+| `openai_vllm` (GPU opt-in) | jobs | one GPU, up to ~15 min for cold start and model download, plus short inference calls |
+
+| Probe | Records |
+|---|---|
+| `stream_lifecycle` | Queued, active and completed JSON reads, with one-second polling and an immediate second reader on alternating active reads |
+| `stream_late_reader` | Two reads starting five seconds after completion, with no earlier reads |
+| `stream_aggregate` | `/status` and `/runsync` with aggregation on, and `/runsync` with it off |
+| `stream_failure_retry` | Chunks around failure and retry, including ordinals seen before the retry becomes visible in status |
+| `stream_cancel_timeout` | Reads around mid-stream cancellation and a job with a five-second execution limit |
+| `stream_errors` | Reads for unknown, cross-endpoint, TTL-expired and completed non-generator jobs |
+| `openai_custom_worker` | Chat with streaming omitted, false and true, completions, models, auth forms, and unknown and paused endpoints |
+| `openai_shaped_worker` | The same calls on the openai profile, whose responses report the job input the route builds |
+| `openai_vllm` | The same OpenAI calls on a vLLM worker, plus models readiness, unknown model, missing messages and disconnect after the first SSE event |
+
+Native `/stream` responses are recorded as JSON polling steps, including array responses
+and request duration. Reader observations include ordinals for each read and a comparison
+for paired reads. A null observation means the response yielded no recognized chunk list
+or the comparison was unavailable. The OpenAI probes bracket each captured request with
+`/health` reads and record deltas for counters present in both responses. The disconnect
+trial also samples health one and five seconds later.
 
 ## Management registry coverage
 
@@ -211,11 +263,16 @@ well under a second:
   scheduler) and `clock` (the scheduler's virtual time), so scenario waits, poll intervals
   and poll deadlines cost no wall-clock time.
 - `conformance.handler_behaviors.HandlerBehaviors` stands in for the handler image: `echo`
-  completes at once, `sleep` runs for `seconds`, and `fail`, an unknown mode or a missing
-  `input` fails after 1 ms (so the first poll sees `IN_PROGRESS`, as live). No behavior
+  completes after 1 ms, `sleep` runs for `seconds`, and `fail`, an unknown mode or a
+  missing `input` fails after 1 ms (so the first poll sees `IN_PROGRESS`, as live). No behavior
   waits in the queue: the fixtures were recorded on a warmed worker. A job queues only
   behind a busy slot, including one a timed-out job still holds (up to 25 s), as live
   (`execution_timeout_then_retry: policy 10000 endpoint 0 status 1 IN_QUEUE`).
+  It reads each endpoint's env as `worker_config` does: `CONFORMANCE_PROFILE=stream`
+  yields `mode: "stream"` chunks `seconds` apart (anything else once),
+  `CONFORMANCE_PROFILE=openai` yields `openai_handler`'s chat completion, and an endpoint
+  with `MODEL_NAME` gets `conformance.vllm_behaviors`, a stand-in answering in the shapes
+  `openai_vllm` recorded (not an emulated vLLM).
 - `ClockedTarget` sends each `/runsync` on a worker thread and, while it has a waiter,
   advances the clock to the next due timer until the request answers (10 s wall bound).
   Every other request runs at fixed virtual time.
@@ -223,12 +280,20 @@ well under a second:
   body on both sides: live status and health bodies carry keys the design does not name,
   and the emulator does not invent them.
 
-Every fixture scenario replays. The one exemption is in `tests/conformance/test_fixtures.py`
-(`test_exemptions_are_live` checks it still names a fixture step); a new one needs Brian's
-approval:
+Every fixture scenario replays. The exemptions are in `tests/conformance/test_fixtures.py`
+(`test_exemptions_are_live` checks each still names a fixture step); a new one needs Brian's
+approval. `JOB_STEP_EXEMPT` removes these steps from both sides, each a known gap in
+docs/design.md:
 
-- `JOB_STEP_EXEMPT`: `run_without_input:runsync without input`, removed from both sides.
-  Live answered `IN_PROGRESS` after a cold start; the emulator has none.
+- `run_without_input:runsync without input`: live answered `IN_PROGRESS` after a cold
+  start; the emulator has none.
+- `stream_cancel_timeout`: `timeout trial reader A read 3`–`9` and `timeout trial status
+  3`–`9`: live let the stream run past its 5 s limit ("Timeout enforcement on a streaming
+  job").
+- `stream_lifecycle`: the six reads from `lifecycle reader A read 1` to `lifecycle reader B
+  read 2`: live held the slot about 10 s after a cancel, once ("Slot after a cancel").
+- `openai_vllm:create endpoint` and `create paused endpoint`: live set a masked
+  `gpu.minCudaVersion` ("A CUDA floor on GPU endpoints from a template").
 
 The Task 11 re-probe removed the others: `execution_timeout_then_retry` and
 `endpoint_timeout_precedence` were re-recorded and replay since the emulator was changed to

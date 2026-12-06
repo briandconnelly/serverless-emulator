@@ -12,6 +12,7 @@ same for a job scenario under the manual clock, and `compare_jobs` compares its 
 
 import threading
 import time
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -21,14 +22,16 @@ from conformance.handler_behaviors import HandlerBehaviors
 from conformance.normalize import spec_allowlist
 from conformance.run import DEFAULT_EMULATOR_IMAGE, ScenarioResult, run_scenario
 from conformance.scenarios import SCENARIOS
-from conformance.targets import Api, EmulatorTarget, Target
+from conformance.targets import Api, Capture, EmulatorTarget, RequestTarget, Target
 from serverless_emulator.app import EmulatorState, create_api_app
+from serverless_emulator.clock import ManualClock
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.jobs.scheduler import Scheduler
 from serverless_emulator.spec import Spec
+from serverless_emulator.store import Store
 
-# Wall-clock bounds for a /runsync sent by ClockedTarget.
-RUNSYNC_WALL_S = 10.0
+# Wall-clock bounds for a waiting request sent by ClockedTarget.
+DRIVEN_WALL_S = 10.0
 JOIN_SLICE_S = 0.005
 
 STEP_FIELDS = ("method", "path", "status", "contentType")
@@ -104,34 +107,95 @@ def _strip_dropped(value: object) -> object:
     return value
 
 
+# Keys the harness allowlisted after some fixtures were recorded, by the body's status:
+# those fixtures count the key only in `_droppedKeys`. `error` on `FAILED` was named by the
+# 2026-12-06 probe.
+LATER_NAMED_KEYS = {"FAILED": frozenset({"error"})}
+
+
+def _absorb_named(expected: object, actual: object) -> object:
+    """`actual` without the later-named keys an older fixture could only count as dropped.
+
+    Only a top-level job body is affected, only for the keys `LATER_NAMED_KEYS` lists for
+    its status, and only when the expected body dropped at least that many keys. Any other
+    extra key stays and is reported.
+    """
+    if not (isinstance(expected, dict) and isinstance(actual, dict)):
+        return actual
+    allowance = expected.get("_droppedKeys", 0)
+    named = LATER_NAMED_KEYS.get(actual.get("status"), frozenset())
+    absorbed = {key for key in named if key in actual and key not in expected}
+    if not absorbed or not isinstance(allowance, int) or len(absorbed) > allowance:
+        return actual
+    return {key: value for key, value in actual.items() if key not in absorbed}
+
+
 def compare_jobs(expected: dict, actual: dict) -> list[str]:
     """`compare` with `_droppedKeys` removed from every body on both sides: the live job
     API sends keys the design does not name (e.g. on status and health bodies), and the
-    emulator never invents them."""
+    emulator never invents them. Keys the emulator names but an older fixture could only
+    count as dropped are absorbed first (`_absorb_named`)."""
+    want = {step["label"]: step.get("body") for step in expected["steps"]}
+    absorbed = [
+        {**step, "body": _absorb_named(want[step["label"]], step.get("body"))}
+        if step["label"] in want
+        else step
+        for step in actual["steps"]
+    ]
 
     def stripped(fixture: dict) -> dict:
         steps = [{**step, "body": _strip_dropped(step.get("body"))} for step in fixture["steps"]]
         return {**fixture, "steps": steps}
 
-    return compare(stripped(expected), stripped(actual))
+    return compare(stripped(expected), stripped({**actual, "steps": absorbed}))
 
 
 class ClockedTarget:
-    """An emulator target whose manual clock moves only while a `/runsync` waits.
+    """An emulator target whose manual clock moves only while a request waits on a job.
 
-    Every other request goes straight through at the current virtual time. A `/runsync`
-    is sent on a worker thread; while it is in flight and has a waiter registered, the
-    clock jumps to the next due timer, so the request returns once its job ends or its
-    `wait` expires. An instant job may register and resolve its waiter in one critical
-    section, so a finished thread with no waiter ever seen is normal. The clock never
-    moves after the thread finishes.
+    Requests that can wait (`/runsync`, `/stream/{id}`, and the OpenAI route, captured or
+    not) are sent on a worker thread; while one is in flight and a waiter is registered,
+    the clock jumps to the next due timer, so the request returns once its job ends, a
+    chunk arrives or its wait expires. Requests are sequential, so every waiter belongs
+    to the request in flight. An instant job may register and resolve its waiter in one
+    critical section, so a finished thread with no waiter ever seen is normal. The clock
+    never moves after the thread finishes. Every other request runs at fixed virtual time.
     """
 
     name = "emulator"
 
-    def __init__(self, target: Target, scheduler: Scheduler) -> None:
+    def __init__(self, target: RequestTarget, scheduler: Scheduler) -> None:
         self._target = target
         self._scheduler = scheduler
+
+    def stream(
+        self,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        max_s: float,
+        max_bytes: int,
+        stop_after_first_event: bool = False,
+    ) -> Capture:
+        target = self._target
+        if not isinstance(target, Target):
+            raise NotImplementedError("this target does not support stream capture")
+        return self._drive(
+            path,
+            lambda: target.stream(
+                api,
+                method,
+                path,
+                json=json,
+                headers=headers,
+                max_s=max_s,
+                max_bytes=max_bytes,
+                stop_after_first_event=stop_after_first_event,
+            ),
+        )
 
     def request(
         self,
@@ -143,37 +207,38 @@ class ClockedTarget:
         headers: dict[str, str] | None = None,
         raw_body: bytes | None = None,
     ) -> httpx.Response:
-        def send() -> httpx.Response:
-            return self._target.request(
+        return self._drive(
+            path,
+            lambda: self._target.request(
                 api, method, path, json=json, headers=headers, raw_body=raw_body
-            )
+            ),
+        )
 
-        if not urlsplit(path).path.endswith("/runsync"):
+    def _drive[T](self, path: str, send: Callable[[], T]) -> T:
+        route = urlsplit(path).path
+        if not (route.endswith("/runsync") or "/stream/" in route or "/openai/" in route):
             return send()
-        responses: list[httpx.Response] = []
+        results: list[T] = []
         errors: list[BaseException] = []
 
         def run() -> None:
             try:
-                responses.append(send())
+                results.append(send())
             except BaseException as exc:  # re-raised on the calling thread
                 errors.append(exc)
 
-        thread = threading.Thread(target=run, name="clocked-runsync", daemon=True)
+        thread = threading.Thread(target=run, name="clocked-request", daemon=True)
         thread.start()
-        deadline = time.monotonic() + RUNSYNC_WALL_S
+        deadline = time.monotonic() + DRIVEN_WALL_S
         while thread.is_alive() and time.monotonic() < deadline:
-            due = self._scheduler.next_due_ms()
-            if self._scheduler.pending_waiters() > 0 and due is not None:
-                self._scheduler.advance(max(due - self._scheduler.now_ms(), 0))
-            else:
+            if not self._scheduler.advance_if_waiting():
                 thread.join(JOIN_SLICE_S)
         thread.join(max(deadline - time.monotonic(), 0))
         if thread.is_alive():
-            raise TimeoutError(f"/runsync did not answer within {RUNSYNC_WALL_S:g} s")
+            raise TimeoutError(f"{route} did not answer within {DRIVEN_WALL_S:g} s")
         if errors:
             raise errors[0]
-        return responses[0]
+        return results[0]
 
 
 def replay_jobs(name: str, spec: Spec) -> ScenarioResult:
@@ -182,7 +247,10 @@ def replay_jobs(name: str, spec: Spec) -> ScenarioResult:
     intervals advance the virtual clock instead of sleeping."""
     allowed_keys, literals = spec_allowlist(spec.document)
     config = EmulatorConfig(clock="manual")
-    state = EmulatorState.create(config, spec, behaviors=HandlerBehaviors())
+    store = Store()  # shared, so the handler stand-in can read each endpoint's env
+    state = EmulatorState(
+        spec=spec, store=store, clock=ManualClock(), behaviors=HandlerBehaviors(store)
+    )
     scheduler = state.scheduler
     target = ClockedTarget(EmulatorTarget(TestClient(create_api_app(config, state))), scheduler)
 

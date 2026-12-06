@@ -4,6 +4,8 @@ Not conformance evidence: it only proves the scenarios run end to end without ha
 errors, clean up, and produce fixtures that pass `redact_check`, before the live probe.
 """
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
@@ -12,9 +14,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conformance.normalize import redact_check, spec_allowlist
-from conformance.run import run_scenario
+from conformance.run import ScenarioResult, _select, main, run_scenario
 from conformance.scenarios import SCENARIOS
-from conformance.targets import API_KEY, OMIT, Api, EmulatorTarget
+from conformance.targets import API_KEY, OMIT, Api, Capture, EmulatorTarget
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.spec import Spec
@@ -27,8 +29,16 @@ class _Job:
     endpoint_id: str
     job_input: dict
     timeout_ms: int
+    stream_profile: bool = False
+    aggregate: bool = False
+    expires_at: float | None = None
+    produced: int = 0
+    consumed: int = 0
     polls: int = 0
     status: str = "IN_QUEUE"
+
+    def outputs(self) -> list[dict]:
+        return [{"i": i, "marker": self.job_input["marker"]} for i in range(self.produced)]
 
 
 class ScriptedJobs:
@@ -39,6 +49,36 @@ class ScriptedJobs:
     def __init__(self, management: EmulatorTarget) -> None:
         self._management = management
         self._jobs: dict[str, _Job] = {}
+        self.clock: Callable[[], float] = time.monotonic
+        self._openai_completions: dict[str, int] = {}
+        self._next_job_id = 1
+
+    def stream(
+        self,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        max_s: float,
+        max_bytes: int,
+        stop_after_first_event: bool = False,
+    ) -> Capture:
+        response = self.request(api, method, path, json=json, headers=headers)
+        content_type = response.headers.get("content-type")
+        lines = []
+        remaining = max_bytes
+        for line in response.content.splitlines(keepends=True):
+            remaining -= len(line)
+            if remaining < 0:
+                break
+            lines.append((len(lines) + 1, line.decode().rstrip("\r\n")))
+            if stop_after_first_event and content_type == "text/event-stream" and not line.strip():
+                break
+        else:
+            return Capture(response.status_code, content_type, 0, lines, False, len(lines))
+        return Capture(response.status_code, content_type, 0, lines, True, len(lines))
 
     def request(
         self,
@@ -63,28 +103,81 @@ class ScriptedJobs:
         if op in ("run", "runsync"):
             return self._submit(endpoint_id, op, json, parse_qs(url.query))
         if op == "health":
+            if self._endpoint(endpoint_id).status_code == 404:
+                return httpx.Response(404, json={"error": "endpoint not found"})
             counts = dict.fromkeys(("completed", "failed", "inProgress", "inQueue", "retried"), 0)
+            counts["completed"] = self._openai_completions.get(endpoint_id, 0)
             return httpx.Response(200, json={"jobs": counts, "workers": {"idle": 0, "running": 0}})
+        if op == "openai":
+            return self._openai(endpoint_id, rest, json)
         if op == "purge-queue":
             queued = [i for i, j in self._jobs.items() if j.status == "IN_QUEUE"]
             for job_id in queued:
                 del self._jobs[job_id]
             return httpx.Response(200, json={"removed": len(queued), "status": "completed"})
         job = self._jobs.get(rest[0]) if rest else None
-        if job is None:
+        if (
+            job is None
+            or job.endpoint_id != endpoint_id
+            or (job.expires_at is not None and self.clock() >= job.expires_at)
+        ):
             return httpx.Response(404, json={"error": "job not found"})
         if op == "cancel":
             job.status, job.polls = "CANCELLED", 99
         elif op == "retry":
             job.status, job.polls = "IN_QUEUE", 0
+            job.produced = job.consumed = 0
         elif op == "status":
             self._advance(job)
-        return httpx.Response(200, json={"id": rest[0], "status": job.status})
+        elif op == "stream":
+            return self._read_stream(job)
+        body = {"id": rest[0], "status": job.status}
+        self._add_stream_output(body, job)
+        return httpx.Response(200, json=body)
+
+    def _endpoint(self, endpoint_id: str) -> httpx.Response:
+        return self._management.request("management", "GET", f"/v2/serverless/{endpoint_id}")
+
+    def _openai(self, endpoint_id: str, route: list[str], body: object) -> httpx.Response:
+        endpoint = self._endpoint(endpoint_id)
+        if endpoint.status_code != 200:
+            return httpx.Response(404, json={"error": "endpoint not found"})
+        resource = endpoint.json()
+        if resource["workers"]["max"] == 0:
+            return httpx.Response(409, json={"error": "endpoint is paused"})
+        model = resource.get("env", {}).get("MODEL_NAME")
+        if route == ["v1", "models"]:
+            return httpx.Response(200, json={"object": "list", "data": [{"id": model or "fake"}]})
+        assert isinstance(body, dict)
+        if model and model != body.get("model"):
+            return httpx.Response(404, json={"error": {"message": "model not found"}})
+        if route == ["v1", "chat", "completions"] and "messages" not in body:
+            return httpx.Response(400, json={"error": {"message": "messages is required"}})
+        self._openai_completions[endpoint_id] = self._openai_completions.get(endpoint_id, 0) + 1
+        if body.get("stream"):
+            return httpx.Response(
+                200,
+                text='data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n',
+                headers={"content-type": "text/event-stream"},
+            )
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hi"}}]})
+
+    def _read_stream(self, job: _Job) -> httpx.Response:
+        # Fake SDK-shaped draining response. The probe records whatever the live API sends.
+        if not job.stream_profile:
+            return httpx.Response(400, json={"error": "non-streaming job"})
+        stream = [{"output": output} for output in job.outputs()[job.consumed :]]
+        job.consumed = job.produced
+        return httpx.Response(200, json={"status": job.status, "stream": stream})
+
+    def _add_stream_output(self, body: dict, job: _Job) -> None:
+        if job.stream_profile and job.status == "COMPLETED":
+            body["output"] = job.outputs() if job.aggregate else []
 
     def _submit(
         self, endpoint_id: str, op: str, body: object, query: dict[str, list[str]]
     ) -> httpx.Response:
-        endpoint = self._management.request("management", "GET", f"/v2/serverless/{endpoint_id}")
+        endpoint = self._endpoint(endpoint_id)
         resource = endpoint.json()
         if resource["workers"]["max"] == 0:  # refused before validation, as the live API does
             return httpx.Response(
@@ -100,35 +193,46 @@ class ScriptedJobs:
         if not isinstance(body, dict) or "input" not in body:
             return httpx.Response(400, json={"error": "input is required"})
         policy = body.get("policy") or {}
+        env = resource.get("env", {})
+        ttl = policy.get("ttl") if body["input"].get("mode") == "stream" else None
         job = _Job(
             endpoint_id,
             body["input"],
             # An endpoint timeout of 0 (the live default) sets none: the documented
             # 600000 ms executionTimeout default applies.
             policy.get("executionTimeout", resource["timeout"] or 600000),
+            stream_profile=env.get("CONFORMANCE_PROFILE") == "stream",
+            aggregate=env.get("RETURN_AGGREGATE_STREAM") == "1",
+            expires_at=self.clock() + ttl / 1000 if ttl is not None else None,
         )
-        job_id = f"job-{len(self._jobs) + 1}"
+        job_id = f"job-{self._next_job_id}"
+        self._next_job_id += 1
         self._jobs[job_id] = job
         if op == "run":
             return httpx.Response(200, json={"id": job_id, "status": "IN_QUEUE"})
         wait_ms = int(query.get("wait", ["90000"])[0])
         if wait_ms < 1000 * job.job_input.get("seconds", 0):
             job.status, job.polls = "IN_PROGRESS", 2
+        elif job.job_input.get("mode") == "stream":
+            job.status = "IN_PROGRESS"
+            job.polls = 2 + job.job_input["count"]
+            self._advance_stream(job)
         else:
             job.polls = 2
             self._advance(job)
-        return httpx.Response(
-            200, json={"id": job_id, "status": job.status, "delayTime": 1, "executionTime": 2}
-        )
+        response = {"id": job_id, "status": job.status, "delayTime": 1, "executionTime": 2}
+        self._add_stream_output(response, job)
+        return httpx.Response(200, json=response)
 
     def _occupied(self, job: _Job) -> bool:
-        """Whether another job holds the endpoint's single worker (an unfinished long sleep
-        job)."""
+        """Whether an occupying trial holds the endpoint's single worker."""
         return any(
             other is not job
             and other.endpoint_id == job.endpoint_id
-            and other.job_input.get("mode") == "sleep"
-            and other.job_input.get("seconds", 0) >= 60
+            and (
+                (other.job_input.get("mode") == "sleep" and other.job_input.get("seconds", 0) >= 60)
+                or other.job_input.get("marker") == "occupier"
+            )
             and other.status in ("IN_QUEUE", "IN_PROGRESS")
             for other in self._jobs.values()
         )
@@ -140,6 +244,9 @@ class ScriptedJobs:
         if job.polls == 2:
             job.status = "IN_PROGRESS"
         elif job.polls >= 3:
+            if job.job_input.get("mode") == "stream":
+                self._advance_stream(job)
+                return
             seconds = job.job_input.get("seconds", 0)
             if job.job_input.get("mode") == "fail":
                 job.status = "FAILED"
@@ -148,23 +255,26 @@ class ScriptedJobs:
             else:
                 job.status = "COMPLETED"
 
+    def _advance_stream(self, job: _Job) -> None:
+        count = job.job_input["count"]
+        seconds = job.job_input.get("seconds", 0)
+        limit = count if not seconds else int(job.timeout_ms / (seconds * 1000))
+        fail_after = job.job_input.get("failAfter", count + 1)
+        job.produced = min(job.polls - 2, count, limit, fail_after)
+        if job.produced == fail_after:
+            job.status = "FAILED"
+        elif job.produced == count:
+            job.status = "COMPLETED"
+        elif job.produced == limit:
+            job.status = "TIMED_OUT"
+
 
 @pytest.mark.parametrize("name", JOBS)
 def test_job_scenarios_run_against_scripted_jobs(
     name: str, spec: Spec, config: EmulatorConfig, state: EmulatorState
 ) -> None:
-    allowed_keys, literals = spec_allowlist(spec.document)
-    target = ScriptedJobs(EmulatorTarget(TestClient(create_api_app(config, state))))
-    result = run_scenario(
-        target,
-        SCENARIOS[name],
-        handler_image="conformance-handler:dev",
-        allowed_keys=allowed_keys,
-        literals=literals,
-        source="serverless-emulator",
-        sleep=lambda seconds: None,
-    )
-    assert result.error is None
+    result = _scripted_result(name, spec, config, state)
+    assert result.error is None, result.error
     assert all(ok for _, ok in result.checkpoints)
     assert result.cleanup_failures == []
     assert state.store.endpoints == {}
@@ -173,18 +283,11 @@ def test_job_scenarios_run_against_scripted_jobs(
     redact_check(result.fixture)
 
 
-def _scripted_result(name: str, spec: Spec, config: EmulatorConfig, state: EmulatorState):
-    allowed_keys, literals = spec_allowlist(spec.document)
+def _scripted_result(
+    name: str, spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> ScenarioResult:
     target = ScriptedJobs(EmulatorTarget(TestClient(create_api_app(config, state))))
-    return run_scenario(
-        target,
-        SCENARIOS[name],
-        handler_image="conformance-handler:dev",
-        allowed_keys=allowed_keys,
-        literals=literals,
-        source="serverless-emulator",
-        sleep=lambda seconds: None,
-    )
+    return _run_on(target, name, spec)
 
 
 def _endpoint_workers_max(result) -> int:
@@ -353,9 +456,10 @@ class _SleepNeverStarts(ScriptedJobs):
             super()._advance(job)
 
 
-def _run_on(target: ScriptedJobs, name: str, spec: Spec):
+def _run_on(target: ScriptedJobs, name: str, spec: Spec) -> ScenarioResult:
     allowed_keys, literals = spec_allowlist(spec.document)
-    time = _VirtualClock()
+    clock = _VirtualClock()
+    target.clock = clock.clock
     return run_scenario(
         target,
         SCENARIOS[name],
@@ -363,9 +467,116 @@ def _run_on(target: ScriptedJobs, name: str, spec: Spec):
         allowed_keys=allowed_keys,
         literals=literals,
         source="serverless-emulator",
-        sleep=time.sleep,
-        clock=time.clock,
+        sleep=clock.sleep,
+        clock=clock.clock,
     )
+
+
+def test_stream_lifecycle_records_queued_and_paired_reads(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    result = _scripted_result("stream_lifecycle", spec, config, state)
+    assert result.error is None, result.error
+    assert result.fixture is not None
+    observations = result.fixture["observations"]
+    assert observations["queued stream read"] == {
+        "occupierStarted": True,
+        "queuedBeforeRead": True,
+    }
+    reads = observations["stream ordinals by read"]
+    assert reads["queued reader A read 1"] == []
+    assert reads["lifecycle reader A read 2"] == []
+    assert observations["stream reader saw same ordinals"]["lifecycle reader B read 1"] is True
+    assert reads["lifecycle reader A read 4"] == [0]
+    assert reads["lifecycle reader B read 2"] == []
+    assert observations["stream reader saw same ordinals"]["lifecycle reader B read 2"] is False
+    assert reads["completed reader A read 1"] == [4]
+    assert reads["completed reader B read 1"] == []
+    recorded = next(s for s in result.fixture["steps"] if s["label"] == "completed reader A read 1")
+    assert recorded["body"]["stream"] == [{"output": {"i": 4, "marker": "lifecycle"}}]
+
+
+@pytest.mark.parametrize(
+    ("kind", "first_read", "same_ordinals"),
+    [("array", [0, 1, 2], False), ("error", None, None), ("failed job", None, None)],
+)
+def test_late_reader_handles_array_responses_and_errors(
+    kind: str,
+    first_read: list[int] | None,
+    same_ordinals: bool | None,
+    spec: Spec,
+    config: EmulatorConfig,
+    state: EmulatorState,
+) -> None:
+    class LateReaderTarget(ScriptedJobs):
+        def _read_stream(self, job: _Job) -> httpx.Response:
+            if kind == "error":
+                return httpx.Response(400, json={"error": "stream unavailable"})
+            response = super()._read_stream(job)
+            return httpx.Response(200, json=response.json()["stream"])
+
+        def _advance_stream(self, job: _Job) -> None:
+            super()._advance_stream(job)
+            if kind == "failed job" and job.status == "COMPLETED":
+                job.status = "FAILED"
+
+    target = LateReaderTarget(EmulatorTarget(TestClient(create_api_app(config, state))))
+    result = _run_on(target, "stream_late_reader", spec)
+    assert result.error is None, result.error
+    assert result.fixture is not None
+    observations = result.fixture["observations"]
+    assert observations["late stream reads"]["exercised"] == (kind != "failed job")
+    if kind != "failed job":
+        assert observations["stream ordinals by read"]["late reader A read 1"] == first_read
+        assert (
+            observations["stream reader saw same ordinals"]["late reader B read 1"] == same_ordinals
+        )
+    else:
+        assert "stream ordinals by read" not in observations
+
+
+def test_openai_vllm_captures_json_sse_disconnect_and_health(
+    spec: Spec, config: EmulatorConfig, state: EmulatorState
+) -> None:
+    result = _scripted_result("openai_vllm", spec, config, state)
+    assert result.error is None, result.error
+    assert result.fixture is not None
+    steps = {step["label"]: step for step in result.fixture["steps"]}
+    assert not [label for label in steps if label.startswith("warm-up")]  # unrecorded
+    assert steps["chat stream false"]["body"]["choices"][0]["message"]["content"] == "<str>"
+    assert steps["chat stream true"]["body"][-1]["data"] == "[DONE]"
+    assert steps["chat disconnect"]["cutShort"]
+    assert len(steps["chat disconnect"]["body"]) == 1
+    assert steps["chat unknown model"]["status"] == 404
+    assert steps["chat missing messages"]["status"] == 400
+    observations = result.fixture["observations"]
+    assert observations["chat stream false health delta"]["jobs"]["completed"] == 1
+    assert observations["chat disconnect after 5 s health delta"]["jobs"]["completed"] == 1
+    assert observations["chat unknown endpoint health delta"] == {
+        "beforeHttpStatus": 404,
+        "afterHttpStatus": 404,
+    }
+
+
+def test_gpu_opt_in_is_required_even_with_an_explicit_scenario(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    assert main(["--target", "emulator", "--scenario", "openai_vllm"]) == 2
+    assert "--include-gpu" in capsys.readouterr().err
+    default = _select([], include_slow=False, include_gpu=False)
+    assert isinstance(default, list)
+    assert SCENARIOS["openai_vllm"] not in default
+    assert _select(["openai_vllm"], include_slow=False, include_gpu=True) == [
+        SCENARIOS["openai_vllm"]
+    ]
+
+
+def test_real_gpu_probe_requires_image(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.delenv("CONFORMANCE_VLLM_IMAGE", raising=False)
+    assert main(["--target", "real", "--scenario", "openai_vllm", "--include-gpu"]) == 2
+    assert "needs CONFORMANCE_VLLM_IMAGE" in capsys.readouterr().err
 
 
 def test_timeout_probe_records_no_timeout_without_failing(
