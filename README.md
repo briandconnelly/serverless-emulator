@@ -135,6 +135,7 @@ so the emulator accepts requests that Runpod may reject with 400 or 409 and says
 | `jobs.field.s3Config` | jobs | unsupported |
 | `jobs.field.webhook` | jobs | unsupported |
 | `jobs.health` | jobs | supported |
+| `jobs.openai.other` | jobs | unsupported |
 | `jobs.policy.executionTimeout` | jobs | supported (assumed) |
 | `jobs.policy.ttl` | jobs | supported (assumed) |
 | `jobs.purge-queue` | jobs | supported |

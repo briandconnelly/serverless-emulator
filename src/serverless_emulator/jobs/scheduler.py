@@ -105,7 +105,7 @@ class _Timer(NamedTuple):
     chunk: int = 0  # the yield's index, for CHUNK timers
 
 
-WaiterKind = Literal["runsync", "stream"]
+WaiterKind = Literal["runsync", "stream", "openai"]
 
 
 @dataclass
@@ -115,7 +115,10 @@ class _Waiter:
     future: asyncio.Future
     # runsync: resolved with the terminal status body. stream: resolved with a /stream body
     # holding the chunks it claimed, when a chunk arrives, the job ends, or its wait expires.
+    # openai: resolved with the chunks yielded past `position`, when there are any or the
+    # job ends; it claims nothing, so /stream readers are unaffected.
     kind: WaiterKind = "runsync"
+    position: int = 0
 
 
 def _resolve(future: asyncio.Future, value: object) -> None:
@@ -240,6 +243,26 @@ class Scheduler:
                 self._waiters[waiter_id] = _Waiter(job.id, loop, future, kind="stream")
                 self._waiters_by_job.setdefault(job.id, set()).add(waiter_id)
                 self._push(now + STREAM_READ_WAIT_MS, _Kind.WAIT_EXPIRY, job, waiter_id)
+                future.add_done_callback(lambda done: self._drop_waiter(waiter_id, done))
+            self._finish_op(now)
+            return future
+
+    def watch_chunks(
+        self, endpoint_id: str, job_id: str, position: int, loop: asyncio.AbstractEventLoop
+    ) -> "asyncio.Future[dict | None]":
+        """The OpenAI relay's read: `{"status", "chunks"}` with the chunks yielded past
+        `position`, as soon as there are any or the job is terminal. There is no deadline
+        (the job's own timeout and ttl end it). Resolves to None if the job is removed."""
+        with self._cond:
+            now = self._begin()
+            job = self._lookup(endpoint_id, job_id)
+            future: asyncio.Future[dict | None] = loop.create_future()
+            if not self._answer_watch(job, position, loop, future):
+                waiter_id = next(self._waiter_ids)
+                self._waiters[waiter_id] = _Waiter(
+                    job.id, loop, future, kind="openai", position=position
+                )
+                self._waiters_by_job.setdefault(job.id, set()).add(waiter_id)
                 future.add_done_callback(lambda done: self._drop_waiter(waiter_id, done))
             self._finish_op(now)
             return future
@@ -747,12 +770,31 @@ class Scheduler:
         unread.clear()
         return claimed
 
+    def _answer_watch(
+        self, job: Job, position: int, loop: asyncio.AbstractEventLoop, future: asyncio.Future
+    ) -> bool:
+        """Resolve an OpenAI watch if it has chunks past `position` or the job is terminal."""
+        fresh = self._yielded.get(job.id, [])[position:]
+        if not fresh and job.status not in TERMINAL:
+            return False
+        body = {"status": job.status.value, "chunks": fresh}
+        try:
+            loop.call_soon_threadsafe(_resolve, future, body)
+        except RuntimeError:
+            pass  # the watcher's loop is closed; nothing claims, so nothing is lost
+        return True
+
     def _wake_readers(self, job: Job) -> None:
         """Answer waiting /stream readers, oldest first: each claims what is unread, and on
-        a terminal job every reader answers (later ones with an empty stream)."""
+        a terminal job every reader answers (later ones with an empty stream). OpenAI
+        watchers answer whenever they have chunks to read or the job is terminal."""
         terminal = job.status in TERMINAL
         for waiter_id in sorted(self._waiters_by_job.get(job.id, ())):
             waiter = self._waiters[waiter_id]
+            if waiter.kind == "openai":
+                if self._answer_watch(job, waiter.position, waiter.loop, waiter.future):
+                    self._detach(waiter_id)
+                continue
             if waiter.kind != "stream":
                 continue
             claimed = self._claim_unread(job)

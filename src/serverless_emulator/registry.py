@@ -299,6 +299,13 @@ FEATURES: tuple[Feature, ...] = (
         Status.UNSUPPORTED,
         blocking=True,
     ),
+    Feature(
+        "jobs.openai.other",
+        "jobs",
+        "paths under the OpenAI route other than chat/completions, completions and models",
+        Status.UNSUPPORTED,
+        blocking=True,
+    ),
     Feature("jobs.field.webhook", "jobs", "the webhook job field", Status.UNSUPPORTED),
     Feature("jobs.field.lowPriority", "jobs", "the lowPriority job field", Status.UNSUPPORTED),
     Feature("jobs.field.s3Config", "jobs", "the s3Config job field", Status.UNSUPPORTED),
