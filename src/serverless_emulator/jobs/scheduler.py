@@ -18,7 +18,6 @@ import heapq
 import itertools
 import threading
 import uuid
-from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import IntEnum
@@ -179,7 +178,9 @@ class Scheduler:
         self._executions: dict[str, Execution] = {}  # the running attempt's outcome
         # The current attempt's yields so far, and those no /stream reader has claimed yet.
         self._yielded: dict[str, list[object]] = {}
-        self._unread: dict[str, deque[object]] = {}
+        # Unread chunks are kept as positions in the yields, in order, so a claim that
+        # comes back from a reader who left returns to its place, whatever the order.
+        self._unread: dict[str, list[int]] = {}
         self._status_reads: dict[str, int] = {}
         self._retry_overrides: dict[str, Behavior] = {}
         self._counters: dict[str, dict[str, int]] = {}  # lifetime completed/failed/retried
@@ -549,8 +550,9 @@ class Scheduler:
             execution = self._executions[job.id]
             assert execution.stream is not None  # CHUNK timers exist only for streams
             chunk = copy.deepcopy(execution.stream[timer.chunk])
-            self._yielded.setdefault(job.id, []).append(chunk)
-            self._unread.setdefault(job.id, deque()).append(chunk)
+            yielded = self._yielded.setdefault(job.id, [])
+            yielded.append(chunk)
+            self._unread.setdefault(job.id, []).append(len(yielded) - 1)
             self._wake_readers(job)
         elif timer.kind is _Kind.FINISH:
             execution = self._executions[job.id]
@@ -776,7 +778,8 @@ class Scheduler:
 
     # --- stream reads ---------------------------------------------------------------
 
-    def _claim_unread(self, job: Job) -> list[object]:
+    def _claim_unread(self, job: Job) -> list[int]:
+        """Take every unread chunk's position, oldest first."""
         unread = self._unread.get(job.id)
         if not unread:
             return []
@@ -804,7 +807,9 @@ class Scheduler:
         watchers answer whenever they have chunks to read or the job is terminal."""
         terminal = job.status in TERMINAL
         for waiter_id in sorted(self._waiters_by_job.get(job.id, ())):
-            waiter = self._waiters[waiter_id]
+            waiter = self._waiters.get(waiter_id)
+            if waiter is None:
+                continue  # answered by a nested wake-up (a claim returned by _unclaim)
             if waiter.kind == "openai":
                 if self._answer_watch(job, waiter.position, waiter.loop, waiter.future):
                     self._detach(waiter_id)
@@ -821,11 +826,12 @@ class Scheduler:
         loop: asyncio.AbstractEventLoop,
         future: asyncio.Future,
         job: Job,
-        claimed: list[object],
+        claimed: list[int],
     ) -> None:
         """Resolve a /stream read on its loop. If the reader is gone by then, its claim goes
-        back to the front of the unread chunks, so a disconnect never loses a chunk."""
-        body = {"status": job.status.value, "stream": [{"output": c} for c in claimed]}
+        back among the unread chunks in yield order, so a disconnect never loses a chunk."""
+        yielded = self._yielded.get(job.id, [])
+        body = {"status": job.status.value, "stream": [{"output": yielded[i]} for i in claimed]}
         attempt = job.attempt
 
         def resolve() -> None:
@@ -840,12 +846,13 @@ class Scheduler:
             # The reader's loop is closed: nobody will read the claim, so return it now.
             self._unclaim(job.id, attempt, claimed)
 
-    def _unclaim(self, job_id: str, attempt: int, claimed: list[object]) -> None:
+    def _unclaim(self, job_id: str, attempt: int, claimed: list[int]) -> None:
         with self._cond:
             job = self._jobs.get(job_id)
             if job is None or job.removed_ms is not None or job.attempt != attempt:
                 return
-            self._unread.setdefault(job_id, deque()).extendleft(reversed(claimed))
+            unread = self._unread.setdefault(job_id, [])
+            unread[:] = sorted({*unread, *claimed})
             self._wake_readers(job)
 
     # --- waiters --------------------------------------------------------------------

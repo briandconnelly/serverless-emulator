@@ -132,6 +132,40 @@ def test_a_reader_gone_before_delivery_returns_its_claim(env: Env) -> None:
     run(main)
 
 
+def test_claims_returned_out_of_order_keep_the_yield_order(env: Env) -> None:
+    job_id = submit(env, THREE)
+
+    async def main(loop: asyncio.AbstractEventLoop) -> None:
+        first = env.scheduler.read_stream("e1", job_id, loop)
+        env.scheduler.advance(1000)  # the first reader claims "a"
+        second = env.scheduler.read_stream("e1", job_id, loop)
+        env.scheduler.advance(1000)  # the second claims "b"
+        first.cancel()
+        second.cancel()  # both left before delivery: "a" comes back first, then "b"
+        await settle()
+        body = await asyncio.wait_for(env.scheduler.read_stream("e1", job_id, loop), 5)
+        assert chunks(body) == ["a", "b"]
+
+    run(main)
+
+
+def test_a_claim_from_a_closed_loop_goes_to_the_next_reader(env: Env) -> None:
+    job_id = submit(env, THREE)
+    closed = asyncio.new_event_loop()
+
+    async def main(loop: asyncio.AbstractEventLoop) -> None:
+        env.scheduler.read_stream("e1", job_id, closed)  # the older reader
+        read = env.scheduler.read_stream("e1", job_id, loop)
+        closed.close()
+        # The older reader claims "a", cannot be answered, and returns it at once; the
+        # nested wake-up answers the second reader, which the outer pass must then skip.
+        env.scheduler.advance(1000)
+        assert chunks(await asyncio.wait_for(read, 5)) == ["a"]
+        assert env.scheduler.pending_waiters() == 0
+
+    run(main)
+
+
 def test_a_queued_read_answers_empty_after_the_wait(env: Env) -> None:
     occupier = submit(env, Behavior(executionMs=60_000))
     queued = submit(env, THREE)
