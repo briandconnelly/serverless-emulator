@@ -23,9 +23,11 @@ from conformance.run import DEFAULT_EMULATOR_IMAGE, ScenarioResult, run_scenario
 from conformance.scenarios import SCENARIOS
 from conformance.targets import Api, Capture, EmulatorTarget, RequestTarget, Target
 from serverless_emulator.app import EmulatorState, create_api_app
+from serverless_emulator.clock import ManualClock
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.jobs.scheduler import Scheduler
 from serverless_emulator.spec import Spec
+from serverless_emulator.store import Store
 
 # Wall-clock bounds for a /runsync sent by ClockedTarget.
 RUNSYNC_WALL_S = 10.0
@@ -241,7 +243,10 @@ def replay_jobs(name: str, spec: Spec) -> ScenarioResult:
     intervals advance the virtual clock instead of sleeping."""
     allowed_keys, literals = spec_allowlist(spec.document)
     config = EmulatorConfig(clock="manual")
-    state = EmulatorState.create(config, spec, behaviors=HandlerBehaviors())
+    store = Store()  # shared, so the handler stand-in can read each endpoint's env
+    state = EmulatorState(
+        spec=spec, store=store, clock=ManualClock(), behaviors=HandlerBehaviors(store)
+    )
     scheduler = state.scheduler
     target = ClockedTarget(EmulatorTarget(TestClient(create_api_app(config, state))), scheduler)
 

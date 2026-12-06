@@ -268,6 +268,11 @@ well under a second:
   waits in the queue: the fixtures were recorded on a warmed worker. A job queues only
   behind a busy slot, including one a timed-out job still holds (up to 25 s), as live
   (`execution_timeout_then_retry: policy 10000 endpoint 0 status 1 IN_QUEUE`).
+  It reads each endpoint's env as `worker_config` does: `CONFORMANCE_PROFILE=stream`
+  yields `mode: "stream"` chunks `seconds` apart (anything else once),
+  `CONFORMANCE_PROFILE=openai` yields `openai_handler`'s chat completion, and an endpoint
+  with `MODEL_NAME` gets `conformance.vllm_behaviors`, a stand-in answering in the shapes
+  `openai_vllm` recorded (not an emulated vLLM).
 - `ClockedTarget` sends each `/runsync` on a worker thread and, while it has a waiter,
   advances the clock to the next due timer until the request answers (10 s wall bound).
   Every other request runs at fixed virtual time.
