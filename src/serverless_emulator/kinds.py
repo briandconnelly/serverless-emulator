@@ -22,7 +22,7 @@ class QueueKind:
     type = "QUEUE"
     feature_id = "management.endpoints.create"
     job_operations = frozenset(
-        {"run", "runsync", "status", "cancel", "retry", "purge-queue", "health"}
+        {"run", "runsync", "status", "stream", "cancel", "retry", "purge-queue", "health"}
     )
 
     def request_urls(self, base_url: str, endpoint_id: str) -> dict[str, str]:

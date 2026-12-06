@@ -514,13 +514,86 @@ def test_endpoint_update_affects_next_job(jobs: Jobs) -> None:
     }
 
 
-def test_stream_and_status_sync_still_501(spec: Spec) -> None:
+def test_status_sync_still_501(spec: Spec) -> None:
     for config in (EmulatorConfig(clock="manual"), EmulatorConfig(clock="manual", strict=False)):
         jobs = make_jobs(spec, config)
         job_id = jobs.job_id()
-        for path in (f"stream/{job_id}", f"status-sync/{job_id}"):
-            body = assert_problem(jobs.client.get(jobs.url(path)), 501, "Not Implemented")
-            assert body["code"] == "emulator_unsupported"
+        response = jobs.client.get(jobs.url(f"status-sync/{job_id}"))
+        body = assert_problem(response, 501, "Not Implemented")
+        assert body["code"] == "emulator_unsupported"
+
+
+# --- stream --------------------------------------------------------------------------
+
+
+def test_stream_returns_unread_chunks_then_the_rest(jobs: Jobs) -> None:
+    jobs.script(executionMs=3000, stream=["a", {"b": 1}, "c"])
+    job_id = jobs.job_id()
+    jobs.state.scheduler.advance(2000)
+    response = jobs.client.get(jobs.url(f"stream/{job_id}"))
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {
+        "status": "IN_PROGRESS",
+        "stream": [{"output": "a"}, {"output": {"b": 1}}],
+    }
+    jobs.state.scheduler.advance(1000)
+    stream = jobs.client.get(jobs.url(f"stream/{job_id}")).json()
+    assert stream == {"status": "COMPLETED", "stream": [{"output": "c"}]}
+    # Finished and fully read: an empty stream, at once.
+    stream = jobs.client.get(jobs.url(f"stream/{job_id}")).json()
+    assert stream == {"status": "COMPLETED", "stream": []}
+    assert jobs.status(job_id)["output"] == []  # no aggregation
+
+
+def test_stream_waits_for_the_next_chunk(jobs: Jobs) -> None:
+    jobs.script(executionMs=2000, stream=["a", "b"])
+    job_id = jobs.job_id()
+    pending = Background(lambda: jobs.client.get(jobs.url(f"stream/{job_id}")))
+    wait_until(lambda: jobs.state.scheduler.pending_waiters("stream") == 1)
+    assert jobs.state.scheduler.pending_waiters("runsync") == 0
+    jobs.state.scheduler.advance(1000)
+    response = pending.join()
+    assert response.json() == {"status": "IN_PROGRESS", "stream": [{"output": "a"}]}
+    assert jobs.state.scheduler.pending_waiters() == 0
+
+
+def test_stream_read_expires_empty_after_10_s(jobs: Jobs) -> None:
+    jobs.script(executionMs=60_000, stream=["late"])
+    job_id = jobs.job_id()
+    pending = Background(lambda: jobs.client.get(jobs.url(f"stream/{job_id}")))
+    wait_until(lambda: jobs.state.scheduler.pending_waiters("stream") == 1)
+    jobs.state.scheduler.advance(9999)
+    assert not pending.done
+    jobs.state.scheduler.advance(1)
+    assert pending.join().json() == {"status": "IN_PROGRESS", "stream": []}
+
+
+def test_stream_of_a_plain_job_is_empty(jobs: Jobs) -> None:
+    jobs.script(executionMs=1000, output={"x": 1})
+    job_id = jobs.job_id()
+    jobs.state.scheduler.advance(1000)
+    stream = jobs.client.get(jobs.url(f"stream/{job_id}")).json()
+    assert stream == {"status": "COMPLETED", "stream": []}
+
+
+def test_stream_unknown_400_foreign_404(jobs: Jobs) -> None:
+    assert_problem(jobs.client.get(jobs.url("stream/never-issued")), 400, "Bad Request")
+    other = jobs.other.post("/v2/serverless", json={**ENDPOINT_BODY, "name": "other-ep"})
+    foreign = jobs.client.post(f"/v2/{other.json()['id']}/run", json={"input": {}})
+    response = jobs.client.get(jobs.url(f"stream/{foreign.json()['id']}"))
+    assert_problem(response, 404, "Not Found")
+
+
+def test_stream_returns_404_when_endpoint_deleted_while_waiting(jobs: Jobs) -> None:
+    jobs.script(executionMs=60_000, stream=["a"])
+    job_id = jobs.job_id()
+    pending = Background(lambda: jobs.client.get(jobs.url(f"stream/{job_id}")))
+    wait_until(lambda: jobs.state.scheduler.pending_waiters("stream") == 1)
+    deleted = jobs.other.delete(f"/v2/serverless/{jobs.endpoint_id}")
+    assert deleted.status_code == 204
+    assert_problem(pending.join(), 404, "Not Found")
+    assert jobs.state.scheduler.pending_waiters() == 0
 
 
 # --- real servers --------------------------------------------------------------------
@@ -576,6 +649,23 @@ def test_runsync_client_disconnect_drops_waiter(spec: Spec) -> None:
         served.scheduler.advance(5000)
         status = httpx.get(f"{url}/status/{record['id']}", headers=AUTH)
         assert status.json()["status"] == "COMPLETED"
+    finally:
+        served.stop()
+
+
+def test_stream_client_disconnect_drops_waiter(spec: Spec) -> None:
+    served = Served(spec, EmulatorConfig(clock="manual"))
+    try:
+        endpoint_id = served.create_endpoint(executionMs=60_000, stream=["a", "b"])
+        url = f"{served.base}/v2/{endpoint_id}"
+        job_id = httpx.post(f"{url}/run", json={"input": {}}, headers=AUTH).json()["id"]
+        with httpx.Client(timeout=0.5, headers=AUTH) as client:
+            with pytest.raises(httpx.ReadTimeout):
+                client.get(f"{url}/stream/{job_id}")
+        wait_until(lambda: served.scheduler.pending_waiters() == 0, timeout_s=2.0)
+        served.scheduler.advance(30_000)  # chunk "a" is due with no reader waiting
+        stream = httpx.get(f"{url}/stream/{job_id}", headers=AUTH).json()
+        assert stream == {"status": "IN_PROGRESS", "stream": [{"output": "a"}]}
     finally:
         served.stop()
 
