@@ -75,7 +75,9 @@ _ENDPOINT_STEPS = {
 }
 
 
-# Job operations: (description, fixture steps, assumed).
+# Job operations: (description, fixture steps, assumed). /retry stays assumed: a retry of
+# a timed-out job is fixtured, but not a retry of a handler failure, nor the ttl reset on
+# retry.
 _JOB_OPERATIONS: dict[str, tuple[str, tuple[str, ...], bool]] = {
     "run": (
         "the /run operation",
@@ -107,7 +109,7 @@ _JOB_OPERATIONS: dict[str, tuple[str, tuple[str, ...], bool]] = {
             "execution_timeout_then_retry:retry",
             "execution_timeout_then_retry:retry attempt status 3 FAILED",
         ),
-        False,
+        True,
     ),
     "purge-queue": ("the /purge-queue operation", ("purge_queue:purge-queue",), False),
     "health": (
@@ -257,6 +259,7 @@ FEATURES: tuple[Feature, ...] = (
         for op, (description, steps, assumed) in _JOB_OPERATIONS.items()
     ),
     # Enforced and winning over the endpoint `timeout` either way; a timeout ends FAILED.
+    # Assumed: the 600 000 ms default (neither limit set) is not probed.
     Feature(
         "jobs.policy.executionTimeout",
         "jobs",
@@ -267,15 +270,17 @@ FEATURES: tuple[Feature, ...] = (
             "endpoint_timeout_precedence:endpoint 10000 policy 30000 status 2 COMPLETED",
             "endpoint_timeout_precedence:endpoint 30000 policy 10000 status 2 FAILED",
         ),
+        assumed=True,
     ),
-    # Expiry of a queued and of a started job are probed; the origin for a started job
-    # (submission or start) is not (docs/design.md, "Probed rules").
+    # Expiry of a queued and of a started job are probed. Assumed: the origin for a started
+    # job (submission or start) and the ttl reset on retry (docs/design.md, "Probed rules").
     Feature(
         "jobs.policy.ttl",
         "jobs",
         "the policy.ttl job field",
         Status.SUPPORTED,
         ("ttl_expiry_in_queue:status after ttl", "ttl_started_job:status at 30 s"),
+        assumed=True,
     ),
     # Only /runsync retention is probed; /run retention (30 min) is assumed from the docs.
     Feature(

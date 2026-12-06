@@ -214,7 +214,7 @@ well under a second:
   completes at once, `sleep` runs for `seconds`, and `fail`, an unknown mode or a missing
   `input` fails after 1 ms (so the first poll sees `IN_PROGRESS`, as live). No behavior
   waits in the queue: the fixtures were recorded on a warmed worker. A job queues only
-  behind a busy slot, including one a timed-out job's sleep still holds, as live
+  behind a busy slot, including one a timed-out job still holds (up to 25 s), as live
   (`execution_timeout_then_retry: policy 10000 endpoint 0 status 1 IN_QUEUE`).
 - `ClockedTarget` sends each `/runsync` on a worker thread and, while it has a waiter,
   advances the clock to the next due timer until the request answers (10 s wall bound).

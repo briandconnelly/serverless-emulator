@@ -165,8 +165,9 @@ def test_timeout_probe_reads_the_emulator_rules() -> None:
         assert live["execution timeout enforcement"][trial]["status"] == "FAILED"
         assert enforcement[trial]["status"] == "FAILED"
         assert enforcement[trial]["executionTime"] == 10_000  # exactly the limit
-    # The policy-only job waits for the endpoint-only job's handler (60 s from its start).
-    assert enforcement["policyOnly"]["delayTime"] == 50_000
+    # The policy-only job waits out the endpoint-only job's held slot (25 s after its
+    # timeout; live: 20 083).
+    assert enforcement["policyOnly"]["delayTime"] == 25_000
     assert observed["endpoint timeout settings"] == {
         "createdTimeout": 10_000,
         "patch0ResponseTimeout": 0,
@@ -177,11 +178,11 @@ def test_timeout_probe_reads_the_emulator_rules() -> None:
     assert retry["retryHttpStatus"] == 200 and retry["nonTerminalSeenAfterRetry"]
     assert retry["retriedPolicyOnlyTrial"] and not retry["timedOutJobFound"]
     assert retry["statusesAfterRetry"] == live["retry after timeout"]["statusesAfterRetry"]
-    # A fresh deadline per attempt; delayTime from the original submission (10 000), so it
-    # covers the first attempt and its handler's remaining run (to 120 000).
+    # A fresh deadline per attempt; delayTime from the original submission (at 10 000) to
+    # the end of the first attempt's held slot (timeout at 45 000 + 25 000; live: 63 593).
     assert retry["retryAttempt"] == {
         "status": "FAILED",
-        "delayTime": 110_000,
+        "delayTime": 60_000,
         "executionTime": 10_000,
     }
 

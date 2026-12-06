@@ -110,7 +110,8 @@ A behavior is `{"queueDelayMs", "executionMs", "outcome": "COMPLETED"|"FAILED", 
 "error"}`, every key optional. With nothing scripted, a job completes at once and echoes its
 `input`. A job still running at its execution timeout (`policy.executionTimeout`, else the
 endpoint's `timeout` if above 0, else 600 000 ms) ends `FAILED`, as on Runpod (never
-`TIMED_OUT`), and its worker stays busy until the behavior's `executionMs` has elapsed.
+`TIMED_OUT`), and its worker stays busy for the rest of the behavior's `executionMs`, at
+most 25 s (live, the worker was free again about 22–27 s after a timeout).
 
 ## Compatibility
 
@@ -134,11 +135,11 @@ so the emulator accepts requests that Runpod may reject with 400 or 409 and says
 | `jobs.field.s3Config` | jobs | unsupported |
 | `jobs.field.webhook` | jobs | unsupported |
 | `jobs.health` | jobs | supported |
-| `jobs.policy.executionTimeout` | jobs | supported |
-| `jobs.policy.ttl` | jobs | supported |
+| `jobs.policy.executionTimeout` | jobs | supported (assumed) |
+| `jobs.policy.ttl` | jobs | supported (assumed) |
 | `jobs.purge-queue` | jobs | supported |
 | `jobs.retention` | jobs | supported (assumed) |
-| `jobs.retry` | jobs | supported |
+| `jobs.retry` | jobs | supported (assumed) |
 | `jobs.run` | jobs | supported |
 | `jobs.runsync` | jobs | supported |
 | `jobs.status` | jobs | supported |

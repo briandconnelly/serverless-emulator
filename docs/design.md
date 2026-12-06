@@ -438,12 +438,14 @@ this **contradicts** the earlier "jobs stay `IN_QUEUE`"; see "Probed rules").
 Lifecycle: `IN_QUEUE` → (slot free and scripted `queueDelayMs` elapsed) → `IN_PROGRESS`
 → (scripted `executionMs` elapsed) → `COMPLETED` or `FAILED`; or → `FAILED` when the
 effective execution timeout elapses first (**probed**; this **contradicts** the docs'
-`TIMED_OUT`, which the emulator never produces), its slot staying busy until the scripted
-`executionMs` has elapsed; `CANCELLED` from `IN_QUEUE` or `IN_PROGRESS`.
+`TIMED_OUT`, which the emulator never produces), its slot staying busy for the rest of the
+scripted `executionMs`, at most 25 s; `CANCELLED` from `IN_QUEUE` or `IN_PROGRESS`.
 
 **Tie-breaking**, when events fall on the same instant: cancel requests win over timers;
 among timers, completion beats timeout. A slot is released in the same transition that
-ends the job, and the next queued job (FIFO by submission) is claimed in the same step.
+ends the job, except after a timeout, where a later RELEASE timer frees it (see "Probed
+rules"); the next queued job (FIFO by submission) is claimed in the step that frees the
+slot.
 
 **Effective policy.** Timeout and ttl precedence (job policy vs endpoint settings),
 bounds, deadline origins (submission vs start) and behavior on retry come from the probe
@@ -460,7 +462,7 @@ responds per the probe result.
 behavior scripted for that job id if one exists, else the endpoint's next FIFO behavior.
 
 **health** is computed from scheduler state: `workers.running` = busy slots (including one
-a timed-out job's handler still holds), `workers.idle` = `max(workers.min - running, 0)`.
+a timed-out job still holds; **assumed**), `workers.idle` = `max(workers.min - running, 0)`.
 
 ### Probed rules
 
@@ -645,12 +647,18 @@ Rules (settled unless marked):
   the policy-only job queued (`execution_timeout_then_retry: policy 10000 endpoint 0
   status 1 IN_QUEUE`) and started 20083 ms after submission; after the policy-only
   timeout, the retried attempt queued about 26 s (both start times from `delayTime` and
-  `elapsedMs`). The emulator models this minimally: a
-  timed-out attempt's slot stays busy until its scripted `executionMs` would have ended
-  (`workers.running` counts it, `jobs.inProgress` does not). See the gaps for how the
+  `elapsedMs`). The emulator models this minimally: a timed-out attempt's slot stays busy
+  for the rest of its scripted `executionMs`, at most 25 000 ms
+  (`TIMED_OUT_SLOT_HOLD_MS`, derived from the ~22–27 s above: an observed value, not a
+  contract), then a RELEASE timer frees it, even if the job has since been retried or
+  removed. During the hold `workers.running` counts the slot and `jobs.inProgress` does
+  not (**assumed**: health was not read during a hold live). See the gaps for how the
   timing differs.
 - **Retry after a timeout.** `POST /retry` on the timed-out job → 200 `{id, status:
-  "IN_QUEUE"}` (`execution_timeout_then_retry: retry`); the job then goes `IN_QUEUE` →
+  "IN_QUEUE"}` (`execution_timeout_then_retry: retry`). The status right after the retry
+  showed `IN_QUEUE` with `{id, status}` plus two undocumented keys (`after retry status 1
+  IN_QUEUE`; names not recorded), where a fresh job's `IN_QUEUE` showed none; the emulator
+  does not invent them (`compare_jobs` ignores dropped keys). The job then goes `IN_QUEUE` →
   `IN_PROGRESS` → `FAILED` (`after retry status 1 IN_QUEUE`, `retry attempt status 1
   IN_QUEUE` … `retry attempt status 3 FAILED`; `observation retry after timeout`). The
   retried attempt's `delayTime` (63593) runs from the **original submission**, not from
@@ -671,9 +679,11 @@ replay does not compare them):
 - **How long the worker stays busy.** Live freed the worker about 22–27 s after a
   timeout, earlier than the handler's 60 s sleep would have ended (consistent with the
   worker being stopped and replaced rather than the handler running on; not observed
-  directly). The emulator holds the slot until the scripted `executionMs` ends, so its
-  `delayTime` after a timeout is longer (replay: 50000 and 110000 against live 20083 and
-  63593).
+  directly). The emulator holds the slot for the rest of the scripted `executionMs`, at
+  most 25 000 ms (a fixed value inside the observed range, not a model of the
+  replacement), so its `delayTime` after a timeout differs a little (replay: 25000 and
+  60000 against live 20083 and 63593). Without the cap, a huge `executionMs` would hold
+  the slot (and block the endpoint) indefinitely.
 
 Inconclusive:
 

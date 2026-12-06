@@ -8,8 +8,8 @@ Time moves through a heap of timers. Each locked operation first settles timers 
 strictly before now, applies itself, then settles timers due at or before now, so under the
 manual clock an operation at the instant a timer is due wins the tie. A timer that no longer
 applies (the job moved on, was retried, removed, or the waiter left) is skipped when popped,
-except the FINISH timer of an attempt that timed out: it frees the slot that attempt's
-handler still holds.
+except a RELEASE timer: it frees the slot a timed-out attempt still holds, whatever has
+happened to the job since.
 """
 
 import asyncio
@@ -33,6 +33,12 @@ DEFAULT_EXECUTION_TIMEOUT_MS = 600_000
 DEFAULT_TTL_MS = 86_400_000
 RUN_RETENTION_MS = 1_800_000
 RUNSYNC_RETENTION_MS = 60_000
+# After a timeout, the slot stays busy for the rest of the scripted execution, at most this
+# long. Derived from the live observation that the worker was free again about 22-27 s
+# after each timeout (`execution_timeout_then_retry`: the policy-only job and the retried
+# attempt started about 22 s and 27 s after the previous attempt failed); an observed
+# value, not a documented contract.
+TIMED_OUT_SLOT_HOLD_MS = 25_000
 DRIVER_JOIN_S = 5.0
 DRIVER_THREAD_NAME = "scheduler-driver"
 
@@ -74,6 +80,7 @@ class _Kind(IntEnum):
     TTL = 3
     READY = 4
     RETENTION = 5
+    RELEASE = 6  # frees the slot a timed-out attempt still holds
 
 
 class _Timer(NamedTuple):
@@ -144,8 +151,8 @@ class Scheduler:
         self._by_endpoint: dict[str, list[str]] = {}  # job ids in submit order
         self._ready: dict[str, list[tuple[int, str]]] = {}  # heap of (queue_seq, job id)
         self._running: dict[str, set[str]] = {}  # slots running an IN_PROGRESS job
-        # Slots still held by a timed-out attempt's handler, as (job id, attempt), until its
-        # scripted execution would have ended (its FINISH timer).
+        # Slots still held by a timed-out attempt, as (job id, attempt), until its RELEASE
+        # timer.
         self._draining: dict[str, set[tuple[str, int]]] = {}
         self._executions: dict[str, Execution] = {}  # the running attempt's outcome
         self._status_reads: dict[str, int] = {}
@@ -385,9 +392,9 @@ class Scheduler:
         heapq.heappush(self._timers, timer)
 
     def _drain_key(self, timer: _Timer) -> tuple[str, tuple[str, int]] | None:
-        """(endpoint id, drain key) if `timer` is the FINISH of an attempt that timed out
-        and still holds its slot; checked before the job, which may be gone by then."""
-        if timer.kind is not _Kind.FINISH:
+        """(endpoint id, drain key) if `timer` is the RELEASE of an attempt that still holds
+        its slot; checked without the job, which may be gone by then."""
+        if timer.kind is not _Kind.RELEASE:
             return None
         endpoint_id = self._issued.get(timer.job_id)
         key = (timer.job_id, timer.attempt)
@@ -398,8 +405,8 @@ class Scheduler:
     def _is_live(self, timer: _Timer) -> bool:
         if timer.kind is _Kind.WAIT_EXPIRY:
             return timer.waiter_id in self._waiters
-        if self._drain_key(timer) is not None:
-            return True
+        if timer.kind is _Kind.RELEASE:
+            return self._drain_key(timer) is not None
         job = self._jobs.get(timer.job_id)
         if job is None or job.removed_ms is not None or job.attempt != timer.attempt:
             return False
@@ -436,9 +443,9 @@ class Scheduler:
             job = self._jobs[timer.job_id]
             self._release(timer.waiter_id, status_body(job))
             return
-        drained = self._drain_key(timer)
-        if drained is not None:
-            # The timed-out attempt's handler has finished: its slot is free.
+        if timer.kind is _Kind.RELEASE:
+            drained = self._drain_key(timer)
+            assert drained is not None  # _settle fires only live timers
             endpoint_id, key = drained
             self._draining[endpoint_id].discard(key)
             self._claim(endpoint_id, at)
@@ -451,8 +458,11 @@ class Scheduler:
         elif timer.kind is _Kind.TIMEOUT:
             # Live, a job past its execution timeout ends FAILED, never TIMED_OUT, and the
             # next job waits for the worker (docs/design.md, "Probed rules"): the slot stays
-            # held until the scripted execution would have ended.
-            self._end(job, JobStatus.FAILED, at, output=None, error=None, drain=True)
+            # busy for the rest of the scripted execution, at most TIMED_OUT_SLOT_HOLD_MS.
+            assert job.started_ms is not None  # an IN_PROGRESS job has started
+            remaining = job.started_ms + self._executions[job.id].duration_ms - at
+            hold_ms = min(remaining, TIMED_OUT_SLOT_HOLD_MS)
+            self._end(job, JobStatus.FAILED, at, output=None, error=None, hold_ms=hold_ms)
         elif timer.kind is _Kind.TTL:
             self._remove(job, "ttl", at)
         elif timer.kind is _Kind.READY:
@@ -554,10 +564,10 @@ class Scheduler:
         *,
         output: object,
         error: str | None,
-        drain: bool = False,
+        hold_ms: int = 0,
     ) -> None:
-        """End the job. A running job's slot is freed, or with `drain` held until the
-        attempt's FINISH timer."""
+        """End the job. A running job's slot is freed, or with `hold_ms` > 0 held until a
+        RELEASE timer that long from now."""
         was_running = job.status is JobStatus.IN_PROGRESS
         job.status = status
         job.ended_ms = at
@@ -572,10 +582,11 @@ class Scheduler:
         retention = RUNSYNC_RETENTION_MS if job.sync else RUN_RETENTION_MS
         self._push(at + retention, _Kind.RETENTION, job)
         self._release_job_waiters(job.id, status_body(job))
-        if was_running and drain:
+        if was_running and hold_ms > 0:
             self._running.get(job.endpoint_id, set()).discard(job.id)
             self._executions.pop(job.id, None)
             self._draining.setdefault(job.endpoint_id, set()).add((job.id, job.attempt))
+            self._push(at + hold_ms, _Kind.RELEASE, job)
         elif was_running:
             self._free_slot(job, at)
 

@@ -7,9 +7,11 @@ from dataclasses import dataclass
 import pytest
 
 from serverless_emulator.clock import ManualClock, RealClock
+from serverless_emulator.jobs import scheduler as scheduler_module
 from serverless_emulator.jobs.behaviors import ScriptedBehaviors
 from serverless_emulator.jobs.model import Behavior
 from serverless_emulator.jobs.scheduler import (
+    TIMED_OUT_SLOT_HOLD_MS,
     ClockNotManual,
     EmulatorShuttingDown,
     EndpointGone,
@@ -223,6 +225,53 @@ def test_timed_out_handler_holds_the_slot_until_its_execution_ends() -> None:
     assert env.scheduler.status("e1", timed)["status"] == "FAILED"  # unchanged by its FINISH
 
 
+def test_held_slot_is_released_at_most_25_s_after_the_timeout() -> None:
+    env = make_env(timeout=5000)
+    env.behaviors.queue("e1", [Behavior(executionMs=10**10), Behavior(output="next")])
+    timed = env.scheduler.submit("e1", {"input": 1}, sync=False)["id"]
+    env.scheduler.advance(5000)
+    queued = env.scheduler.submit("e1", {"input": 2}, sync=False)["id"]
+    env.scheduler.advance(TIMED_OUT_SLOT_HOLD_MS - 1)
+    assert env.scheduler.status("e1", queued) == {"id": queued, "status": "IN_QUEUE"}
+    env.scheduler.advance(1)
+    assert env.scheduler.status("e1", queued)["status"] == "COMPLETED"
+    assert env.scheduler.status("e1", queued)["delayTime"] == TIMED_OUT_SLOT_HOLD_MS
+    assert env.scheduler.status("e1", timed)["status"] == "FAILED"
+    assert env.scheduler.health("e1")["workers"] == {"idle": 0, "running": 0}
+
+
+def test_reset_during_a_hold_frees_the_slot() -> None:
+    env = make_env(timeout=5000)
+    env.behaviors.queue("e1", [Behavior(executionMs=60_000)])
+    env.scheduler.submit("e1", {"input": 1}, sync=False)
+    env.scheduler.advance(5000)
+    assert env.scheduler.health("e1")["workers"]["running"] == 1
+    env.scheduler.reset()
+    assert env.scheduler._draining == {}
+    assert env.scheduler.next_due_ms() is None  # the RELEASE timer no longer applies
+    job_id = env.scheduler.submit("e1", {"input": 2}, sync=False)["id"]
+    assert env.scheduler.status("e1", job_id)["status"] == "COMPLETED"
+
+
+def test_held_slot_is_released_after_retention_removes_its_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Retention (60 s at least) cannot fire within the 25 s hold with the real constants;
+    # shorten it so the job is gone while its slot is still held.
+    monkeypatch.setattr(scheduler_module, "RUN_RETENTION_MS", 1000)
+    env = make_env(timeout=5000)
+    env.behaviors.queue("e1", [Behavior(executionMs=60_000), Behavior(output="next")])
+    timed = env.scheduler.submit("e1", {"input": 1}, sync=False)["id"]
+    env.scheduler.advance(6000)
+    with pytest.raises(JobGone):
+        env.scheduler.status("e1", timed)
+    queued = env.scheduler.submit("e1", {"input": 2}, sync=False)["id"]
+    assert env.scheduler.health("e1")["workers"]["running"] == 1
+    env.scheduler.advance(TIMED_OUT_SLOT_HOLD_MS - 1000)
+    assert env.scheduler.status("e1", queued)["status"] == "COMPLETED"
+    assert env.scheduler.health("e1")["workers"]["running"] == 0
+
+
 def test_held_slot_is_dropped_with_its_endpoint() -> None:
     env = make_env(timeout=5000)
     env.behaviors.queue("e1", [Behavior(executionMs=12_000)])
@@ -332,19 +381,19 @@ def test_retry_delay_counts_from_the_original_submission() -> None:
     }
     env.scheduler.advance(1000)
     assert env.scheduler.retry("e1", job_id) == {"id": job_id, "status": "IN_QUEUE"}
-    env.scheduler.advance(53_999)
+    env.scheduler.advance(23_999)
     assert env.scheduler.status("e1", job_id) == {"id": job_id, "status": "IN_QUEUE"}
-    env.scheduler.advance(1)  # the first attempt's handler ends at 60 000
+    env.scheduler.advance(1)  # the first attempt's slot is released 25 000 after its timeout
     assert env.scheduler.status("e1", job_id) == {
         "id": job_id,
         "status": "IN_PROGRESS",
-        "delayTime": 60_000,
+        "delayTime": 30_000,
     }
     env.scheduler.advance(5000)
     assert env.scheduler.status("e1", job_id) == {
         "id": job_id,
         "status": "FAILED",
-        "delayTime": 60_000,
+        "delayTime": 30_000,
         "executionTime": 5000,
     }
 
