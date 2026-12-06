@@ -13,7 +13,7 @@ import json
 import re
 import secrets
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
@@ -30,6 +30,8 @@ MASKED = "<masked>"
 ENUM_LIKE = re.compile(r"^(?:[A-Z][A-Z0-9_]*|[a-z]+(?:_[a-z]+)+)$")
 _SSE_LITERALS = frozenset({"[DONE]"})
 _SSE_FIELDS = frozenset({"event", "id", "retry"})
+DEFAULT_VLLM_IMAGE = "conformance-vllm:dev"
+DEFAULT_VLLM_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 
 
 class CheckpointError(Exception):
@@ -289,6 +291,8 @@ class ScenarioContext:
     token: str = field(default_factory=lambda: secrets.token_hex(4))
     sleep: Callable[[float], None] = time.sleep
     clock: Callable[[], float] = time.monotonic
+    vllm_image: str = DEFAULT_VLLM_IMAGE
+    vllm_model: str = DEFAULT_VLLM_MODEL
 
     def wait(self, seconds: float) -> None:
         self.sleep(seconds)
@@ -324,6 +328,8 @@ class Scenario:
     live_cost: str
     # Excluded unless the CLI gets --include-slow.
     slow: bool = False
+    # Excluded unless the CLI gets --include-gpu.
+    gpu: bool = False
 
 
 # --- helpers ---------------------------------------------------------------------------
@@ -881,6 +887,7 @@ PAUSED_CODE = "ENDPOINT_PAUSED"
 
 class _JobRun(_Run):
     endpoint_id: str = ""
+    template_id: str = ""
 
     def __init__(self, name: str, target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
         super().__init__(name, target, rec, ctx)
@@ -890,15 +897,32 @@ class _JobRun(_Run):
         self.created_endpoint: dict[str, Any] = {}
 
     def setup(
-        self, *, workers_max: int = 1, warm: bool = True, idle_timeout: int = 30, **endpoint: Any
+        self,
+        *,
+        workers_max: int = 1,
+        warm: bool = True,
+        idle_timeout: int = 30,
+        suffix: str = "",
+        template_env: dict[str, str] | None = None,
+        image: str | None = None,
+        **endpoint: Any,
     ) -> str:
         """Create the scenario's template and endpoint (`endpoint` adds body fields);
         optionally wait out a cold start."""
-        template_id = self.template("create template", serverless=True)
+        qualifier = f"{suffix} " if suffix else ""
+        template_fields = {} if template_env is None else {"env": template_env}
+        self.template_id = self.template(
+            f"create {qualifier}template",
+            name=self.resource_name(suffix),
+            image=image or self.ctx.handler_image,
+            serverless=True,
+            **template_fields,
+        )
         created = self.endpoint(
-            "create endpoint",
+            f"create {qualifier}endpoint",
             self.endpoint_body(
-                templateId=template_id,
+                suffix,
+                templateId=self.template_id,
                 # A longer idle timeout keeps the warmed worker for the whole scenario.
                 workers={"min": 0, "max": workers_max, "idleTimeout": idle_timeout},
                 **endpoint,
@@ -1472,6 +1496,355 @@ def run_retention(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     run.jobs("status after 31 min", "GET", f"status/{job_id}")
 
 
+class _StreamRun(_JobRun):
+    def setup_stream(self, *, aggregate: bool = False, suffix: str = "") -> None:
+        env = {"CONFORMANCE_PROFILE": "stream"}
+        if aggregate:
+            env["RETURN_AGGREGATE_STREAM"] = "1"
+        self.setup(template_env=env, suffix=suffix)
+
+    def submit_stream(
+        self,
+        marker: str,
+        count: int,
+        seconds: float = 2,
+        *,
+        fail_after: int | None = None,
+        sync: bool = False,
+        policy: dict | None = None,
+    ) -> tuple[int, dict]:
+        job_input = {"mode": "stream", "count": count, "seconds": seconds, "marker": marker}
+        if fail_after is not None:
+            job_input["failAfter"] = fail_after
+        label = f"{'runsync' if sync else 'run'} {marker}"
+        return self.submit(label, job_input, sync=sync, policy=policy)
+
+    def read(self, label: str, job_id: str) -> list[int] | None:
+        status, body = self.jobs(label, "GET", f"stream/{job_id}")
+        # The recorder preserves a top-level array even when jobs() returns an empty dict.
+        raw = self.rec.steps[-1].body
+        chunks = raw if isinstance(raw, list) else body.get("stream")
+        ordinals = None
+        if _ok(status) and isinstance(chunks, list):
+            ordinals = []
+            for chunk in chunks:
+                output = chunk.get("output") if isinstance(chunk, dict) else None
+                ordinal = output.get("i") if isinstance(output, dict) else None
+                if type(ordinal) is int:
+                    ordinals.append(ordinal)
+        self.rec.observe("stream ordinals by read", {label: ordinals})
+        return ordinals
+
+    def read_again(self, label: str, job_id: str, first: list[int] | None) -> None:
+        second = self.read(label, job_id)
+        self.rec.observe(
+            "stream reader saw same ordinals",
+            {label: first == second if first is not None and second is not None else None},
+        )
+
+    def reads(
+        self, prefix: str, job_id: str, *, two_readers: bool = False
+    ) -> Iterator[tuple[list[int] | None, str | None]]:
+        # Poll /status separately because a /stream array has no job status.
+        deadline = self.ctx.clock() + 120
+        for number in range(1, 122):
+            started = self.ctx.clock()
+            ordinals = self.read(f"{prefix} reader A read {number}", job_id)
+            if two_readers and number % 2 == 0:
+                self.read_again(f"{prefix} reader B read {number // 2}", job_id, ordinals)
+            http_status, body = self.jobs(f"{prefix} status {number}", "GET", f"status/{job_id}")
+            raw_status = body.get("status")
+            status = raw_status if _ok(http_status) and isinstance(raw_status, str) else None
+            yield ordinals, status
+            if not _ok(http_status) or status in TERMINAL or self.ctx.clock() >= deadline:
+                return
+            self.ctx.wait(max(started + 1 - self.ctx.clock(), 0))
+
+
+def stream_lifecycle(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _StreamRun("stream_lifecycle", target, rec, ctx)
+    run.setup_stream()
+    occupy_http, body = run.submit_stream("occupier", 2, seconds=8)
+    occupier = body.get("id")
+    if not _ok(occupy_http) or not isinstance(occupier, str):
+        occupier = None
+    occupier_started = False
+    if occupier is not None:
+        seen = run.follow(
+            "occupier",
+            occupier,
+            until=frozenset({"IN_PROGRESS"}) | TERMINAL,
+            timeout_s=15,
+            required=False,
+        )
+        occupier_started = seen[-1:] == ["IN_PROGRESS"]
+    job_id = _job_id(run, "run lifecycle", *run.submit_stream("lifecycle", 5))
+    queued_http, queued = run.jobs("status before queued read", "GET", f"status/{job_id}")
+    run.read("queued reader A read 1", job_id)
+    rec.observe(
+        "queued stream read",
+        {
+            "occupierStarted": occupier_started,
+            "queuedBeforeRead": _ok(queued_http) and queued.get("status") == "IN_QUEUE",
+        },
+    )
+    if occupier is not None:
+        run.jobs("cancel stream occupier", "POST", f"cancel/{occupier}")
+
+    completed = False
+    for _, status in run.reads("lifecycle", job_id, two_readers=True):
+        if status == "COMPLETED":
+            completed = True
+            first = run.read("completed reader A read 1", job_id)
+            run.read_again("completed reader B read 1", job_id, first)
+    rec.observe("post-completion stream reads", {"exercised": completed})
+    run.jobs("final status", "GET", f"status/{job_id}")
+
+
+def stream_late_reader(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _StreamRun("stream_late_reader", target, rec, ctx)
+    run.setup_stream()
+    job_id = _job_id(run, "run late reader", *run.submit_stream("late reader", 3))
+    seen = run.follow("late reader", job_id, required=False)
+    completed = seen[-1:] == ["COMPLETED"]
+    rec.observe("late stream reads", {"exercised": completed})
+    if completed:
+        ctx.wait(5)
+        first = run.read("late reader A read 1", job_id)
+        run.read_again("late reader B read 1", job_id, first)
+        run.jobs("status after late reads", "GET", f"status/{job_id}")
+
+
+def stream_aggregate(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _StreamRun("stream_aggregate", target, rec, ctx)
+    run.setup_stream(aggregate=True, suffix="aggregate")
+    status, body = run.submit_stream("aggregate on", 3)
+    job_id = body.get("id")
+    if _ok(status) and isinstance(job_id, str):
+        run.follow("aggregate on", job_id, required=False)
+    run.submit_stream("aggregate on", 3, sync=True)
+    run.setup_stream(suffix="unaggregated")
+    run.submit_stream("aggregate off", 3, sync=True)
+
+
+def stream_failure_retry(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _StreamRun("stream_failure_retry", target, rec, ctx)
+    run.setup_stream()
+    job_id = _job_id(run, "run failure", *run.submit_stream("failure", 4, fail_after=2))
+    first_ordinals = []
+    for ordinals, status in run.reads("first attempt", job_id):
+        first_ordinals.extend(ordinals or [])
+        if status in TERMINAL:
+            first_ordinals.extend(run.read("first attempt terminal reader A read 1", job_id) or [])
+    retry_http, _ = run.jobs("retry stream job", "POST", f"retry/{job_id}")
+    immediate = None
+    requeued = False
+    retry_ordinals = []
+    if _ok(retry_http):
+        immediate = run.read("after retry reader A read 1", job_id)
+        seen = run.follow(
+            "after retry", job_id, until=ACTIVE, timeout_s=RETRY_REQUEUE_S, required=False
+        )
+        requeued = bool(seen) and seen[-1] in ACTIVE
+        if requeued:
+            for ordinals, status in run.reads("retry attempt", job_id):
+                retry_ordinals.extend(ordinals or [])
+                if status in TERMINAL:
+                    retry_ordinals.extend(run.read("retry terminal reader A read 1", job_id) or [])
+    rec.observe(
+        "stream retry",
+        {
+            "firstAttemptOrdinals": first_ordinals,
+            "retryHttpStatus": retry_http,
+            "requeueObserved": requeued,
+            "immediateOrdinalOverlap": sorted(set(immediate) & set(first_ordinals))
+            if immediate is not None
+            else None,
+            "retryAttemptOrdinals": retry_ordinals if requeued else None,
+            "retryReadStartedAtZero": retry_ordinals[0] == 0 if retry_ordinals else None,
+        },
+    )
+
+
+def stream_cancel_timeout(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _StreamRun("stream_cancel_timeout", target, rec, ctx)
+    run.setup_stream()
+    job_id = _job_id(run, "run cancel trial", *run.submit_stream("cancel trial", 5))
+    cancel_http = None
+    for ordinals, status in run.reads("cancel trial", job_id):
+        if ordinals and status == "IN_PROGRESS":
+            cancel_http, _ = run.jobs("cancel stream job", "POST", f"cancel/{job_id}")
+            first = run.read("after cancel reader A read 1", job_id)
+            run.read_again("after cancel reader B read 1", job_id, first)
+            run.jobs("status after cancel", "GET", f"status/{job_id}")
+            break
+    rec.observe(
+        "mid-stream cancel", {"exercised": cancel_http is not None, "httpStatus": cancel_http}
+    )
+
+    status, body = run.submit_stream("timeout trial", 10, policy={"executionTimeout": 5000})
+    job_id = _job_id(run, "run timeout trial", status, body)
+    for _, job_status in run.reads("timeout trial", job_id):
+        if job_status in TERMINAL:
+            run.read("timeout terminal reader A read 1", job_id)
+
+
+def stream_errors(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _StreamRun("stream_errors", target, rec, ctx)
+    run.setup_stream()
+    stream_endpoint = run.endpoint_id
+    run.read("unknown job reader A read 1", UNKNOWN_ID)
+    status, body = run.submit_stream("short ttl", 1, policy={"ttl": 10000})
+    job_id = body.get("id")
+    ttl_submitted = _ok(status) and isinstance(job_id, str)
+    rec.observe("stream TTL trial", {"submitted": ttl_submitted})
+    if ttl_submitted:
+        run.follow("short ttl", job_id, required=False, timeout_s=10)
+        run.read("before ttl reader A read 1", job_id)
+        ctx.wait(12)
+        run.jobs("status after ttl", "GET", f"status/{job_id}")
+        run.read("after ttl reader A read 1", job_id)
+
+    plain_endpoint = run.setup(suffix="plain")
+    job_id = _job_id(run, "run plain echo", *run.submit("run plain echo", _echo()))
+    seen = run.follow("plain echo", job_id, required=False)
+    rec.observe("non-generator stream read", {"completedBeforeRead": seen[-1:] == ["COMPLETED"]})
+    run.endpoint_id = stream_endpoint
+    run.read("other endpoint reader A read 1", job_id)
+    run.endpoint_id = plain_endpoint
+    run.read("plain job reader A read 1", job_id)
+
+
+class _OpenAIRun(_JobRun):
+    def _health(self, label: str) -> tuple[int, dict[str, dict[str, int]]]:
+        status, body = self.jobs(label, "GET", "health")
+        counts = {}
+        for group, keys in (
+            ("jobs", ("completed", "failed", "inProgress", "inQueue", "retried")),
+            ("workers", ("idle", "running")),
+        ):
+            values = body.get(group)
+            if _ok(status) and isinstance(values, dict):
+                counts[group] = {key: values[key] for key in keys if type(values.get(key)) is int}
+        return status, counts
+
+    def _health_after(self, label: str, before: tuple[int, dict[str, dict[str, int]]]) -> None:
+        before_http, before_counts = before
+        after_http, after_counts = self._health(f"{label} health after")
+        self.rec.observe(
+            f"{label} health delta",
+            {
+                "beforeHttpStatus": before_http,
+                "afterHttpStatus": after_http,
+                **{
+                    group: {key: after[key] - old[key] for key in after.keys() & old.keys()}
+                    for group, after in after_counts.items()
+                    if (old := before_counts.get(group)) is not None
+                },
+            },
+        )
+
+    def openai(
+        self,
+        label: str,
+        method: str,
+        route: str,
+        *,
+        body: dict | None = None,
+        auth: str = f"Bearer {API_KEY}",
+        disconnect: bool = False,
+    ) -> Capture | None:
+        before = self._health(f"{label} health before")
+        path = f"/v2/{self.endpoint_id}/openai/v1/{route}"
+        capture = None
+        try:
+            capture = self.target.stream(
+                "jobs",
+                method,
+                path,
+                json=body,
+                headers={"Authorization": auth},
+                max_s=90,
+                max_bytes=64 * 1024,
+                stop_after_first_event=disconnect,
+            )
+        except httpx.TimeoutException:
+            self.rec.observe(label, {"timedOutBeforeHeaders": True})
+        else:
+            self.rec.stream_step(label, capture, method, path)
+        self._health_after(label, before)
+        if disconnect:
+            self.ctx.wait(1)
+            self._health_after(f"{label} after 1 s", before)
+            self.ctx.wait(4)
+            self._health_after(f"{label} after 5 s", before)
+        return capture
+
+    def warm_vllm(self) -> None:
+        """Poll `GET openai/v1/models`, unrecorded like `warm_up`, until the worker serves
+        it, so later steps and timings exclude the cold start and model download."""
+        path = f"/v2/{self.endpoint_id}/openai/v1/models"
+
+        def models() -> int | None:
+            try:
+                return self.target.request("jobs", "GET", path).status_code
+            except httpx.HTTPError:
+                return None
+
+        final = self.ctx.poll(
+            models, lambda status: status == 200, timeout_s=COLD_START_TIMEOUT_S, interval_s=5
+        )
+        self.checkpoint("vLLM worker serves openai/v1/models", final == 200)
+
+
+def _openai_requests(run: _OpenAIRun, model: str, *, vllm: bool = False) -> None:
+    chat = "chat/completions"
+    limits = {"model": model, "max_tokens": 16}
+    body = {**limits, "messages": [{"role": "user", "content": "Say hi."}]}
+    run.openai("chat stream omitted", "POST", chat, body=body)
+    run.openai("chat stream false", "POST", chat, body={**body, "stream": False})
+    run.openai("chat stream true", "POST", chat, body={**body, "stream": True})
+    run.openai("completions", "POST", "completions", body={**limits, "prompt": "Say hi."})
+    run.openai("models", "GET", "models")
+    run.openai("chat bare auth", "POST", chat, body=body, auth=API_KEY)
+    run.openai("chat without auth", "POST", chat, body=body, auth=OMIT)
+    if vllm:
+        run.openai(
+            "chat unknown model", "POST", chat, body={**body, "model": "conformance-unknown"}
+        )
+        run.openai("chat missing messages", "POST", chat, body=limits)
+        run.openai("chat disconnect", "POST", chat, body={**body, "stream": True}, disconnect=True)
+
+    run.endpoint_id = UNKNOWN_ID
+    run.openai("chat unknown endpoint", "POST", chat, body=body)
+    run.endpoint_id = run.endpoint(
+        "create paused endpoint",
+        run.endpoint_body("paused", templateId=run.template_id, **({"gpu": GPU} if vllm else {})),
+    )["id"]
+    run.openai("chat paused endpoint", "POST", chat, body=body)
+
+
+def openai_custom_worker(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _OpenAIRun("openai_custom_worker", target, rec, ctx)
+    run.setup()
+    _openai_requests(run, "conformance-model")
+
+
+def openai_vllm(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    run = _OpenAIRun("openai_vllm", target, rec, ctx)
+    # MODEL_NAME and MAX_MODEL_LEN as named in
+    # docs.runpod.io/serverless/vllm/environment-variables (read 2026-12-06); a short
+    # context keeps the KV cache small enough for the smallest GPU pools.
+    run.setup(
+        warm=False,
+        gpu=GPU,
+        image=ctx.vllm_image,
+        template_env={"MODEL_NAME": ctx.vllm_model, "MAX_MODEL_LEN": "2048"},
+    )
+    run.warm_vllm()
+    _openai_requests(run, ctx.vllm_model, vllm=True)
+
+
 _FREE = "free: workers.max 0, ~5 s wall clock"
 _WARM = "cold start (up to ~15 min wall clock, usually 1-3)"
 
@@ -1550,6 +1923,55 @@ SCENARIOS: dict[str, Scenario] = {
             run_retention,
             "31 min wall clock",
             slow=True,
+        ),
+        Scenario(
+            "stream_lifecycle",
+            "jobs",
+            stream_lifecycle,
+            "CPU cold start + ~10–30 s of worker time, including the occupying job",
+        ),
+        Scenario(
+            "stream_late_reader",
+            "jobs",
+            stream_late_reader,
+            "CPU cold start + ~15 s of worker time, including a 5 s wait",
+        ),
+        Scenario(
+            "stream_aggregate",
+            "jobs",
+            stream_aggregate,
+            "two CPU cold starts + ~20 s of worker time across both endpoints",
+        ),
+        Scenario(
+            "stream_failure_retry",
+            "jobs",
+            stream_failure_retry,
+            "CPU cold start + ~10–30 s of worker time, longer if retry needs another cold start",
+        ),
+        Scenario(
+            "stream_cancel_timeout",
+            "jobs",
+            stream_cancel_timeout,
+            "CPU cold start + ~10–35 s of worker time, depending on cancel and timeout",
+        ),
+        Scenario(
+            "stream_errors",
+            "jobs",
+            stream_errors,
+            "two CPU cold starts + ~20 s worker time, including a 12 s TTL wait",
+        ),
+        Scenario(
+            "openai_custom_worker",
+            "jobs",
+            openai_custom_worker,
+            "CPU cold start + time for up to nine OpenAI calls (90 s capture budget each)",
+        ),
+        Scenario(
+            "openai_vllm",
+            "jobs",
+            openai_vllm,
+            "one GPU, up to ~15 min for cold start and model download, plus short inference calls",
+            gpu=True,
         ),
     )
 }

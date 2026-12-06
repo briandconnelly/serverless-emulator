@@ -21,7 +21,7 @@ from conformance.handler_behaviors import HandlerBehaviors
 from conformance.normalize import spec_allowlist
 from conformance.run import DEFAULT_EMULATOR_IMAGE, ScenarioResult, run_scenario
 from conformance.scenarios import SCENARIOS
-from conformance.targets import Api, EmulatorTarget, RequestTarget
+from conformance.targets import Api, Capture, EmulatorTarget, RequestTarget, Target
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.jobs.scheduler import Scheduler
@@ -132,6 +132,31 @@ class ClockedTarget:
     def __init__(self, target: RequestTarget, scheduler: Scheduler) -> None:
         self._target = target
         self._scheduler = scheduler
+
+    def stream(
+        self,
+        api: Api,
+        method: str,
+        path: str,
+        *,
+        json: object | None = None,
+        headers: dict[str, str] | None = None,
+        max_s: float,
+        max_bytes: int,
+        stop_after_first_event: bool = False,
+    ) -> Capture:
+        if not isinstance(self._target, Target):
+            raise NotImplementedError("this target does not support stream capture")
+        return self._target.stream(
+            api,
+            method,
+            path,
+            json=json,
+            headers=headers,
+            max_s=max_s,
+            max_bytes=max_bytes,
+            stop_after_first_event=stop_after_first_event,
+        )
 
     def request(
         self,
