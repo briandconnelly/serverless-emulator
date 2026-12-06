@@ -263,8 +263,8 @@ well under a second:
   scheduler) and `clock` (the scheduler's virtual time), so scenario waits, poll intervals
   and poll deadlines cost no wall-clock time.
 - `conformance.handler_behaviors.HandlerBehaviors` stands in for the handler image: `echo`
-  completes at once, `sleep` runs for `seconds`, and `fail`, an unknown mode or a missing
-  `input` fails after 1 ms (so the first poll sees `IN_PROGRESS`, as live). No behavior
+  completes after 1 ms, `sleep` runs for `seconds`, and `fail`, an unknown mode or a
+  missing `input` fails after 1 ms (so the first poll sees `IN_PROGRESS`, as live). No behavior
   waits in the queue: the fixtures were recorded on a warmed worker. A job queues only
   behind a busy slot, including one a timed-out job still holds (up to 25 s), as live
   (`execution_timeout_then_retry: policy 10000 endpoint 0 status 1 IN_QUEUE`).
@@ -280,12 +280,20 @@ well under a second:
   body on both sides: live status and health bodies carry keys the design does not name,
   and the emulator does not invent them.
 
-Every fixture scenario replays. The one exemption is in `tests/conformance/test_fixtures.py`
-(`test_exemptions_are_live` checks it still names a fixture step); a new one needs Brian's
-approval:
+Every fixture scenario replays. The exemptions are in `tests/conformance/test_fixtures.py`
+(`test_exemptions_are_live` checks each still names a fixture step); a new one needs Brian's
+approval. `JOB_STEP_EXEMPT` removes these steps from both sides, each a known gap in
+docs/design.md:
 
-- `JOB_STEP_EXEMPT`: `run_without_input:runsync without input`, removed from both sides.
-  Live answered `IN_PROGRESS` after a cold start; the emulator has none.
+- `run_without_input:runsync without input`: live answered `IN_PROGRESS` after a cold
+  start; the emulator has none.
+- `stream_cancel_timeout`: `timeout trial reader A read 3`–`9` and `timeout trial status
+  3`–`9`: live let the stream run past its 5 s limit ("Timeout enforcement on a streaming
+  job").
+- `stream_lifecycle`: the six reads from `lifecycle reader A read 1` to `lifecycle reader B
+  read 2`: live held the slot about 10 s after a cancel, once ("Slot after a cancel").
+- `openai_vllm:create endpoint` and `create paused endpoint`: live set a masked
+  `gpu.minCudaVersion` ("A CUDA floor on GPU endpoints from a template").
 
 The Task 11 re-probe removed the others: `execution_timeout_then_retry` and
 `endpoint_timeout_precedence` were re-recorded and replay since the emulator was changed to

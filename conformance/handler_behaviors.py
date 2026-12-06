@@ -14,9 +14,10 @@ from conformance.vllm_behaviors import vllm_behavior
 from serverless_emulator.jobs.model import Behavior
 from serverless_emulator.store import Store
 
-# A failing job runs for 1 ms, so the first poll sees IN_PROGRESS, as `fail_status`
-# recorded live.
+# A failing or instant job runs for 1 ms, so the first poll sees IN_PROGRESS, as live
+# (`fail_status`; `stream_errors: plain echo status 1 IN_PROGRESS`).
 FAILURE_MS = 1
+INSTANT_MS = 1
 
 
 def _failed(error: str) -> Behavior:
@@ -38,7 +39,8 @@ def _seconds_ms(seconds: object) -> int | None:
 
 def _plain(job_input: dict) -> Behavior:
     if "mode" not in job_input:
-        return Behavior(output={"value": None, "inputShape": input_shape(job_input)})
+        shape = input_shape(job_input)
+        return Behavior(executionMs=INSTANT_MS, output={"value": None, "inputShape": shape})
     mode = job_input["mode"]
     output = {"value": job_input.get("value")}
     if mode == "fail":
@@ -50,7 +52,7 @@ def _plain(job_input: dict) -> Behavior:
         return Behavior(executionMs=duration_ms, output=output)
     if mode != "echo":
         return _failed(f"unknown mode {mode!r}")
-    return Behavior(output=output)
+    return Behavior(executionMs=INSTANT_MS, output=output)
 
 
 def _yielded_once(plain: Behavior, aggregate: bool) -> Behavior:
@@ -80,7 +82,8 @@ def _streamed(job_input: dict, aggregate: bool) -> Behavior:
             failed = True
             break
     return Behavior(
-        executionMs=len(stream) * seconds_ms,
+        # A failing stream fails one interval after its last chunk (Behavior's rule).
+        executionMs=(len(stream) + failed) * seconds_ms,
         outcome="FAILED" if failed else "COMPLETED",
         error="conformance failure" if failed else None,
         stream=stream,
@@ -92,10 +95,11 @@ class HandlerBehaviors:
     """What the conformance handler does with a job's `input`, by the endpoint's profile.
 
     Plain (no `CONFORMANCE_PROFILE`):
-    - `echo`: completes at once with `{"value": value}`;
+    - `echo`: completes after 1 ms with `{"value": value}`;
     - `sleep`: completes after `seconds` with `{"value": value}`;
     - `fail`, an unknown mode, or no `input` object: fails.
-    - an input without `mode`: completes at once with a description of the input's shape.
+    - an input without `mode`: completes after 1 ms with a description of the input's
+      shape.
 
     `stream`: `mode: "stream"` yields its chunks (`_streamed`); any other input yields
     the plain result once. `RETURN_AGGREGATE_STREAM=1` aggregates.

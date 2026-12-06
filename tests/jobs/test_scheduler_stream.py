@@ -183,6 +183,20 @@ def test_a_terminal_read_returns_the_rest_then_nothing(env: Env) -> None:
     run(main)
 
 
+def test_a_failing_stream_fails_one_interval_after_its_last_chunk(env: Env) -> None:
+    job_id = submit(env, Behavior(stream=["a", "b"], executionMs=3000, outcome="FAILED"))
+
+    async def main(loop: asyncio.AbstractEventLoop) -> None:
+        env.scheduler.advance(2000)
+        body = await asyncio.wait_for(env.scheduler.read_stream("e1", job_id, loop), 5)
+        assert read_result(body) == ("IN_PROGRESS", ["a", "b"])
+        assert status_of(env, job_id) == "IN_PROGRESS"
+        env.scheduler.advance(1000)
+        assert status_of(env, job_id) == "FAILED"
+
+    run(main)
+
+
 @pytest.mark.parametrize("ending", ["fail", "cancel", "timeout"])
 def test_an_early_end_keeps_the_chunks_already_yielded(ending: str) -> None:
     env = make_env()

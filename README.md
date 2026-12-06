@@ -135,6 +135,9 @@ so the emulator accepts requests that Runpod may reject with 400 or 409 and says
 | `jobs.field.s3Config` | jobs | unsupported |
 | `jobs.field.webhook` | jobs | unsupported |
 | `jobs.health` | jobs | supported |
+| `jobs.openai.chat-completions` | jobs | supported (assumed) |
+| `jobs.openai.completions` | jobs | supported (assumed) |
+| `jobs.openai.models` | jobs | supported (assumed) |
 | `jobs.openai.other` | jobs | unsupported |
 | `jobs.policy.executionTimeout` | jobs | supported (assumed) |
 | `jobs.policy.ttl` | jobs | supported (assumed) |
@@ -145,7 +148,7 @@ so the emulator accepts requests that Runpod may reject with 400 or 409 and says
 | `jobs.runsync` | jobs | supported |
 | `jobs.status` | jobs | supported |
 | `jobs.status-sync` | jobs | unsupported |
-| `jobs.stream` | jobs | unsupported |
+| `jobs.stream` | jobs | supported (assumed) |
 | `management.endpoints.catalog-ids` | management | ignored |
 | `management.endpoints.create` | management | supported |
 | `management.endpoints.delete` | management | supported |

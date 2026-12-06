@@ -1,0 +1,661 @@
+{
+  "observations": {
+    "mid-stream cancel": {
+      "exercised": true,
+      "httpStatus": 200
+    },
+    "stream ordinals by read": {
+      "after cancel reader A read 1": [],
+      "after cancel reader B read 1": [],
+      "cancel trial reader A read 1": [
+        0
+      ],
+      "timeout terminal reader A read 1": [],
+      "timeout trial reader A read 1": [
+        0
+      ],
+      "timeout trial reader A read 2": [
+        1
+      ],
+      "timeout trial reader A read 3": [
+        2
+      ],
+      "timeout trial reader A read 4": [
+        3
+      ],
+      "timeout trial reader A read 5": [
+        4
+      ],
+      "timeout trial reader A read 6": [
+        5
+      ],
+      "timeout trial reader A read 7": [
+        6
+      ],
+      "timeout trial reader A read 8": [
+        7
+      ],
+      "timeout trial reader A read 9": [
+        8
+      ]
+    },
+    "stream reader saw same ordinals": {
+      "after cancel reader B read 1": true
+    }
+  },
+  "observedOn": "2026-12-06",
+  "scenario": "stream_cancel_timeout",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 319,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201,
+      "timings": {
+        "requestMs": 318
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1406,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 1087
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 27348,
+      "label": "run cancel trial",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200,
+      "timings": {
+        "requestMs": 121
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 0,
+              "marker": "cancel trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 29637,
+      "label": "cancel trial reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2289
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 29721,
+      "label": "cancel trial status 1",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 147,
+        "requestMs": 83
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "status": "CANCELLED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 29850,
+      "label": "cancel stream job",
+      "method": "POST",
+      "path": "/v2/<id>/cancel/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 147,
+        "executionTime": 2353,
+        "requestMs": 128
+      }
+    },
+    {
+      "body": {
+        "status": "CANCELLED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 29966,
+      "label": "after cancel reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 116
+      }
+    },
+    {
+      "body": {
+        "status": "CANCELLED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 30117,
+      "label": "after cancel reader B read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 150
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "status": "CANCELLED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 30206,
+      "label": "status after cancel",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 147,
+        "executionTime": 2353,
+        "requestMs": 89
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 30311,
+      "label": "run timeout trial",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200,
+      "timings": {
+        "requestMs": 104
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 0,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 34390,
+      "label": "timeout trial reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 4078
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 34490,
+      "label": "timeout trial status 1",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "requestMs": 99
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 1,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 36521,
+      "label": "timeout trial reader A read 2",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2031
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 36613,
+      "label": "timeout trial status 2",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "requestMs": 91
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 2,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 38647,
+      "label": "timeout trial reader A read 3",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2033
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 38737,
+      "label": "timeout trial status 3",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "requestMs": 90
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 3,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 40771,
+      "label": "timeout trial reader A read 4",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2033
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 40863,
+      "label": "timeout trial status 4",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "requestMs": 92
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 4,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 42914,
+      "label": "timeout trial reader A read 5",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2050
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 43004,
+      "label": "timeout trial status 5",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "requestMs": 89
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 5,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 45059,
+      "label": "timeout trial reader A read 6",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2054
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 45267,
+      "label": "timeout trial status 6",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "requestMs": 207
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 6,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 47171,
+      "label": "timeout trial reader A read 7",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 1904
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 47258,
+      "label": "timeout trial status 7",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "requestMs": 87
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 7,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 49314,
+      "label": "timeout trial reader A read 8",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2056
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 49405,
+      "label": "timeout trial status 8",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "requestMs": 90
+      }
+    },
+    {
+      "body": {
+        "status": "IN_PROGRESS",
+        "stream": [
+          {
+            "output": {
+              "i": 8,
+              "marker": "timeout trial"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 51424,
+      "label": "timeout trial reader A read 9",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 2019
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "error": "<str>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "status": "FAILED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 51520,
+      "label": "timeout trial status 9",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 1914,
+        "executionTime": 17274,
+        "requestMs": 95
+      }
+    },
+    {
+      "body": {
+        "status": "FAILED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 51607,
+      "label": "timeout terminal reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 86
+      }
+    }
+  ]
+}

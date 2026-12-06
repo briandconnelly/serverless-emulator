@@ -47,9 +47,27 @@ JOB_FIXTURES = {
     name: fixture for name, fixture in ALL_FIXTURES.items() if SCENARIOS[name].surface == "jobs"
 }
 
-# Job steps removed from both sides before comparing: live answered `IN_PROGRESS` after a
-# cold start; the emulator has none. The only exemption: every fixture scenario replays.
-JOB_STEP_EXEMPT = frozenset({"run_without_input:runsync without input"})
+# Job steps removed from both sides before comparing, each a known gap in docs/design.md.
+JOB_STEP_EXEMPT = frozenset(
+    {
+        # Live answered `IN_PROGRESS` after a cold start; the emulator has none.
+        "run_without_input:runsync without input",
+        # Live started the queued job about 10 s after the occupier was cancelled; the
+        # emulator frees the slot at the cancel ("Slot after a cancel").
+        *(
+            f"stream_lifecycle:lifecycle reader {reader} read {n}"
+            for reader, n in (("A", 1), ("A", 2), ("B", 1), ("A", 3), ("A", 4), ("B", 2))
+        ),
+        # Live let the stream run past its 5 s limit; the emulator ends it at the limit
+        # ("Timeout enforcement on a streaming job").
+        *(f"stream_cancel_timeout:timeout trial reader A read {n}" for n in range(3, 10)),
+        *(f"stream_cancel_timeout:timeout trial status {n}" for n in range(3, 10)),
+        # Live set `gpu.minCudaVersion` (value masked) with no CUDA field sent; the
+        # emulator leaves it null ("A CUDA floor on GPU endpoints from a template").
+        "openai_vllm:create endpoint",
+        "openai_vllm:create paused endpoint",
+    }
+)
 
 
 def _without_exempt_steps(name: str, fixture: dict) -> dict:
@@ -101,6 +119,15 @@ def test_management_fixtures_match_emulator(name: str) -> None:
 
 def test_job_fixtures_were_recorded_live() -> None:
     assert set(JOB_FIXTURES) >= {
+        "stream_lifecycle",
+        "stream_late_reader",
+        "stream_aggregate",
+        "stream_failure_retry",
+        "stream_cancel_timeout",
+        "stream_errors",
+        "openai_custom_worker",
+        "openai_shaped_worker",
+        "openai_vllm",
         "run_status_lifecycle",
         "runsync_wait_expiry",
         "fail_status",
@@ -227,12 +254,12 @@ def test_started_ttl_probe_sees_the_emulator_remove_the_job() -> None:
             {"input": {"mode": "sleep", "seconds": 2.5, "value": 7}},
             Behavior(executionMs=2500, output={"value": 7}),
         ),
-        ({"input": {"mode": "echo", "value": "x"}}, Behavior(output={"value": "x"})),
+        ({"input": {"mode": "echo", "value": "x"}}, Behavior(executionMs=1, output={"value": "x"})),
         (
             {"input": {"value": [1]}},
-            Behavior(output={"value": None, "inputShape": {"value": "array"}}),
+            Behavior(executionMs=1, output={"value": None, "inputShape": {"value": "array"}}),
         ),
-        ({"input": {}}, Behavior(output={"value": None, "inputShape": {}})),
+        ({"input": {}}, Behavior(executionMs=1, output={"value": None, "inputShape": {}})),
     ],
 )
 def test_handler_behaviors_mirror_the_handler(body: dict, expected: Behavior) -> None:
@@ -449,3 +476,24 @@ def test_compare_reports_body_and_request_fields() -> None:
         ]
     )
     assert actual == original  # compare does not mutate its inputs
+
+
+# --- OpenAI route observations ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["openai_custom_worker", "openai_shaped_worker", "openai_vllm"])
+def test_openai_health_deltas_match_the_fixture(name: str) -> None:
+    """`compare` ignores observations, so check the job counts each call left behind:
+    accepted calls add one job, refused calls none, failures count as failed."""
+    result = replay_jobs(name, _spec())
+    assert result.error is None and result.fixture is not None
+    live = JOB_FIXTURES[name]["observations"]
+    replayed = result.fixture["observations"]
+    deltas = sorted(key for key in live if key.endswith("health delta"))
+    assert deltas == sorted(key for key in replayed if key.endswith("health delta"))
+    for key in deltas:
+        assert (replayed[key] or {}).get("jobs") == (live[key] or {}).get("jobs"), key
+    if name == "openai_vllm":
+        for fixture in (JOB_FIXTURES[name], result.fixture):
+            (step,) = [s for s in fixture["steps"] if s["label"] == "chat disconnect"]
+            assert step["cutShort"] is True

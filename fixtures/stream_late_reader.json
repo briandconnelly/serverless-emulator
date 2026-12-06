@@ -1,0 +1,239 @@
+{
+  "observations": {
+    "late stream reads": {
+      "exercised": true
+    },
+    "stream ordinals by read": {
+      "late reader A read 1": [
+        0,
+        1,
+        2
+      ],
+      "late reader B read 1": []
+    },
+    "stream reader saw same ordinals": {
+      "late reader B read 1": false
+    }
+  },
+  "observedOn": "2026-12-06",
+  "scenario": "stream_late_reader",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "allowedCudaVersions": [],
+        "args": "<str>",
+        "category": "NVIDIA",
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {},
+        "name": "<str>",
+        "ports": [],
+        "public": "<bool>",
+        "registry": null,
+        "serverless": "<bool>",
+        "startJupyter": "<bool>",
+        "startSsh": "<bool>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 475,
+      "label": "create template",
+      "method": "POST",
+      "path": "/v2/templates",
+      "status": 201,
+      "timings": {
+        "requestMs": 474
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 1
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1428,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 953
+      }
+    },
+    {
+      "body": {
+        "id": "<id>",
+        "status": "IN_QUEUE"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 25059,
+      "label": "run late reader",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 200,
+      "timings": {
+        "requestMs": 105
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "id": "<id>",
+        "status": "IN_PROGRESS"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 25154,
+      "label": "late reader status 1 IN_PROGRESS",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 55,
+        "requestMs": 94
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": [],
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 31902,
+      "label": "late reader status 2 COMPLETED",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 142,
+        "executionTime": 6583,
+        "requestMs": 92
+      }
+    },
+    {
+      "body": {
+        "status": "COMPLETED",
+        "stream": [
+          {
+            "output": {
+              "i": 0,
+              "marker": "late reader"
+            }
+          },
+          {
+            "output": {
+              "i": 1,
+              "marker": "late reader"
+            }
+          },
+          {
+            "output": {
+              "i": 2,
+              "marker": "late reader"
+            }
+          }
+        ]
+      },
+      "contentType": "application/json",
+      "elapsedMs": 37067,
+      "label": "late reader A read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 164
+      }
+    },
+    {
+      "body": {
+        "status": "COMPLETED",
+        "stream": []
+      },
+      "contentType": "application/json",
+      "elapsedMs": 37182,
+      "label": "late reader B read 1",
+      "method": "GET",
+      "path": "/v2/<id>/stream/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 115
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1,
+        "delayTime": "<int>",
+        "executionTime": "<int>",
+        "id": "<id>",
+        "output": [],
+        "status": "COMPLETED"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 37268,
+      "label": "status after late reads",
+      "method": "GET",
+      "path": "/v2/<id>/status/<id>",
+      "status": 200,
+      "timings": {
+        "delayTime": 142,
+        "executionTime": 6583,
+        "requestMs": 85
+      }
+    }
+  ]
+}

@@ -655,10 +655,13 @@ class Scheduler:
         execution = self._worker.execute(work)
         self._executions[job.id] = execution
         if execution.stream is not None:
-            # Yield k of n is due at start + (k + 1)/n of the execution: the last as it ends.
+            # Yield k of n is due at start + (k + 1)/n of the execution, the last as it ends;
+            # a failing stream fails one interval after its last yield, so its n yields
+            # take n + 1 intervals (`stream_failure_retry: first attempt status 2`).
             count = len(execution.stream)
+            intervals = count + (execution.outcome is JobStatus.FAILED)
             for index in range(count):
-                due = at + round((index + 1) * execution.duration_ms / count)
+                due = at + round((index + 1) * execution.duration_ms / intervals)
                 self._push(due, _Kind.CHUNK, job, chunk=index)
         self._push(at + execution.duration_ms, _Kind.FINISH, job)
         self._push(at + job.timeout_ms, _Kind.TIMEOUT, job)

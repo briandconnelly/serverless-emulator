@@ -126,7 +126,7 @@ def test_stream_chunks_are_seconds_apart() -> None:
     behavior = _behaviors({"CONFORMANCE_PROFILE": "stream"}).for_submission(
         "ep", {"input": job_input}
     )
-    assert behavior.executionMs == 3000
+    assert behavior.executionMs == 4500  # two chunks, then the failure one interval later
     assert behavior.stream == [{"i": 0, "marker": "m"}, {"i": 1, "marker": "m"}]
 
 

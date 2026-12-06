@@ -38,8 +38,10 @@ class Behavior(BaseModel):
     """What the scripted worker does for one attempt of a job.
 
     With `stream` set the job is a streaming job: its yields, in order, spread evenly over
-    `executionMs` with the last due as the attempt ends. Its final `output` is derived from
-    them (`[]`, or every yield with `returnAggregateStream`), so `output` must stay unset.
+    `executionMs` with the last due as the attempt ends; a `FAILED` stream fails one
+    interval after its last yield instead (n yields, n + 1 intervals). Its final `output`
+    is derived from them (`[]`, or every yield with `returnAggregateStream`), so `output`
+    must stay unset.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)

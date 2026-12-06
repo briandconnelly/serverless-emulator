@@ -291,7 +291,53 @@ FEATURES: tuple[Feature, ...] = (
         ("runsync_retention:status after 70 s",),
         assumed=True,
     ),
-    Feature("jobs.stream", "jobs", "the /stream operation", Status.UNSUPPORTED, blocking=True),
+    # Probed: shapes, the shared cursor, waits, aggregation, retry and errors. Assumed:
+    # that a retry discards unread chunks, and the read deadline as a fixed 10 s
+    # (docs/design.md, "`/stream` and the OpenAI route").
+    Feature(
+        "jobs.stream",
+        "jobs",
+        "the /stream operation",
+        Status.SUPPORTED,
+        (
+            "stream_lifecycle:queued reader A read 1",
+            "stream_lifecycle:completed reader B read 1",
+            "stream_late_reader:late reader B read 1",
+            "stream_aggregate:aggregate on status 2 COMPLETED",
+            "stream_failure_retry:first attempt reader A read 3",
+            "stream_failure_retry:after retry reader A read 1",
+            "stream_errors:unknown job reader A read 1",
+            "stream_errors:other endpoint reader A read 1",
+            "stream_errors:plain job reader A read 1",
+        ),
+        assumed=True,
+    ),
+    # One job per call, relayed; probed against a plain worker, an OpenAI-shaped worker
+    # and vLLM. Assumed: first-chunk selection, body errors as on /run, the absence of a
+    # route-level wait limit, and the error event's text.
+    *(
+        Feature(
+            f"jobs.openai.{slug}",
+            "jobs",
+            f"the OpenAI-compatible {route} route",
+            Status.SUPPORTED,
+            tuple(
+                f"{fixture}:{label}"
+                for fixture in ("openai_custom_worker", "openai_shaped_worker", "openai_vllm")
+                for label in labels
+            ),
+            assumed=True,
+        )
+        for slug, route, labels in (
+            (
+                "chat-completions",
+                "/v1/chat/completions",
+                ("chat stream omitted", "chat stream true", "chat paused endpoint"),
+            ),
+            ("completions", "/v1/completions", ("completions",)),
+            ("models", "/v1/models", ("models",)),
+        )
+    ),
     Feature(
         "jobs.status-sync",
         "jobs",

@@ -698,10 +698,8 @@ Inconclusive:
 Results of the live probe of 2026-12-06 (Plan 3, Task 6): CPU endpoints running
 `conformance/handler/handler.py` on its stream and openai profiles, and one GPU endpoint
 running the public vLLM worker image `runpod/worker-v1-vllm:v2.30.3` with
-`Qwen/Qwen2.5-0.5B-Instruct` as the positive control. The fixtures are promoted with Plan 4,
-which implements these rules (the replay tests need the emulator to support them); until
-then they are cited by the same `<scenario>: <step label>` form. Plan 4 is written from this
-section.
+`Qwen/Qwen2.5-0.5B-Instruct` as the positive control. Plan 4 implements these rules and
+promoted the fixtures; they replay except for the steps the known gaps below name.
 
 `/stream` (`GET /v2/{id}/stream/{jobId}`), settled unless marked:
 
@@ -725,6 +723,13 @@ section.
   stay readable before the end; after it, reads answer `FAILED` or `CANCELLED` with `[]`
   (`stream_failure_retry`, `stream_cancel_timeout`). The failure's error is not in the
   stream.
+- **Ending after the last chunk.** The read woken by a completing job's last chunk answered
+  `IN_PROGRESS` with it, and the `/status` right after `COMPLETED` (`stream_lifecycle:
+  lifecycle reader B read 2`, `lifecycle status 4`). A failing job was still `IN_PROGRESS`
+  right after its last chunk and `FAILED` about 0.4 s later (`stream_failure_retry: first
+  attempt status 2`, `first attempt status 3`; `retry attempt status 1`, `status 2`). So a
+  scripted stream's last chunk is due as the attempt ends when it completes, and one
+  interval before the end when it fails (n chunks over n + 1 intervals).
 - **`FAILED` carries `error`.** A `FAILED` `/status` body has a string `error` key, for a
   handler that raised and for an execution timeout alike (`stream_failure_retry: first
   attempt status 3`, `retry attempt status 2`; `stream_cancel_timeout: timeout trial
@@ -755,7 +760,15 @@ Known gaps for `/stream` (the emulator differs from live; `timings` are not comp
   `policy.executionTimeout` 5000 streamed 9 chunks and ended `FAILED` about 21 s after
   submission (`stream_cancel_timeout: timeout trial status 9`), far later than the slack
   seen for 10 s limits (see "Enforcement slack"). The emulator ends it exactly at the limit,
-  so the trial's later reads cannot replay.
+  so the trial's later reads cannot replay (exempt: `timeout trial reader A read 3`–`9`,
+  `timeout trial status 3`–`9`).
+- **Slot after a cancel.** With one worker, the job queued behind a cancelled streaming job
+  started about 10.2 s after the cancel (`stream_lifecycle: lifecycle reader A read 1`
+  answered `IN_QUEUE` after its 10 s wait, `lifecycle status 1` `IN_PROGRESS`), but in
+  `stream_cancel_timeout` the next job started about 2.5 s after one (`timeout trial reader
+  A read 1`). Two samples disagree, so the emulator keeps freeing the slot at the cancel,
+  and the six `stream_lifecycle` reads from `lifecycle reader A read 1` to `lifecycle reader
+  B read 2` are exempt from replay (they see each chunk one read earlier).
 
 The OpenAI-compatible route (`/v2/{id}/openai/v1/...`), settled unless marked:
 
@@ -795,7 +808,17 @@ The OpenAI-compatible route (`/v2/{id}/openai/v1/...`), settled unless marked:
   the job; it completes (`openai_vllm: observation chat disconnect health delta`).
 - **Not probed:** how long the route waits for a queued job before giving up, and what it
   answers then; `/v1/...` paths other than the three above. Plan 4 decides these as
-  **assumed** rules.
+  **assumed** rules: no route-level wait limit, other paths a blocking 501
+  (`jobs.openai.other`).
+
+Known gap from the same probe, outside the job API:
+
+- **A CUDA floor on GPU endpoints from a template.** The vLLM endpoint, created from a
+  template with a `gpu` block of `pools` only, came back with a string
+  `gpu.minCudaVersion` (value masked; `openai_vllm: create endpoint`, `create paused
+  endpoint`), where the Endpoint table expects `null` when none is sent. The value and its
+  source (image, template or a platform default) are unknown, so the emulator keeps `null`
+  and the two steps are exempt from replay; a later probe can record the value.
 
 #### Unverified items
 
