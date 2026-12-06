@@ -12,9 +12,9 @@ API for queue endpoints (run, runsync, status, stream, cancel, retry, purge-queu
 and the OpenAI-compatible route (chat/completions, completions, models). A control API
 scripts job outcomes and drives a manual clock, and a Python Testcontainers module wraps it.
 `status-sync`, other OpenAI paths, and the `webhook`, `s3Config` and `lowPriority` fields
-return `501`; see the matrix. The image is not published yet. The job rules follow a live probe of
-the public API; rows marked *(assumed)* are the emulator's best reading of Runpod's docs where
-the probe was silent.
+return `501`; see the matrix. The image is not published yet. The job rules follow a live
+probe of the public API; rows marked *(assumed)* are the emulator's best reading of Runpod's
+docs where the probe was silent.
 
 ## Quickstart
 
@@ -108,11 +108,12 @@ an unknown endpoint or job id is 404, an invalid body is 422.
 | `POST /reset` | Clear templates, endpoints, jobs and scripted behaviors (204). The clock keeps its time. |
 
 A behavior is `{"queueDelayMs", "executionMs", "outcome": "COMPLETED"|"FAILED", "output",
-"error", "stream", "returnAggregateStream"}`, every key optional. With nothing scripted, a job completes at once and echoes its
-`input`. A job still running at its execution timeout (`policy.executionTimeout`, else the
-endpoint's `timeout` if above 0, else 600 000 ms) ends `FAILED`, as on Runpod (never
-`TIMED_OUT`), and its worker stays busy for the rest of the behavior's `executionMs`, at
-most 25 s (live, the worker was free again about 22–27 s after a timeout).
+"error", "stream", "returnAggregateStream"}`, every key optional. With nothing scripted, a
+job completes at once and echoes its `input`. A job still running at its execution timeout
+(`policy.executionTimeout`, else the endpoint's `timeout` if above 0, else 600 000 ms) ends
+`FAILED`, as on Runpod (never `TIMED_OUT`), and its worker stays busy for the rest of the
+behavior's `executionMs`, at most 25 s (live, the worker was free again about 22–27 s after
+a timeout).
 
 ## Streaming and the OpenAI route
 
@@ -140,7 +141,8 @@ relay what it yields, as Runpod does:
 Unsupported management features return `501` in strict mode (and always for the blocking
 rows) and otherwise succeed with an `X-Emulator-Warning` header. The job API works for queue
 endpoints, except `status-sync`, which returns `501` whatever the strict setting, as do
-OpenAI paths other than chat/completions, completions and models. Regenerate the table with `uv run python scripts/render_matrix.py`.
+OpenAI paths other than chat/completions, completions and models. Regenerate the table with
+`uv run python scripts/render_matrix.py`.
 
 `management.rule.*` rows are request rules the Runpod API states in prose (listed with
 their spec sentences in [docs/design.md](docs/design.md#management-prose-rules)). The
