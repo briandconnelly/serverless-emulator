@@ -1,6 +1,6 @@
 [project]
 name = "serverless-emulator"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local emulator of Runpod Serverless's REST APIs"
 readme = "README.md"
 license = "MIT"

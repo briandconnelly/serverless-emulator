@@ -10,7 +10,7 @@ from testcontainers.core.container import DockerContainer
 
 from testcontainers_runpod_serverless.control import TOKEN_HEADER, V1, EmulatorControl
 
-DEFAULT_IMAGE = "ghcr.io/briandconnelly/serverless-emulator:0.1.0"
+DEFAULT_IMAGE = "ghcr.io/briandconnelly/serverless-emulator:0.2.0"
 IMAGE_ENV = "SERVERLESS_EMULATOR_IMAGE"
 
 API_PORT = 8000

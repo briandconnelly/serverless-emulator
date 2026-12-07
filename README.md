@@ -33,7 +33,7 @@ With the emulator you:
 
 Requires Python 3.12+, pytest and a local Docker daemon. The
 [Testcontainers module](clients/python/README.md) starts the emulator
-(`ghcr.io/briandconnelly/serverless-emulator:0.1.0`) for the length of a test. It is not on
+(`ghcr.io/briandconnelly/serverless-emulator:0.2.0`) for the length of a test. It is not on
 PyPI yet; add it to your project from this repo:
 
 ```sh
@@ -76,7 +76,7 @@ API, which scripts jobs and moves the clock. These commands need `bash` or `zsh`
 ```sh
 docker run -d --rm --name emulator -p 127.0.0.1:8000:8000 -p 127.0.0.1:8001:8001 \
   -e EMULATOR_CLOCK=manual -e EMULATOR_CONTROL_TOKEN=dev-token \
-  ghcr.io/briandconnelly/serverless-emulator:0.1.0
+  ghcr.io/briandconnelly/serverless-emulator:0.2.0
 
 API=(-H "Authorization: Bearer test-key" -H "Content-Type: application/json")
 CTL=(-H "X-Emulator-Control-Token: dev-token" -H "Content-Type: application/json")
