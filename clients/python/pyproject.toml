@@ -1,6 +1,6 @@
 [project]
 name = "testcontainers-runpod-serverless"
-version = "0.1.0"
+version = "0.2.0"
 description = "Testcontainers module for the Runpod Serverless emulator"
 readme = "README.md"
 license = "MIT"
