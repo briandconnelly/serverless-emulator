@@ -14,6 +14,7 @@ from serverless_emulator.jobs.scheduler import Scheduler
 from serverless_emulator.management import endpoints, templates
 from serverless_emulator.spec import Spec
 from serverless_emulator.store import Store
+from serverless_emulator.worker import routes as worker_routes
 
 
 @dataclass
@@ -66,6 +67,8 @@ def create_api_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
     job_auth = [Depends(require_job_auth(config))]
     app.include_router(job_routes.router, dependencies=job_auth)
     app.include_router(openai_routes.router, dependencies=job_auth)
+    # Workers authenticate as job clients do: anyone with the key can act as a worker.
+    app.include_router(worker_routes.router, dependencies=job_auth)
     return app
 
 
