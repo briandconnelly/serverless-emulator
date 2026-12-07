@@ -167,15 +167,17 @@ startup fitness checks, including a GPU check; on a machine without a GPU, set
 
 Build `serverless-emulator:dev` as shown in [Contributing](#contributing) and use it in the
 any-language quickstart. Leave the emulator running and reuse that example's `endpoint`
-and `CTL` variables. The worker container needs to reach the published API port through
-`host.docker.internal`.
+and `CTL` variables. The quickstart publishes the API on the host's loopback only, so put
+the worker container on a Docker network with the emulator and reach it by name:
 
 ```sh
 curl -sf "${CTL[@]}" -X PUT "http://localhost:8001/_emulator/v1/endpoints/$endpoint/default-behavior" \
   -d '{"worker":"external"}'
 
-worker_url="http://host.docker.internal:8000/_worker/v1/$endpoint"
-docker run --rm \
+docker network create emulator-net
+docker network connect emulator-net emulator
+worker_url="http://emulator:8000/_worker/v1/$endpoint"
+docker run --rm --network emulator-net \
   -e RUNPOD_WEBHOOK_GET_JOB="$worker_url"'/job-take/$ID?w=1' \
   -e RUNPOD_WEBHOOK_POST_OUTPUT="$worker_url"'/job-done/$RUNPOD_POD_ID/$ID?w=1' \
   -e RUNPOD_WEBHOOK_POST_STREAM="$worker_url"'/job-stream/$RUNPOD_POD_ID/$ID?w=1' \
@@ -195,14 +197,17 @@ in the Testcontainers module's README.
 - An external attempt releases its slot as soon as it ends, including on timeout.
   Health counts each busy slot as one running worker, even when a single process runs
   a batch (**assumed**).
-- `batch_size` accepts 1–100. Result and stream posts accept bodies up to 32 MiB and
-  return `200` even for stale attempts or unknown jobs. Larger bodies return `413` and
-  fail the job if the posting worker still holds the attempt (**assumed**).
+- A batch take returns at most the endpoint's free slots, whatever `batch_size` asks for.
+  Result and stream posts accept bodies up to 32 MiB and return `200` even for stale
+  attempts or unknown jobs. Larger bodies return `413` and fail the job if the posting
+  worker still holds the attempt (**assumed**).
 - Cancel and execution timeout signal the worker via `job-stop` on a best-effort basis.
   If the same worker process takes a retry, a late result from its stopped earlier
   attempt can be attributed to the retry because both attempts share the same job ID.
-- A worker whose prestart hook fails at once can abandon a take the emulator has already
-  answered. The job it carried stays `IN_PROGRESS` until its execution timeout.
+- A take whose worker leaves before the response is sent goes back to the queue. One the
+  emulator has already answered cannot be recalled: if the worker drops it (the SDK
+  does when a prestart hook fails at once), the job stays `IN_PROGRESS` until its
+  execution timeout.
 
 Worker routes follow the public SDK source. The **assumed** rules are emulator choices
 based on that source. Fidelity for these routes means the pinned SDK worker runs correctly
@@ -268,6 +273,9 @@ evidence.
   header, though Runpod might reject them.
 
 ## Compatibility matrix
+
+The matrix covers the Runpod APIs. The worker routes are not in it; see
+[Running your own worker](#running-your-own-worker).
 
 <details>
 <summary>Every operation and field, and whether the emulator supports it</summary>

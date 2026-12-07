@@ -127,7 +127,7 @@ seam:
 
 | Seam | v1 implementation | Later |
 |---|---|---|
-| **Surface modules**: each API group is its own router + models package (`management`, `jobs`, `control`) | the three groups | GraphQL, pods, volumes as new modules |
+| **Surface modules**: each API group is its own router + models package (`management`, `jobs`, `control`, and `worker` for the SDK's worker protocol) | the four groups | GraphQL, pods, volumes as new modules |
 | **Endpoint kind**: per `type`, a strategy that validates creation, builds `requestUrls`, and mounts job routes | `QUEUE` | `LOAD_BALANCER` |
 | **Worker**: turns a claimed job into an outcome over time | `ScriptedWorker` or a developer-started SDK worker through `/_worker/v1/...` | container-backed worker running the developer's image (approach A) |
 | **Behavior selection**: picks the behavior for a job | FIFO queue per endpoint, plus per-job-id retry behaviors | input matching for concurrent tests |
@@ -139,7 +139,8 @@ Plan 2 places the seams as follows: the `Scheduler` owns time, slots and state; 
 
 The feature registry drives three things: strict-mode rejections, the generated
 compatibility matrix in the README, and a test that every `supported` row has a
-conformance fixture. Adding a feature means flipping a row, implementing it behind the
+conformance fixture. The worker routes have no rows: the platform speaks them only to
+workers, so no fixture can observe them, and the SDK worker test is their evidence. Adding a feature means flipping a row, implementing it behind the
 right seam, and adding its fixture.
 
 The control API is versioned (`/_emulator/v1/...`) and is the only interface the
@@ -167,7 +168,8 @@ minimum. Accepted because Brian asked for expansion to be supported.
 Non-control routes require `Authorization: Bearer <non-empty>`; missing → 401 in
 Runpod's shape. `EMULATOR_API_KEY`, if set, must match. The job API also accepts the bare
 key (`Authorization: <key>`; **probed**, see "Probed rules"); Plan 2 adds that form for job
-routes.
+routes. The worker routes (`/_worker/v1/...`, Plan 5) take the job API's auth, since the
+SDK worker sends the bare key.
 
 ### Strict mode
 
@@ -441,7 +443,10 @@ Lifecycle: `IN_QUEUE` → (slot free and scripted `queueDelayMs` elapsed) → `I
 → (scripted `executionMs` elapsed) → `COMPLETED` or `FAILED`; or → `FAILED` when the
 effective execution timeout elapses first (**probed**; this **contradicts** the docs'
 `TIMED_OUT`, which the emulator never produces), its slot staying busy for the rest of the
-scripted `executionMs`, at most 25 s; `CANCELLED` from `IN_QUEUE` or `IN_PROGRESS`.
+scripted `executionMs`, at most 25 s; `CANCELLED` from `IN_QUEUE` or `IN_PROGRESS`. An
+external attempt (`worker: "external"`) moves to `IN_PROGRESS` when a worker takes it and
+ends with the result the worker posts, or by cancel, timeout or ttl as above, its slot
+freed at once (Plan 5).
 
 **Tie-breaking**, when events fall on the same instant: cancel requests win over timers;
 among timers, completion beats timeout. A scripted attempt that times out holds its slot
@@ -901,6 +906,8 @@ fresh endpoint per test; `reset` only at teardown.
 - starts the image with the manual clock and strict mode;
 - exposes `.management_url`, `.jobs_url`, `.control_url`;
 - `.configure_sdk()` sets both env vars and `runpod.endpoint_url_base`;
+- `.worker_env(endpoint_id, api_origin=None)` returns the environment that points an
+  SDK worker at the worker routes (Plan 5);
 - a control client: `set_default_behavior`, `queue_behaviors`, `set_retry_behavior`,
   `advance(ms)`, `jobs(endpoint_id)`, `reset`;
 - readiness wait on `GET /_emulator/v1/health`.

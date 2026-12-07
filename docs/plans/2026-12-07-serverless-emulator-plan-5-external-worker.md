@@ -81,7 +81,8 @@ URL set, the SDK runs startup fitness checks, which `RUNPOD_SKIP_AUTO_SYSTEM_CHE
      woken by readiness, slot release and capacity changes (endpoint update), and
      recheck eligibility atomically.
    - **`take(endpoint_id, worker_id, n)`** claims up to `min(n, free slots)` jobs
-     (`batch_size` validated, 1 to 100, **assumed**), moves them to `IN_PROGRESS`, starts
+     (`batch_size` a positive integer, **assumed**; implementation dropped the planned cap
+     of 100, since the SDK reads the 400 as "no job" and asks again at once), moves them to `IN_PROGRESS`, starts
      their execution-timeout timers, and records the worker id. The ttl timer starts at
      enqueue. `job_in_progress` is ignored.
    - **`post_chunk`** appends to the stream buffer Plan 4's `/stream` and OpenAI relay

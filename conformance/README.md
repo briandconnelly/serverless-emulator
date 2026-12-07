@@ -2,7 +2,9 @@
 
 Runs scenarios against real Runpod (`--target real`) or the emulator (`--target emulator`)
 and reduces every response to a synthetic, allowlisted fixture. Real runs are opt-in and
-cost a little; the emulator runs are free. See docs/design.md, "Verification".
+cost a little; the emulator runs are free. See docs/design.md, "Verification". The worker
+routes are outside its reach (the platform speaks them only to workers); the SDK worker
+test in `tests/sdk/` is their evidence.
 
 ## Running
 

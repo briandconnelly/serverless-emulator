@@ -52,8 +52,9 @@ with RunpodServerlessEmulator(clock="real") as emulator:
     # Pass env along with the worker's usual environment when launching it.
 ```
 
-For a worker in another container, pass an `api_origin` it can reach, such as
-`http://host.docker.internal:<mapped-api-port>`. Call `worker_env()` once per worker
+For a worker in another container, pass an `api_origin` it can reach: with Docker
+Desktop, `http://host.docker.internal:<mapped-api-port>`; elsewhere, put both containers
+on one Docker network and use the emulator's name and port 8000. Call `worker_env()` once per worker
 to give each worker its own ID. Run the worker in a container without
 `~/.runpod/config.toml` or set `HOME` to an empty directory. The SDK uses a configured
 profile's key in preference to `RUNPOD_AI_API_KEY`.
