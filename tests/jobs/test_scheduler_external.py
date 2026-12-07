@@ -380,3 +380,56 @@ def test_an_external_job_in_queue_keeps_its_ttl(env: Env) -> None:
     job_id = submit(env)
     env.scheduler.advance(DEFAULT_TTL_MS)
     assert record(env, job_id)["removed"] == {"atMs": DEFAULT_TTL_MS, "reason": "ttl"}
+
+
+def test_a_queued_stop_never_reaches_a_retry_on_the_same_worker() -> None:
+    async def main(loop: asyncio.AbstractEventLoop) -> None:
+        env = make_env(timeout=5_000)
+        job_id = submit(env)
+        await take(env, loop)
+        env.scheduler.advance(5_000)  # times out; the stop waits for a poll
+        env.behaviors.queue("e1", [EXTERNAL])
+        env.scheduler.retry("e1", job_id)
+        await take(env, loop)
+        stop = env.scheduler.poll_stop("e1", "w1", loop)
+        await settle()
+        assert not stop.done()
+        stop.cancel()
+        # A stop returned undelivered after the retry was taken is dropped too.
+        env.scheduler.return_stops("e1", "w1", [job_id])
+        again = env.scheduler.poll_stop("e1", "w1", loop)
+        await settle()
+        assert not again.done()
+        again.cancel()
+
+    run(main)
+
+
+def test_return_stops_puts_signals_back_unless_reset(env: Env) -> None:
+    async def main(loop: asyncio.AbstractEventLoop) -> None:
+        job_id = submit(env)
+        await take(env, loop)
+        env.scheduler.cancel("e1", job_id)
+        assert await asyncio.wait_for(env.scheduler.poll_stop("e1", "w1", loop), 1) == [job_id]
+        env.scheduler.return_stops("e1", "w1", [job_id])
+        assert await asyncio.wait_for(env.scheduler.poll_stop("e1", "w1", loop), 1) == [job_id]
+        env.scheduler.reset()
+        env.scheduler.return_stops("e1", "w1", [job_id])
+        stop = env.scheduler.poll_stop("e1", "w1", loop)
+        await settle()
+        assert not stop.done()
+        stop.cancel()
+
+    run(main)
+
+
+def test_a_stop_poll_settles_overdue_timers_first() -> None:
+    async def main(loop: asyncio.AbstractEventLoop) -> None:
+        env = make_env(timeout=5_000)
+        job_id = submit(env)
+        await take(env, loop)
+        env.clock.set_ms(6_000)  # past the timeout, not yet settled
+        stop = env.scheduler.poll_stop("e1", "w1", loop)
+        assert await asyncio.wait_for(stop, 1) == [job_id]
+
+    run(main)

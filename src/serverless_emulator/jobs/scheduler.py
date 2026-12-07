@@ -442,10 +442,17 @@ class Scheduler:
             if self._shut_down:
                 future.set_result([])
                 return future
+            now = self._begin_read()
             poll_id = self._add_poll(_Poll(endpoint_id, worker_id, loop, future, "stop"))
             if self._stop_queues.get((endpoint_id, worker_id)):
                 self._deliver_stops(poll_id)
+            self._finish_op(now)
             return future
+
+    def return_stops(self, endpoint_id: str, worker_id: str, job_ids: list[str]) -> None:
+        """Put back stop signals a stop poll resolved with but could not deliver."""
+        with self._cond:
+            self._requeue_stops((endpoint_id, worker_id), job_ids)
 
     def post_chunk(self, endpoint_id: str, worker_id: str, job_id: str, chunk: object) -> None:
         """A streamed chunk from the worker holding the job's live attempt; else ignored."""
@@ -524,6 +531,11 @@ class Scheduler:
             if kind is None:
                 return len(self._waiters)
             return sum(waiter.kind == kind for waiter in self._waiters.values())
+
+    def pending_polls(self) -> int:
+        """Worker take and stop polls waiting now; they are not waiters."""
+        with self._cond:
+            return len(self._polls)
 
     def snapshot(self, endpoint_id: str) -> list[dict]:
         with self._cond:
@@ -775,6 +787,11 @@ class Scheduler:
                 timeout_ms = self._begin_attempt(external, record, at)
                 self._push(at + timeout_ms, _Kind.TIMEOUT, external)
                 self._taken_by[external.id] = poll.worker_id
+                # A stop still queued for an earlier attempt of this job must not reach
+                # this one: the SDK stops whatever task runs under the job id.
+                pending = self._stop_queues.get((endpoint_id, poll.worker_id))
+                if pending and external.id in pending:
+                    pending[:] = [job_id for job_id in pending if job_id != external.id]
                 running.add(external.id)
                 claims[poll_id].append(external)
         for poll_id, jobs in claims.items():
@@ -1141,25 +1158,38 @@ class Scheduler:
         ids = self._stop_queues.pop(key, [])
         future = poll.future
 
-        def requeue() -> None:
-            with self._cond:
-                queue = self._stop_queues.setdefault(key, [])
-                queue[:0] = ids
-                for other_id, other in self._polls.items():
-                    if other.kind == "stop" and (other.endpoint_id, other.worker_id) == key:
-                        self._deliver_stops(other_id)
-                        return
-
         def resolve() -> None:
             if not future.done():
                 future.set_result(ids)
             else:
-                requeue()
+                with self._cond:
+                    self._requeue_stops(key, ids)
 
         try:
             poll.loop.call_soon_threadsafe(resolve)
         except RuntimeError:
-            requeue()
+            self._requeue_stops(key, ids)
+
+    def _requeue_stops(self, key: tuple[str, str], ids: list[str]) -> None:
+        """Return undelivered stop signals to the front of the worker's queue, keeping
+        only those whose stopped attempt is still the job's latest: not after a reset,
+        endpoint deletion or a retry."""
+        worker_id = key[1]
+        kept = [
+            job_id
+            for job_id in ids
+            if (job := self._jobs.get(job_id)) is not None
+            and self._taken_by.get(job_id) == worker_id
+            and (job.removed_ms is not None or job.status in TERMINAL)
+        ]
+        if not kept:
+            return
+        queue = self._stop_queues.setdefault(key, [])
+        queue[:0] = kept
+        for poll_id, poll in self._polls.items():
+            if poll.kind == "stop" and (poll.endpoint_id, poll.worker_id) == key:
+                self._deliver_stops(poll_id)
+                return
 
     # --- waiters --------------------------------------------------------------------
 
