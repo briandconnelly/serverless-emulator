@@ -19,6 +19,23 @@ CONTROL_PORT = 8001
 READY_TIMEOUT_S = 30.0
 
 
+def worker_env(api_origin: str, endpoint_id: str, api_key: str) -> dict[str, str]:
+    """The environment that points a Runpod SDK worker at an emulator's worker routes,
+    served on its API port at `api_origin`. Each call gets a fresh worker id."""
+    base = f"{api_origin.removesuffix('/')}/_worker/v1/{endpoint_id}"
+    # The SDK appends query parameters with `&`, and uses an empty RUNPOD_POD_ID verbatim
+    # as the worker id, which would leave a URL segment empty.
+    return {
+        "RUNPOD_WEBHOOK_GET_JOB": f"{base}/job-take/$ID?w=1",
+        "RUNPOD_WEBHOOK_POST_OUTPUT": f"{base}/job-done/$RUNPOD_POD_ID/$ID?w=1",
+        "RUNPOD_WEBHOOK_POST_STREAM": f"{base}/job-stream/$RUNPOD_POD_ID/$ID?w=1",
+        "RUNPOD_AI_API_KEY": api_key,
+        "RUNPOD_ENDPOINT_ID": endpoint_id,
+        "RUNPOD_WEBHOOK_PING": "",
+        "RUNPOD_POD_ID": str(uuid4()),
+    }
+
+
 class RunpodServerlessEmulator(DockerContainer):
     """The serverless emulator in Docker, with a typed client for its control API.
 
@@ -81,18 +98,8 @@ class RunpodServerlessEmulator(DockerContainer):
         set to an empty directory), or the SDK sends the profile's key instead of
         `RUNPOD_AI_API_KEY`.
         """
-        origin = self.management_url if api_origin is None else api_origin.removesuffix("/")
-        base = f"{origin}/_worker/v1/{endpoint_id}"
-        # The SDK appends query parameters with `&` and uses an empty pod ID verbatim.
-        return {
-            "RUNPOD_WEBHOOK_GET_JOB": f"{base}/job-take/$ID?w=1",
-            "RUNPOD_WEBHOOK_POST_OUTPUT": f"{base}/job-done/$RUNPOD_POD_ID/$ID?w=1",
-            "RUNPOD_WEBHOOK_POST_STREAM": f"{base}/job-stream/$RUNPOD_POD_ID/$ID?w=1",
-            "RUNPOD_AI_API_KEY": self.api_key,
-            "RUNPOD_ENDPOINT_ID": endpoint_id,
-            "RUNPOD_WEBHOOK_PING": "",
-            "RUNPOD_POD_ID": str(uuid4()),
-        }
+        origin = self.management_url if api_origin is None else api_origin
+        return worker_env(origin, endpoint_id, self.api_key)
 
     def start(self) -> "RunpodServerlessEmulator":
         super().start()
