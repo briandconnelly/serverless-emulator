@@ -39,6 +39,25 @@ the `runpod.api_key` and `runpod.endpoint_url_base` module globals. An `Endpoint
 earlier keeps its old URL. `configure_sdk()` changes process-wide state and does not undo
 it; restore it yourself in test teardown if you need to.
 
+### Running a worker
+
+For an existing queue-based endpoint, set its default behavior to `external` and pass
+`worker_env()` to the worker process before it imports `runpod`.
+
+```python
+with RunpodServerlessEmulator(clock="real") as emulator:
+    # Create the endpoint and use its ID here.
+    emulator.control.set_default_behavior(endpoint_id, {"worker": "external"})
+    env = emulator.worker_env(endpoint_id)
+    # Pass env along with the worker's usual environment when launching it.
+```
+
+For a worker in another container, pass an `api_origin` it can reach, such as
+`http://host.docker.internal:<mapped-api-port>`. Call `worker_env()` once per worker
+to give each worker its own ID. Run the worker in a container without
+`~/.runpod/config.toml` or set `HOME` to an empty directory. The SDK uses a configured
+profile's key in preference to `RUNPOD_AI_API_KEY`.
+
 ## Waiting on the manual clock
 
 The SDK polls on wall-clock time, so a call that blocks on the emulator's clock

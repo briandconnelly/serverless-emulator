@@ -4,6 +4,7 @@ import os
 import secrets
 import time
 from typing import Any, Literal
+from uuid import uuid4
 
 import httpx
 from testcontainers.core.container import DockerContainer
@@ -71,6 +72,27 @@ class RunpodServerlessEmulator(DockerContainer):
         if self._control is None:
             self._control = EmulatorControl(self.control_url, self._control_token)
         return self._control
+
+    def worker_env(self, endpoint_id: str, api_origin: str | None = None) -> dict[str, str]:
+        """Return the environment variables for a Runpod SDK worker on this endpoint.
+
+        `api_origin` overrides the API host and port for a worker in another container.
+        Run the worker without `~/.runpod/config.toml` (in a container or with `HOME`
+        set to an empty directory), or the SDK sends the profile's key instead of
+        `RUNPOD_AI_API_KEY`.
+        """
+        origin = self.management_url if api_origin is None else api_origin.removesuffix("/")
+        base = f"{origin}/_worker/v1/{endpoint_id}"
+        # The SDK appends query parameters with `&` and uses an empty pod ID verbatim.
+        return {
+            "RUNPOD_WEBHOOK_GET_JOB": f"{base}/job-take/$ID?w=1",
+            "RUNPOD_WEBHOOK_POST_OUTPUT": f"{base}/job-done/$RUNPOD_POD_ID/$ID?w=1",
+            "RUNPOD_WEBHOOK_POST_STREAM": f"{base}/job-stream/$RUNPOD_POD_ID/$ID?w=1",
+            "RUNPOD_AI_API_KEY": self.api_key,
+            "RUNPOD_ENDPOINT_ID": endpoint_id,
+            "RUNPOD_WEBHOOK_PING": "",
+            "RUNPOD_POD_ID": str(uuid4()),
+        }
 
     def start(self) -> "RunpodServerlessEmulator":
         super().start()
