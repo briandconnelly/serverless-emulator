@@ -11,6 +11,7 @@ import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
+from starlette.requests import ClientDisconnect
 
 from serverless_emulator.bodies import parse_json
 from serverless_emulator.errors import ProblemError
@@ -21,7 +22,6 @@ MIB = 1024 * 1024
 # below the SDK's 90 s fetcher timeout (`rp_scale.py`). A module global so tests can
 # shorten it.
 POLL_WAIT_S = 20.0
-BATCH_SIZE_RANGE = (1, 100)
 # Above the SDK's advisory 20 MB return limit (`rp_tips.py`).
 RESULT_BODY_LIMIT = 32 * MIB
 CLIENT_CLOSED_REQUEST = 499
@@ -56,12 +56,13 @@ async def _poll(request: Request, future: asyncio.Future[Any]) -> tuple[Any, boo
 
 
 def _batch_size(request: Request) -> int:
+    """A positive integer. There is no upper bound: the endpoint's free slots cap a take,
+    and the SDK asks for its whole free concurrency, reading a 400 as "no job" and asking
+    again at once."""
     raw = request.query_params.get("batch_size", "")
-    low, high = BATCH_SIZE_RANGE
-    if not (raw.isascii() and raw.isdigit() and len(raw) <= 3) or not low <= int(raw) <= high:
-        raise ProblemError(
-            400, "Bad Request", f"batch_size must be an integer from {low} to {high}."
-        )
+    # The length cap keeps int() away from absurdly long digit strings.
+    if not (raw.isascii() and raw.isdigit() and len(raw) <= 6) or int(raw) < 1:
+        raise ProblemError(400, "Bad Request", "batch_size must be a positive integer.")
     return int(raw)
 
 
@@ -139,7 +140,11 @@ def _ok() -> Response:
 @router.post("/job-stream/{worker_id}/{job_id}")
 async def job_stream(endpoint_id: str, worker_id: str, job_id: str, request: Request) -> Response:
     """One yielded chunk, `{"output": chunk}`."""
-    body = await _result_body(request, endpoint_id, worker_id, job_id)
+    try:
+        body = await _result_body(request, endpoint_id, worker_id, job_id)
+    except ClientDisconnect:
+        # An abandoned upload changes nothing; the SDK retries on connection errors.
+        return Response(status_code=CLIENT_CLOSED_REQUEST)
     if isinstance(body, dict) and "output" in body:
         get_scheduler(request).post_chunk(endpoint_id, worker_id, job_id, body["output"])
     return _ok()
@@ -148,6 +153,9 @@ async def job_stream(endpoint_id: str, worker_id: str, job_id: str, request: Req
 @router.post("/job-done/{worker_id}/{job_id}")
 async def job_done(endpoint_id: str, worker_id: str, job_id: str, request: Request) -> Response:
     """The attempt's result; `isStream` is ignored."""
-    body = await _result_body(request, endpoint_id, worker_id, job_id)
+    try:
+        body = await _result_body(request, endpoint_id, worker_id, job_id)
+    except ClientDisconnect:
+        return Response(status_code=CLIENT_CLOSED_REQUEST)
     get_scheduler(request).post_result(endpoint_id, worker_id, job_id, body)
     return _ok()

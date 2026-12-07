@@ -1,5 +1,6 @@
 """The worker routes on `/_worker/v1/{endpoint_id}/...` over HTTP (Plan 5, Task 3)."""
 
+import asyncio
 import json
 import signal
 
@@ -75,7 +76,9 @@ def test_batch_take_shape_and_bounds(spec: Spec) -> None:
     response = jobs.client.get(url, params={"batch_size": "5", "job_in_progress": "0"})
     assert response.status_code == 200, response.text
     assert [job["id"] for job in response.json()] == ids
-    for bad in ("0", "101", "x", "", "1.5"):
+    # Above the endpoint's free slots is fine: a take returns what it can.
+    assert jobs.client.get(url, params={"batch_size": "128"}).status_code == 204
+    for bad in ("0", "-1", "x", "", "1.5", "1234567"):
         assert_problem(jobs.client.get(url, params={"batch_size": bad}), 400, "Bad Request")
     assert_problem(jobs.client.get(url), 400, "Bad Request")
 
@@ -184,6 +187,43 @@ def test_a_take_whose_client_left_claims_nothing(
         assert taken.json() == {"id": job_id, "input": 1}
     finally:
         served.stop()
+
+
+def test_an_abandoned_result_upload_changes_nothing(jobs: Jobs) -> None:
+    job_id = jobs.job_id()
+    take(jobs)
+    # Half a body, then the worker's connection drops.
+    messages = [
+        {"type": "http.request", "body": b'{"output": ', "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        return messages.pop(0)
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": worker_url(jobs, f"job-done/w1/{job_id}"),
+        "raw_path": b"",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(b"authorization", AUTH["Authorization"].encode())],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 80),
+    }
+    asyncio.run(jobs.client.app(scope, receive, send))
+    assert sent[0]["status"] == 499  # not the unexpected-error 500
+    assert jobs.status(job_id)["status"] == "IN_PROGRESS"
+    assert post(jobs, "job-done", job_id, {"output": 2}).status_code == 200
+    assert jobs.status(job_id)["output"] == 2
 
 
 def test_shutdown_ends_a_waiting_take_with_204(spec: Spec) -> None:
