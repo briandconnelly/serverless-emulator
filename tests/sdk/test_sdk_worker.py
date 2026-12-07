@@ -44,8 +44,9 @@ ENDPOINT_BODY = {
     "scaling": {"type": "QUEUE_DELAY", "queueDelay": 4},
     "workers": {"max": 2},
 }
-# Worker routes hit by any test in this module, for the final coverage check.
-ROUTES_HIT: set[str] = set()
+# Every worker-route response in this module, as (endpoint id, route, status), for the
+# batch check and the final coverage check.
+ROUTE_LOG: list[tuple[str, str, int]] = []
 
 
 def _free_port() -> int:
@@ -75,17 +76,20 @@ class Served:
 
         @app.middleware("http")
         async def record(request: Any, call_next: Any) -> Any:
+            response = await call_next(request)
             parts = request.url.path.split("/")
             if parts[1:3] == ["_worker", "v1"] and len(parts) > 4:
-                ROUTES_HIT.add(parts[4])
-            return await call_next(request)
+                ROUTE_LOG.append((parts[3], parts[4], response.status_code))
+            return response
 
         self.api_url = f"http://127.0.0.1:{self.emulator.api_server.config.port}"
+        control_url = f"http://127.0.0.1:{self.emulator.control_server.config.port}"
         self._thread = threading.Thread(target=lambda: asyncio.run(self.emulator.serve()))
         self._thread.start()
         servers = (self.emulator.api_server, self.emulator.control_server)
         wait_until(lambda: all(server.started for server in servers), "the emulator")
         self.http = httpx.Client(base_url=self.api_url, headers=AUTH, timeout=WALL_S)
+        self.control = httpx.Client(base_url=control_url, timeout=WALL_S)
 
     def endpoint(self, *, workers_max: int = 2) -> str:
         body = {**ENDPOINT_BODY, "workers": {"max": workers_max}}
@@ -123,11 +127,17 @@ class Served:
         return body
 
     def record(self, endpoint_id: str, job_id: str) -> dict:
-        records = self.emulator.state.scheduler.snapshot(endpoint_id)
-        return next(record for record in records if record["id"] == job_id)
+        """The job's record from the control API."""
+        response = self.control.get(f"/_emulator/v1/endpoints/{endpoint_id}/jobs")
+        assert response.status_code == 200, response.text
+        return next(record for record in response.json()["jobs"] if record["id"] == job_id)
+
+    def taken_by(self, endpoint_id: str, job_id: str) -> str:
+        return self.record(endpoint_id, job_id)["workerId"]
 
     def stop(self) -> None:
         self.http.close()
+        self.control.close()
         if self._thread.is_alive():
             self.emulator.api_server.handle_exit(signal.SIGTERM, None)
         self._thread.join(WALL_S)
@@ -216,7 +226,7 @@ def test_plain_results_through_run_and_runsync(served: Served, workers: Callable
 
 def test_returned_and_raised_errors_fail_the_job(served: Served, workers: Callable) -> None:
     endpoint_id = served.endpoint()
-    workers(served, endpoint_id, "plain")
+    worker = workers(served, endpoint_id, "plain")
     returned = served.run(endpoint_id, {"error": "bad input"})
     raised = served.run(endpoint_id, {"raise": "handler blew up"})
     assert served.wait_for(endpoint_id, returned, "COMPLETED", "FAILED") == {
@@ -226,6 +236,7 @@ def test_returned_and_raised_errors_fail_the_job(served: Served, workers: Callab
     }
     body = served.wait_for(endpoint_id, raised, "COMPLETED", "FAILED")
     assert body["status"] == "FAILED"
+    assert {served.taken_by(endpoint_id, job) for job in (returned, raised)} == {worker.worker_id}
     # The SDK sends a handler exception as a JSON-encoded object, shown as sent.
     assert "handler blew up" in body["error"]
 
@@ -247,18 +258,20 @@ def read_stream(served: Served, endpoint_id: str, job_id: str) -> tuple[str, lis
 @pytest.mark.parametrize("aggregate", [False, True])
 def test_a_generator_streams_its_chunks(served: Served, workers: Callable, aggregate: bool) -> None:
     endpoint_id = served.endpoint()
-    workers(served, endpoint_id, "stream-aggregate" if aggregate else "stream")
+    worker = workers(served, endpoint_id, "stream-aggregate" if aggregate else "stream")
     chunks = ["a", {"b": 1}, 3]
     job_id = served.run(endpoint_id, {"chunks": chunks})
     assert read_stream(served, endpoint_id, job_id) == ("COMPLETED", chunks)
+    assert served.taken_by(endpoint_id, job_id) == worker.worker_id
     assert served.status(endpoint_id, job_id)["output"] == (chunks if aggregate else [])
 
 
 def test_a_generator_that_fails_keeps_its_chunks(served: Served, workers: Callable) -> None:
     endpoint_id = served.endpoint()
-    workers(served, endpoint_id, "stream")
+    worker = workers(served, endpoint_id, "stream")
     job_id = served.run(endpoint_id, {"chunks": ["a", "b", "c"], "failAfter": 1})
     assert read_stream(served, endpoint_id, job_id) == ("FAILED", ["a"])
+    assert served.taken_by(endpoint_id, job_id) == worker.worker_id
     assert "stream failure" in served.status(endpoint_id, job_id)["error"]
 
 
@@ -277,25 +290,32 @@ def test_the_openai_route_relays_the_worker(served: Served, workers: Callable) -
 
 def test_cancel_stops_one_job_of_a_batch(served: Served, workers: Callable, tmp_path: Path) -> None:
     endpoint_id = served.endpoint(workers_max=2)
-    marker = tmp_path / "cancelled"
-    # Both queued before the worker starts, so its first batch take carries both.
-    sleeping = served.run(endpoint_id, {"sleep": True, "marker": str(marker)})
+    started, stopped = tmp_path / "started", tmp_path / "stopped"
+    # Both queued before the worker starts, so its first take is a batch carrying both.
+    sleeping = served.run(
+        endpoint_id, {"sleep": True, "started": str(started), "marker": str(stopped)}
+    )
     finishing = served.run(endpoint_id, {"delay": 1})
     worker = workers(served, endpoint_id, "sleeper")
-    served.wait_for(endpoint_id, sleeping, "IN_PROGRESS")
-    started = [
-        next(
-            h["atMs"]
-            for h in served.record(endpoint_id, job_id)["history"][::-1]
-            if h["status"] == "IN_PROGRESS"
-        )
-        for job_id in (sleeping, finishing)
-    ]
-    assert started[0] == started[1], "both jobs came in one take"
+
+    def batches() -> list[int]:
+        return [
+            status
+            for ep, route, status in ROUTE_LOG
+            if (ep, route) == (endpoint_id, "job-take-batch")
+        ]
+
+    wait_until(lambda: 200 in batches(), "a batch take")
+    assert batches() == [200], "one take carried both jobs"
+    for job_id in (sleeping, finishing):
+        assert served.status(endpoint_id, job_id)["status"] == "IN_PROGRESS"
+        assert served.taken_by(endpoint_id, job_id) == worker.worker_id
+    # Stop only once the handler runs: the SDK drops a stop for a task it has not started.
+    wait_until(started.exists, "the handler to start")
     cancelled = served.http.post(f"/v2/{endpoint_id}/cancel/{sleeping}")
     assert cancelled.json()["status"] == "CANCELLED"
-    wait_until(marker.exists, "the stop to reach the handler")
-    assert marker.read_text() == sleeping
+    wait_until(stopped.exists, "the stop to reach the handler")
+    assert stopped.read_text() == sleeping
     body = served.wait_for(endpoint_id, finishing, "COMPLETED", "FAILED")
     assert body["output"] == {"done": {"delay": 1}}, worker.output()
 
@@ -332,19 +352,25 @@ def test_an_execution_timeout_stops_the_handler(
     served = Served(spec, "manual")
     try:
         endpoint_id = served.endpoint()
-        marker = tmp_path / "timed-out"
+        started, stopped = tmp_path / "started", tmp_path / "stopped"
         job_id = served.run(
-            endpoint_id, {"sleep": True, "marker": str(marker)}, policy={"executionTimeout": 5000}
+            endpoint_id,
+            {"sleep": True, "started": str(started), "marker": str(stopped)},
+            policy={"executionTimeout": 5000},
         )
         workers(served, endpoint_id, "sleeper")
-        served.wait_for(endpoint_id, job_id, "IN_PROGRESS")
-        served.emulator.state.scheduler.advance(5000)
+        wait_until(started.exists, "the handler to start")
+        response = served.control.post("/_emulator/v1/clock/advance", json={"ms": 5000})
+        assert response.status_code == 200, response.text
         assert served.status(endpoint_id, job_id)["status"] == "FAILED"
-        wait_until(marker.exists, "the stop to reach the handler")
+        wait_until(stopped.exists, "the stop to reach the handler")
     finally:
         served.stop()
 
 
 def test_every_worker_route_was_exercised() -> None:
-    # Runs last in this module (pytest keeps definition order).
-    assert ROUTES_HIT >= WORKER_ROUTES, sorted(WORKER_ROUTES - ROUTES_HIT)
+    # Runs last in this module (pytest keeps definition order); it needs the others.
+    if not ROUTE_LOG:
+        pytest.skip("run with the rest of the module")
+    answered = {route for _, route, status in ROUTE_LOG if status < 400}
+    assert answered >= WORKER_ROUTES, sorted(WORKER_ROUTES - answered)

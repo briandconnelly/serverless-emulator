@@ -8,9 +8,11 @@ Run as `python -I worker_script.py` with the environment `worker_env()` builds p
   one with `raise` raises.
 - `stream` / `stream-aggregate`: a generator yielding `input["chunks"]`, raising after
   `input["failAfter"]` of them if set; one with `openai_route` yields one chat completion.
-- `sleeper`: an async handler with a concurrency of 2; `input["sleep"]` waits until it is
-  stopped and then writes `input["marker"]`, otherwise it returns after `input["delay"]` s.
-- `prestart`: the plain handler behind a prestart hook that fails after a second.
+- `sleeper`: an async handler with a concurrency of 2; `input["sleep"]` writes
+  `input["started"]`, waits until it is stopped and then writes `input["marker"]`;
+  otherwise it returns after `input["delay"]` s.
+- `prestart`: the plain handler behind a prestart hook that fails once the worker holds a
+  job.
 
 The smoke test's network guard is installed before `import runpod`, so the worker can
 reach only the emulator; each refusal is printed as a `GUARD RECORD` line.
@@ -42,6 +44,7 @@ smoke_script.RECORD = _PrintedRecord()  # the guard looks the record up when it 
 smoke_script.install_guard()
 
 import runpod  # noqa: E402  (after the guard)
+from runpod.serverless.modules.worker_state import JobsProgress  # noqa: E402
 
 
 def plain(job: dict) -> dict:
@@ -85,6 +88,7 @@ def stream(job: dict) -> Iterator[Any]:
 async def sleeper(job: dict) -> dict:
     job_input = job["input"]
     if job_input.get("sleep"):
+        Path(job_input["started"]).write_text(job["id"])
         try:
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
@@ -95,10 +99,12 @@ async def sleeper(job: dict) -> dict:
 
 
 def failing_hook() -> None:
-    # Fail after the first take has delivered the queued job, so the SDK fails the job it
+    # Fail once the first take has delivered the queued job, so the SDK fails the job it
     # holds. Failing at once races that take: the SDK cancels it, possibly after the
     # emulator has answered, and the job then waits for its execution timeout.
-    time.sleep(1)
+    deadline = time.monotonic() + 10
+    while not JobsProgress().get_job_list() and time.monotonic() < deadline:
+        time.sleep(0.05)
     raise RuntimeError("model download failed")
 
 
