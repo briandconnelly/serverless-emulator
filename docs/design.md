@@ -31,7 +31,8 @@ Testcontainers module that starts it.
 
 ## Non-goals (v1)
 
-- Running real worker code or models.
+- Launching workers or executing their handler code or models. Developers start their
+  own workers.
 - GraphQL, so no `runpodctl`.
 - Load-balanced endpoints, `/status-sync`, webhooks, `lowPriority`, `s3Config` handling,
   rate limits, OpenAI-route paths other than chat/completions, completions and models.
@@ -105,8 +106,8 @@ Testcontainers module that starts it.
 - **Extending the SDK's local server.** Wrong purpose, Python-only, official repo.
   Rejected.
 
-Scripted job behavior (B) was chosen over running the developer's worker image (A) or
-both (C). A stays possible through the worker seam below.
+Scripted job behavior (B) is the default. The worker seam also accepts results from a
+developer-started worker and leaves room for the emulator to launch the worker image (A).
 
 ## Design
 
@@ -128,7 +129,7 @@ seam:
 |---|---|---|
 | **Surface modules**: each API group is its own router + models package (`management`, `jobs`, `control`) | the three groups | GraphQL, pods, volumes as new modules |
 | **Endpoint kind**: per `type`, a strategy that validates creation, builds `requestUrls`, and mounts job routes | `QUEUE` | `LOAD_BALANCER` |
-| **Worker**: turns a claimed job into an outcome over time | `ScriptedWorker` | container-backed worker running the developer's image (approach A) |
+| **Worker**: turns a claimed job into an outcome over time | `ScriptedWorker` or a developer-started SDK worker through `/_worker/v1/...` | container-backed worker running the developer's image (approach A) |
 | **Behavior selection**: picks the behavior for a job | FIFO queue per endpoint, plus per-job-id retry behaviors | input matching for concurrent tests |
 | **Clock**: monotonic time + timers | `RealClock`, `ManualClock` | — |
 | **Feature registry**: one table listing every operation and request field as `supported`, `unsupported` or `ignored`, with its conformance fixture | v1 rows | rows flip as features land |
@@ -150,7 +151,8 @@ minimum. Accepted because Brian asked for expansion to be supported.
 ### Configuration and URLs
 
 - API port routes: management `/v2/serverless...`, `/v2/templates...`; jobs
-  `/v2/{endpointId}/...` (management routes register first). Control port:
+  `/v2/{endpointId}/...` (management routes register first), worker callbacks and polls
+  `/_worker/v1/{endpointId}/...`. Control port:
   `/_emulator/v1/...`.
 - `requestUrls` are built from the request's `Host` header unless `EMULATOR_PUBLIC_URL`
   is set, so the URL works with Docker's randomly mapped port without knowing it at
@@ -195,7 +197,7 @@ off, such fields are accepted, recorded, ignored, and flagged with `X-Emulator-W
   accepted with `X-Emulator-Warning`. No live catalog.
 - GET and list return the stored resource projected per the response schema;
   pagination per the spec. Fixture tests cover these projections.
-- Deleting an endpoint cancels its jobs.
+- Deleting an endpoint discards its jobs and ends pending worker polls with 204.
 
 #### Request-to-resource mapping: Template
 
@@ -442,10 +444,11 @@ effective execution timeout elapses first (**probed**; this **contradicts** the 
 scripted `executionMs`, at most 25 s; `CANCELLED` from `IN_QUEUE` or `IN_PROGRESS`.
 
 **Tie-breaking**, when events fall on the same instant: cancel requests win over timers;
-among timers, completion beats timeout. A slot is released in the same transition that
-ends the job, except after a timeout, where a later RELEASE timer frees it (see "Probed
-rules"); the next queued job (FIFO by submission) is claimed in the step that frees the
-slot.
+among timers, completion beats timeout. A scripted attempt that times out holds its slot
+until a later RELEASE timer (see "Probed rules"). Other scripted attempts and all external
+attempts release their slot as soon as they end (**assumed** for external attempts). The
+scheduler fills a free slot with the oldest eligible ready job. An external job is eligible
+after its `queueDelayMs` elapses and a worker polls for work.
 
 **Effective policy.** Timeout and ttl precedence (job policy vs endpoint settings),
 bounds, deadline origins (submission vs start) and behavior on retry come from the probe
@@ -850,7 +853,7 @@ Each row of the unverified-item map in `conformance/README.md`:
 A behavior describes one job:
 
 ```json
-{"queueDelayMs": 0, "executionMs": 0, "outcome": "COMPLETED", "output": {"text": "hi"}, "error": null,
+{"worker": "scripted", "queueDelayMs": 0, "executionMs": 0, "outcome": "COMPLETED", "output": {"text": "hi"}, "error": null,
  "stream": null, "returnAggregateStream": false}
 ```
 
@@ -863,15 +866,21 @@ chunks, and the OpenAI route relays them (an object chunk as the non-streaming a
 string chunks as SSE text). The schema is extensible: later fields (worker-image
 reference) are added, never repurposed.
 
+`worker` defaults to `"scripted"`. Set it to `"external"` to let a developer-started
+worker take the attempt after `queueDelayMs` elapses. The control API returns 422 if
+an external behavior sets `executionMs`, `outcome`, `output`, `error`, `stream` or
+`returnAggregateStream` to a non-default value.
+
 - `PUT /_emulator/v1/endpoints/{id}/default-behavior`. Without one, jobs complete
   immediately with `output` equal to `input`.
 - `POST /_emulator/v1/endpoints/{id}/behaviors`: append one-shot behaviors, bound in
   submission order. **Guaranteed only for jobs submitted sequentially.**
 - `POST /_emulator/v1/jobs/{jobId}/retry-behavior`: the behavior a specific job's next
   retry uses.
-- `GET /_emulator/v1/endpoints/{id}/jobs`: every job received, with input, policy,
-  status history and timestamps. Sensitive fields (`s3Config` credentials, auth headers)
-  are redacted.
+- `GET /_emulator/v1/endpoints/{id}/jobs` lists each job with input, policy, status history
+  and timestamps. `workerId` identifies the worker that took the current external attempt,
+  including after it ends, and is `null` otherwise. Sensitive fields (`s3Config`
+  credentials, auth headers) are redacted.
 - **Clock:** `EMULATOR_CLOCK=manual` makes time advance only via
   `POST /_emulator/v1/clock/advance {"ms": N}`, which runs all transitions due in order
   and returns when they've settled. `GET /_emulator/v1/clock`. Real time is the default
@@ -916,9 +925,14 @@ management update affecting a later job — all with the manual clock.
    It also runs, under the manual clock, `Job.output(timeout=...)` and `run_sync` across
    a clock advance (the SDK polls on wall-clock time), a scripted `FAILED` and a timeout
    surfacing as `JobError`, and an invalid management request surfacing as `QueryError`.
-4. **Spec drift.** CI fetches the live spec; a digest change fails the job so the pin is
+4. **SDK worker test (`tests/sdk/`).** Runs real workers from the pinned `runpod` 2.4.1
+   SDK in subprocesses and exercises every worker route. This is a deliberate exception to
+   goal 5. Fidelity means the pinned SDK worker runs correctly against the emulator.
+   Worker routes follow the public SDK source and use **assumed** rules where live
+   conformance observations are unavailable.
+5. **Spec drift.** CI fetches the live spec; a digest change fails the job so the pin is
    bumped deliberately.
-5. **Registry coverage.** Every `supported` registry row has a fixture.
+6. **Registry coverage.** Every `supported` registry row has a fixture.
 
 ### Distribution
 
@@ -961,7 +975,8 @@ conformance observations or documents the gap.
 ## Later, if feedback asks for it
 
 Each maps to a seam: `/status-sync`, webhooks, `lowPriority` (registry rows +
-scheduler); load-balanced endpoints (endpoint kind); real worker images (worker);
+scheduler); load-balanced endpoints with a reverse proxy to the worker (endpoint kind);
+container-backed workers launched by the emulator from the developer's image (worker);
 input-matched behaviors for concurrent tests (behavior selection); GraphQL/`runpodctl`
 and other resources (surface modules); Testcontainers modules for other languages
 (control API); scriptable rate limiting (429 with Retry-After and the RateLimit header format the SDK parses; see Constraints and facts) so users can test their backoff (control API + a middleware on each surface).

@@ -82,8 +82,8 @@ URL set, the SDK runs startup fitness checks, which `RUNPOD_SKIP_AUTO_SYSTEM_CHE
      recheck eligibility atomically.
    - **`take(endpoint_id, worker_id, n)`** claims up to `min(n, free slots)` jobs
      (`batch_size` validated, 1 to 100, **assumed**), moves them to `IN_PROGRESS`, starts
-     their execution-timeout and ttl timers, and records the worker id. `job_in_progress`
-     is read and ignored.
+     their execution-timeout timers, and records the worker id. The ttl timer starts at
+     enqueue. `job_in_progress` is ignored.
    - **`post_chunk`** appends to the stream buffer Plan 4's `/stream` and OpenAI relay
      read, and wakes their waiters.
    - **`post_result`** ends the attempt per decision 4. The first result wins; later
@@ -106,6 +106,9 @@ URL set, the SDK runs startup fitness checks, which `RUNPOD_SKIP_AUTO_SYSTEM_CHE
    attempt ends by cancel, execution timeout or ttl, its job id is queued for the worker
    that took it and delivered on that worker's next stop poll. Delivery is best effort,
    as it is in the SDK (decision table). Job state follows the existing rules at once.
+   If the same worker takes the job again, `_claim` drops a stop still queued for the
+   earlier attempt. `_requeue_stops` returns undelivered batches to the front of the
+   worker's queue and discards obsolete signals.
 7. **Polls run on wall-clock time; job time stays on the emulator clock.** Take and stop
    polls are transport: each holds up to 20 s of wall-clock time (**assumed**, below the
    SDK's 90 s timeout; configurable for tests) and answers `204`, whatever the clock mode.
@@ -127,8 +130,8 @@ URL set, the SDK runs startup fitness checks, which `RUNPOD_SKIP_AUTO_SYSTEM_CHE
    - take and stop on an unknown or deleted endpoint hold for the poll wait and answer
      `204`, because the SDK retries a `404` with no delay; `reset`, shutdown and endpoint
      deletion end pending polls with `204`;
-   - result posts answer `200` whenever authenticated, including for unknown jobs and
-     endpoints and stale attempts, since the SDK swallows errors anyway;
+   - authenticated result posts within the body limit answer `200`, including for unknown
+     jobs and endpoints and stale attempts, since the SDK swallows errors anyway;
    - result bodies are parsed as JSON whatever the content type, up to 32 MiB, above the
      SDK's advisory 20 MB return limit (`rp_tips.py`); a larger body answers `413` and
      ends the live attempt `FAILED` with an emulator error, so it does not hang until the
@@ -139,11 +142,14 @@ URL set, the SDK runs startup fitness checks, which `RUNPOD_SKIP_AUTO_SYSTEM_CHE
     `worker_env(endpoint_id, api_origin=None)` returns `RUNPOD_WEBHOOK_GET_JOB`,
     `RUNPOD_WEBHOOK_POST_OUTPUT`, `RUNPOD_WEBHOOK_POST_STREAM` (each with a placeholder
     `?w=1` query, since the SDK appends `&...`), `RUNPOD_AI_API_KEY` and
-    `RUNPOD_ENDPOINT_ID`, plus `RUNPOD_WEBHOOK_PING=""` and `RUNPOD_POD_ID=""` to clear
-    inherited values. `api_origin` overrides the host for a worker in another container
-    (e.g. `http://host.docker.internal:<port>`). The recipe tells the developer to run
+    `RUNPOD_ENDPOINT_ID`, plus `RUNPOD_WEBHOOK_PING=""` to clear the inherited URL and a
+    fresh `uuid4` string in `RUNPOD_POD_ID` per call. `api_origin` overrides the host for a
+    worker in another container (e.g. `http://host.docker.internal:<port>`). Run
     the worker without `~/.runpod/config.toml` (a container, or `HOME` pointed at an
     empty directory): otherwise the SDK sends that profile's real key to the emulator.
+
+    Implementation finding: `runpod` 2.4.1's `worker_state.py` uses an empty
+    `RUNPOD_POD_ID` verbatim as the worker id, leaving an empty URL segment.
 11. **Observability.** The control API's job record gains the worker id holding the
     current attempt and the normalized result of decision 4. Raw callback bodies and
     per-attempt history are not stored. Worker error strings can carry tracebacks and
