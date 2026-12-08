@@ -41,11 +41,13 @@ it; restore it yourself in test teardown if you need to.
 
 ### Running a worker
 
-For an existing queue-based endpoint, set its default behavior to `external` and pass
-`worker_env()` to the worker process before it imports `runpod`.
+No published image supports workers yet: build one from this repository
+(`docker build -t serverless-emulator:dev .`) and pass it as `image`, or set
+`SERVERLESS_EMULATOR_IMAGE`. For an existing queue-based endpoint, set its default behavior
+to `external` and pass `worker_env()` to the worker process before it imports `runpod`.
 
 ```python
-with RunpodServerlessEmulator(clock="real") as emulator:
+with RunpodServerlessEmulator(image="serverless-emulator:dev", clock="real") as emulator:
     # Create the endpoint and use its ID here.
     emulator.control.set_default_behavior(endpoint_id, {"worker": "external"})
     env = emulator.worker_env(endpoint_id)
