@@ -372,7 +372,10 @@ def lb_kind_mismatch(target: Target, rec: Recorder, ctx: ScenarioContext) -> Non
     run.call("health on lb endpoint", "jobs", "GET", f"/v2/{endpoint_id}/health")
     run.call("openai models on lb endpoint", "jobs", "GET", f"/v2/{endpoint_id}/openai/v1/models")
 
-    queue = run.endpoint("create queue endpoint", run.endpoint_body("queue"))
+    # workers.max 0, so the image is never pulled; the LB image avoids needing the queue one.
+    queue = run.endpoint(
+        "create queue endpoint", run.endpoint_body("queue", image=ctx.lb_handler_image)
+    )
     run.lb("lb host of queue endpoint", queue["id"], "GET", "/ping", timeout_s=30)
 
 
@@ -563,6 +566,49 @@ def lb_websocket(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
             )
 
 
+def _first_worker_id(run: _LbRun, endpoint_id: str, label: str) -> str | None:
+    """Record a `/whoami` and return the response's worker id header (memory only)."""
+    outcome = run.target.lb_request(endpoint_id, "GET", "/whoami")
+    _record_whoami(run, label, outcome)
+    if isinstance(outcome, httpx.Response):
+        return outcome.headers.get(WORKER_ID_HEADER)
+    return None
+
+
+def _strict_to_busy_worker(
+    run: _LbRun, endpoint_id: str, worker_id: str, *, hold_s: float, timeout_s: float
+) -> int:
+    """Hold `worker_id` with `/sleep`, then send a strict request to it; record both.
+
+    Returns how long the strict request took, in ms. The worker id stays in memory.
+    """
+    holding = Event()
+    path = f"/sleep?s={hold_s:g}"
+    strict = {WORKER_ID_HEADER: f"strict {worker_id}"}
+
+    def hold_worker() -> httpx.Response | TransportFailure:
+        holding.set()
+        return run.target.lb_request(endpoint_id, "GET", path, headers=strict, timeout_s=timeout_s)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        hold = pool.submit(hold_worker)
+        holding.wait()
+        run.ctx.wait(1)  # let the hold reach the worker first
+        started = run.ctx.clock()
+        outcome = run.target.lb_request(
+            endpoint_id, "GET", "/whoami", headers=strict, timeout_s=timeout_s
+        )
+        waited_ms = round((run.ctx.clock() - started) * 1000)
+        _record_whoami(run, "strict to busy worker", outcome)
+        run.rec.steps[-1].request_ms = waited_ms
+        held = hold.result()
+    facts = None
+    if isinstance(held, httpx.Response) and _ok(held.status_code):
+        facts = {"worker": 1 if held.headers.get(WORKER_ID_HEADER) == worker_id else None}
+    run.rec.lb_step("hold worker 1", held, "GET", path, facts=facts)
+    return waited_ms
+
+
 def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     """Settles soft and strict worker selection, including strict affinity while busy."""
     run = _LbRun("lb_affinity", target, rec, ctx)
@@ -616,36 +662,80 @@ def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
 
     strict_waited_ms = None
     if worker_one:
-        holding = Event()
-        path = "/sleep?s=20"
-
-        def hold_worker() -> httpx.Response | TransportFailure:
-            holding.set()
-            return target.lb_request(
-                endpoint_id,
-                "GET",
-                path,
-                headers={WORKER_ID_HEADER: f"strict {worker_one}"},
-                timeout_s=60,
-            )
-
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            hold = pool.submit(hold_worker)
-            holding.wait()
-            ctx.wait(1)
-            started = ctx.clock()
-            outcome = whoami(f"strict {worker_one}", timeout_s=60)
-            strict_waited_ms = round((ctx.clock() - started) * 1000)
-            _record_whoami(run, "strict to busy worker", outcome)
-            rec.steps[-1].request_ms = strict_waited_ms
-            held = hold.result()
-            facts = None
-            if isinstance(held, httpx.Response) and _ok(held.status_code):
-                facts = {"worker": 1 if held.headers.get(WORKER_ID_HEADER) == worker_one else None}
-            rec.lb_step("hold worker 1", held, "GET", path, facts=facts)
+        strict_waited_ms = _strict_to_busy_worker(
+            run, endpoint_id, worker_one, hold_s=20, timeout_s=60
+        )
     rec.observe("strict to busy worker", {"strictWaitedMs": strict_waited_ms})
     if worker_two:
         _record_whoami(run, "strict-resume to worker 2", whoami(f"strict-resume {worker_two}"))
+
+
+# --- slow scenarios ------------------------------------------------------------------------
+
+
+def lb_no_workers(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles what a request gets when no worker becomes ready: status, body, wait."""
+    run = _LbRun("lb_no_workers", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint(
+            "create endpoint",
+            run.lb_body(workers=ONE_WORKER, env={"INIT_SECONDS": "100000"}),  # never ready
+        )
+    )
+    started = ctx.clock()
+    status, _ = run.lb("request with no ready worker", endpoint_id, "GET", "/echo", timeout_s=200)
+    rec.observe(
+        "no workers",
+        {"status": status, "requestMs": round((ctx.clock() - started) * 1000)},
+    )
+
+
+def lb_processing_timeout(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles the processing deadline: endpoint `timeout` vs the documented 5.5 min, and
+    a response that is still sending its body."""
+    run = _LbRun("lb_processing_timeout", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint("create endpoint", run.lb_body(workers=ONE_WORKER, timeout=30000))
+    )
+    run.wait_ready(endpoint_id)
+    run.lb("sleep 60 with endpoint timeout 30 s", endpoint_id, "GET", "/sleep?s=60", timeout_s=120)
+    status, _ = run.mgmt(
+        "patch timeout 0", "PATCH", f"/v2/serverless/{endpoint_id}", json={"timeout": 0}
+    )
+    run.lb("sleep 400 default timeout", endpoint_id, "GET", "/sleep?s=400", timeout_s=420)
+    path = "/slow-body?s=400"
+    slow = target.lb_stream(endpoint_id, "GET", path, max_s=420, max_bytes=64 * 1024)
+    rec.lb_stream_step("slow body 400", slow, "GET", path)
+    rec.observe(
+        "processing timeout",
+        {
+            "timeoutPatchStatus": status,
+            "endedAfterHeadersMs": slow.elapsed_ms - slow.headers_ms
+            if isinstance(slow, Capture)
+            else None,
+            "slowBodyCompleted": isinstance(slow, Capture)
+            and not slow.cut_short
+            and len(slow.lines) >= 2,
+        },
+    )
+
+
+def lb_affinity_timeout(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles how long strict affinity waits for a busy worker, and what it answers."""
+    run = _LbRun("lb_affinity_timeout", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint("create endpoint", run.lb_body(workers={"min": 1, "max": 1}))
+    )
+    run.wait_ready(endpoint_id)
+    worker_id = _first_worker_id(run, endpoint_id, "whoami")
+    waited_ms = (
+        _strict_to_busy_worker(run, endpoint_id, worker_id, hold_s=400, timeout_s=420)
+        if worker_id
+        else None
+    )
+    rec.observe(
+        "strict wait", {"responseHeaderPresent": worker_id is not None, "strictWaitedMs": waited_ms}
+    )
 
 
 _LB_FREE = "free: workers.max 0, ~5 s wall clock"
@@ -667,5 +757,26 @@ LB_SCENARIOS: dict[str, Scenario] = {
         Scenario("lb_payload", "lb", lb_payload, "LB cold start + 151 MiB across 5 requests"),
         Scenario("lb_websocket", "lb", lb_websocket, "LB cold start + 90 s idle on 1 CPU worker"),
         Scenario("lb_affinity", "lb", lb_affinity, "2 CPU workers + a 20 s busy-worker trial"),
+        Scenario(
+            "lb_no_workers",
+            "lb",
+            lb_no_workers,
+            "1 CPU worker that never turns healthy, up to 200 s wall clock",
+            slow=True,
+        ),
+        Scenario(
+            "lb_processing_timeout",
+            "lb",
+            lb_processing_timeout,
+            f"{_LB_WARM} + up to ~16 min of held requests",
+            slow=True,
+        ),
+        Scenario(
+            "lb_affinity_timeout",
+            "lb",
+            lb_affinity_timeout,
+            f"{_LB_WARM} + a 400 s busy-worker hold",
+            slow=True,
+        ),
     )
 }

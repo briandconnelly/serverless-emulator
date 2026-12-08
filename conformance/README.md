@@ -250,6 +250,41 @@ or the comparison was unavailable. The OpenAI probes bracket each captured reque
 `/health` reads and record deltas for counters present in both responses. The disconnect
 trial also samples health one and five seconds later.
 
+### Load-balanced scenarios
+
+The LB scenarios create `type: LOAD_BALANCER` CPU endpoints (`cpu3c`, 2 vCPU,
+`REQUEST_COUNT` scaling, `PORT` and `PORT_HEALTH` 8000) running
+`CONFORMANCE_LB_HANDLER_IMAGE`, and send requests to the endpoint's own host
+(`https://<id>.api.runpod.ai`). They run only when named with `--scenario`, only against
+`--target real` until the emulator gains LB endpoints, and the slow ones only with
+`--include-slow`:
+
+```sh
+RUNPOD_API_KEY=... CONFORMANCE_LB_HANDLER_IMAGE=ghcr.io/... \
+  uv run python -m conformance.run --target real --scenario lb_crud --scenario lb_requests
+```
+
+Scenarios that need a worker first poll `GET /whoami` (unrecorded) until it answers 200,
+for up to 15 minutes. Worker markers and `X-Runpod-Worker-Id` values stay in memory:
+fixtures hold worker ordinals and header names only.
+
+| Scenario | `live_cost` | Settles |
+|---|---|---|
+| `lb_crud` | free: workers.max 0, ~5 s | LB create and update rules, `requestUrls`, health URL from `HEALTH_CHECK_PATH`, LB defaults |
+| `lb_requests` | cold start + ~1 min CPU worker | ingress auth forms, methods, raw path, repeated query and headers, status passthrough, response headers |
+| `lb_health_url` | cold start + ~1 min CPU worker | whether `requestUrls.health` reaches the worker or the platform |
+| `lb_kind_mismatch` | cold start + ~1 min CPU worker | queue routes on an LB endpoint; the LB host of a queue endpoint |
+| `lb_paused` | free: workers.max 0, up to 30 s | what an LB endpoint with `workers.max` 0 answers |
+| `lb_cold_start` | cold start + 1 min health polling | first-request latency; routing after the worker's health turns 503 |
+| `lb_bad_gateway` | 1 CPU worker, 3 requests up to 150 s each | the answer when health passes but the data port is dead |
+| `lb_stream` | cold start + ~30 s streaming | whether SSE and slow bodies are streamed or buffered |
+| `lb_payload` | cold start + 151 MiB across 5 requests | request (known length, chunked) and response size limits |
+| `lb_websocket` | cold start + 90 s idle | upgrade, echo, subprotocol, refusal, close codes, idle survival |
+| `lb_affinity` | 2 CPU workers + a 20 s hold | soft and strict `X-Runpod-Worker-Id` routing, strict to a busy worker |
+| `lb_no_workers` (slow) | 1 CPU worker that never turns healthy, up to 200 s | status, body and wait when no worker is ready |
+| `lb_processing_timeout` (slow) | cold start + up to ~16 min of held requests | endpoint `timeout` vs the documented 5.5 min limit; a body still sending |
+| `lb_affinity_timeout` (slow) | cold start + a 400 s hold | how long strict affinity waits for a busy worker, and its answer |
+
 ## Management registry coverage
 
 Steps that exercise each supported `management.*` registry row, as

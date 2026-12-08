@@ -25,6 +25,7 @@ WORKER_TIME = [
     "lb_websocket",
     "lb_affinity",
 ]
+SLOW = ["lb_no_workers", "lb_processing_timeout", "lb_affinity_timeout"]
 
 
 class _Clock:
@@ -55,8 +56,8 @@ def _run(fake: FakeLbPlatform, spec: Spec, name: str) -> ScenarioResult:
     )
 
 
-@pytest.mark.parametrize("name", FAST + WORKER_TIME)
-def test_fast_lb_scenario_runs_and_cleans_up(spec: Spec, name: str) -> None:
+@pytest.mark.parametrize("name", FAST + WORKER_TIME + SLOW)
+def test_lb_scenario_runs_and_cleans_up(spec: Spec, name: str) -> None:
     fake = FakeLbPlatform(spec)
     result = _run(fake, spec, name)
     assert result.error is None, result.error
@@ -66,11 +67,10 @@ def test_fast_lb_scenario_runs_and_cleans_up(spec: Spec, name: str) -> None:
     assert fake.endpoints == {}
 
 
-def test_fast_scenarios_are_registered() -> None:
-    assert all(
-        LB_SCENARIOS[name].surface == "lb" and not LB_SCENARIOS[name].slow
-        for name in FAST + WORKER_TIME
-    )
+def test_lb_scenarios_are_registered() -> None:
+    assert set(LB_SCENARIOS) == set(FAST + WORKER_TIME + SLOW)
+    assert all(s.surface == "lb" and s.live_cost for s in LB_SCENARIOS.values())
+    assert [name for name, s in LB_SCENARIOS.items() if s.slow] == SLOW
 
 
 def test_lb_cleanup_after_checkpoint_failure(spec: Spec) -> None:
@@ -251,3 +251,14 @@ def test_affinity_header_value_never_recorded(spec: Spec) -> None:
         "workersSeen": 2,
         "responseHeaderPresent": True,
     }
+
+
+def test_slow_scenarios_record_timeouts_without_failing(spec: Spec) -> None:
+    results = {name: _run(FakeLbPlatform(spec), spec, name) for name in SLOW}
+    no_workers = results["lb_no_workers"].fixture
+    assert no_workers is not None
+    assert no_workers["steps"][-1]["transport"] == "timeout"
+    affinity = results["lb_affinity_timeout"].fixture
+    assert affinity is not None
+    assert affinity["observations"]["strict wait"]["responseHeaderPresent"] is True
+    assert "fakeworker" not in json.dumps(affinity)

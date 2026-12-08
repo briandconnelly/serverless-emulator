@@ -8,10 +8,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from conformance.lb_scenarios import LB_SCENARIOS
 from conformance.normalize import redact_check, spec_allowlist
 from conformance.run import (
     REPO,
     ScenarioResult,
+    _select,
     cleanup,
     main,
     run_scenario,
@@ -411,3 +413,32 @@ def test_stream_retry_summary_counts_the_read_right_after_retry() -> None:
     assert summary["retryReadStartedAtZero"] is True
     assert summary["immediateOrdinalOverlap"] == [0]
     assert stream_retry_summary([0, 1], 200, False, [], [])["retryAttemptOrdinals"] is None
+
+
+def test_emulator_target_refuses_lb_scenarios(capsys: pytest.CaptureFixture) -> None:
+    assert main(["--target", "emulator", "--scenario", "lb_crud"]) == 2
+    assert "load-balanced scenarios replay from Plan 7" in capsys.readouterr().err
+
+
+def test_real_target_needs_lb_image(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setenv("RUNPOD_API_KEY", "conformance-test-key")
+    monkeypatch.delenv("CONFORMANCE_LB_HANDLER_IMAGE", raising=False)
+    assert main(["--target", "real", "--scenario", "lb_crud"]) == 2
+    assert "needs CONFORMANCE_LB_HANDLER_IMAGE" in capsys.readouterr().err
+
+
+def test_default_selection_excludes_lb() -> None:
+    default = _select([], include_slow=True, include_gpu=True)
+    assert isinstance(default, list)
+    assert default
+    assert all(s.surface != "lb" for s in default)
+    assert _select(["lb_crud"], include_slow=False, include_gpu=False) == [LB_SCENARIOS["lb_crud"]]
+
+
+def test_lb_slow_scenarios_need_include_slow() -> None:
+    assert isinstance(_select(["lb_no_workers"], include_slow=False, include_gpu=False), str)
+    assert _select(["lb_no_workers"], include_slow=True, include_gpu=False) == [
+        LB_SCENARIOS["lb_no_workers"]
+    ]
