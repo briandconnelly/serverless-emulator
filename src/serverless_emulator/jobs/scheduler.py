@@ -9,7 +9,8 @@ strictly before now, applies itself, then settles timers due at or before now, s
 manual clock an operation at the instant a timer is due wins the tie. A timer that no longer
 applies (the job moved on, was retried, removed, or the waiter left) is skipped when popped,
 except a RELEASE timer: it frees the slot a timed-out attempt still holds, whatever has
-happened to the job since.
+happened to the job since. Callback timers share the same heap and run under the lock, so
+one clock drives both job transitions and callbacks.
 
 An attempt whose behavior names the external worker is not executed here: it waits in its
 own ready set until a worker route takes it (`take`), and ends when that worker posts its
@@ -99,6 +100,7 @@ class _Kind(IntEnum):
     READY = 5
     RETENTION = 6
     RELEASE = 7  # frees the slot a timed-out attempt still holds
+    CALL = 8
 
 
 class _Timer(NamedTuple):
@@ -107,7 +109,7 @@ class _Timer(NamedTuple):
     seq: int  # insertion order, the last tie-break
     job_id: str
     attempt: int
-    waiter_id: int  # 0 for timers that are not WAIT_EXPIRY
+    waiter_id: int  # 0 for timers that are neither WAIT_EXPIRY nor CALL
     chunk: int = 0  # the yield's index, for CHUNK timers
     # The job's run when pushed. A take that is never delivered returns its jobs to the
     # queue as a new run, so the returned run's timers no longer apply.
@@ -187,6 +189,7 @@ class Scheduler:
         # Waiter ids never restart, not even on reset: a released waiter's done-callback
         # can still be pending on its loop.
         self._waiter_ids = itertools.count(1)
+        self._call_ids = itertools.count(1)
         self._clear()
 
     def _clear(self) -> None:
@@ -213,6 +216,7 @@ class Scheduler:
         self._retry_overrides: dict[str, Behavior] = {}
         self._counters: dict[str, dict[str, int]] = {}  # lifetime completed/failed/retried
         self._timers: list[_Timer] = []
+        self._calls: dict[int, Callable[[int], None]] = {}
         self._waiters: dict[int, _Waiter] = {}
         self._waiters_by_job: dict[str, set[int]] = {}
         # The worker that took each job's current external attempt; kept after it ends.
@@ -224,6 +228,10 @@ class Scheduler:
         self._seq = 0  # one counter for submit_seq, queue_seq and timer insertion order
 
     # --- public surface -------------------------------------------------------------
+
+    @property
+    def lock(self) -> threading.Condition:
+        return self._cond
 
     @property
     def is_manual(self) -> bool:
@@ -497,6 +505,20 @@ class Scheduler:
             self._lookup(endpoint_id, job_id)
             self._retry_overrides[job_id] = behavior
 
+    def call_at(self, due_ms: int, callback: Callable[[int], None]) -> int:
+        with self._cond:
+            timer_id = next(self._call_ids)
+            self._calls[timer_id] = callback
+            timer = _Timer(due_ms, _Kind.CALL, self._next_seq(), "", 0, timer_id)
+            heapq.heappush(self._timers, timer)
+            self._cond.notify_all()
+            return timer_id
+
+    def cancel_call(self, timer_id: int) -> None:
+        with self._cond:
+            self._calls.pop(timer_id, None)
+            self._cond.notify_all()
+
     def advance(self, ms: int) -> int:
         if not isinstance(self._clock, ManualClock):
             raise ClockNotManual("advance needs the manual clock")
@@ -624,6 +646,8 @@ class Scheduler:
     def _is_live(self, timer: _Timer) -> bool:
         if timer.kind is _Kind.WAIT_EXPIRY:
             return timer.waiter_id in self._waiters
+        if timer.kind is _Kind.CALL:
+            return timer.waiter_id in self._calls
         if timer.kind is _Kind.RELEASE:
             return self._drain_key(timer) is not None
         job = self._jobs.get(timer.job_id)
@@ -658,6 +682,10 @@ class Scheduler:
 
     def _fire(self, timer: _Timer) -> None:
         at = timer.due_ms
+        if timer.kind is _Kind.CALL:
+            callback = self._calls.pop(timer.waiter_id)
+            callback(at)
+            return
         if timer.kind is _Kind.WAIT_EXPIRY:
             job = self._jobs[timer.job_id]
             waiter = self._waiters[timer.waiter_id]
