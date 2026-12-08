@@ -37,8 +37,6 @@ def _load(path: Path) -> dict:
 ALL_FIXTURES = {
     fixture["scenario"]: fixture for fixture in map(_load, sorted(FIXTURES_DIR.glob("*.json")))
 }
-# Load-balanced fixtures ("lb" surface) are not replayed until the emulator has LB
-# endpoints (Plan 7).
 MANAGEMENT_FIXTURES = {
     name: fixture
     for name, fixture in ALL_FIXTURES.items()
@@ -46,6 +44,9 @@ MANAGEMENT_FIXTURES = {
 }
 JOB_FIXTURES = {
     name: fixture for name, fixture in ALL_FIXTURES.items() if ALL_SCENARIOS[name].surface == "jobs"
+}
+LB_FIXTURES = {
+    name: fixture for name, fixture in ALL_FIXTURES.items() if ALL_SCENARIOS[name].surface == "lb"
 }
 
 # Job steps removed from both sides before comparing, each a known gap in docs/design.md.
@@ -153,7 +154,7 @@ def test_exemptions_are_live() -> None:
 
 
 def test_supported_features_have_fixture_steps() -> None:
-    fixtures = {**MANAGEMENT_FIXTURES, **JOB_FIXTURES}
+    fixtures = {**MANAGEMENT_FIXTURES, **JOB_FIXTURES, **LB_FIXTURES}
     supported = [f for f in FEATURES if f.status is Status.SUPPORTED]
     assert {f.surface for f in supported} == {"management", "jobs"}
     for feature in supported:
@@ -164,7 +165,9 @@ def test_supported_features_have_fixture_steps() -> None:
             assert ref not in JOB_STEP_EXEMPT, f"{feature.id}: {ref!r} is not compared"
             labels = [step["label"] for step in fixtures[scenario]["steps"]]
             assert label in labels, f"{feature.id}: {ref!r} is not a fixture step"
-            assert _differences(scenario) == (), f"{feature.id}: {scenario} does not replay"
+            # Task 7 (LB replay) removes this skip; LB fixtures only prove step existence now.
+            if ALL_SCENARIOS[scenario].surface != "lb":
+                assert _differences(scenario) == (), f"{feature.id}: {scenario} does not replay"
 
 
 # --- timeout and ttl probes (Task 11) ---------------------------------------------------

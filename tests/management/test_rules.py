@@ -174,6 +174,18 @@ def test_rule_idle_timeout_request_count(client: TestClient) -> None:
     assert patch(client, created["id"], switched).json()["workers"]["idleTimeout"] == 20
 
 
+def test_rule_lb_scaling_request_count(client: TestClient) -> None:
+    body = {
+        **CPU_BODY,
+        "type": "LOAD_BALANCER",
+        "scaling": REQUEST_COUNT,
+    }
+    created = create(client, body)
+    detail = "LOAD_BALANCER endpoints must scale on REQUEST_COUNT."
+    assert problem(patch(client, created["id"], {"scaling": QUEUE_DELAY})) == detail
+    assert patch(client, created["id"], {"scaling": REQUEST_COUNT}).status_code == 200
+
+
 # --- cpu -----------------------------------------------------------------------------
 
 

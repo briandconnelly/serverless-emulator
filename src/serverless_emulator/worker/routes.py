@@ -15,7 +15,7 @@ from starlette.requests import ClientDisconnect
 
 from serverless_emulator.bodies import parse_json
 from serverless_emulator.errors import ProblemError
-from serverless_emulator.management.common import get_scheduler
+from serverless_emulator.management.common import get_scheduler, get_store
 
 MIB = 1024 * 1024
 # Each take or stop poll holds at most this long, in wall-clock time, then answers 204;
@@ -66,7 +66,15 @@ def _batch_size(request: Request) -> int:
     return int(raw)
 
 
+def _is_load_balancer(request: Request, endpoint_id: str) -> bool:
+    record = get_store(request).endpoints.get(endpoint_id)
+    return record is not None and record["type"] == "LOAD_BALANCER"
+
+
 async def _take(request: Request, endpoint_id: str, worker_id: str, size: int) -> list | None:
+    # Local contract: QB worker polls on an LB endpoint behave as on an unknown endpoint.
+    if _is_load_balancer(request, endpoint_id):
+        return None
     scheduler = get_scheduler(request)
     future = scheduler.take(endpoint_id, worker_id, size, asyncio.get_running_loop())
     jobs, gone = await _poll(request, future)
@@ -98,6 +106,8 @@ async def job_take_batch(endpoint_id: str, worker_id: str, request: Request) -> 
 async def job_stop(endpoint_id: str, worker_id: str, request: Request) -> dict | Response:
     """`{"jobsToStop": [ids]}` for the worker's attempts that were cancelled or timed
     out, or 204 after the poll wait."""
+    if _is_load_balancer(request, endpoint_id):
+        return _no_content()
     scheduler = get_scheduler(request)
     future = scheduler.poll_stop(endpoint_id, worker_id, asyncio.get_running_loop())
     ids, gone = await _poll(request, future)

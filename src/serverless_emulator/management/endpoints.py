@@ -99,7 +99,7 @@ def to_endpoint_resource(stored: dict, base_url: str) -> dict:
         "id": record["id"],
         "name": record["name"],
         "type": record["type"],
-        "requestUrls": kind.request_urls(base_url, record["id"]),
+        "requestUrls": kind.request_urls(base_url, record),
         **{
             field: record[field]
             for field in TEMPLATE_FIELDS
@@ -164,6 +164,8 @@ def _apply_network_volumes(record: dict, body: dict) -> None:
 
 
 def _catalog_warnings(request: Request, response: Response, body: dict) -> None:
+    if body.get("type") == "LOAD_BALANCER":
+        return
     gpu = body.get("gpu", {})
     cpus = body.get("cpu", [])
     if gpu.get("pools") or gpu.get("excludedTypes") or cpus or body.get("dataCenterIds"):

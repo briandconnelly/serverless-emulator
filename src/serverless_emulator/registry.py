@@ -16,7 +16,7 @@ class Status(StrEnum):
 @dataclass(frozen=True)
 class Feature:
     id: str
-    surface: Literal["management", "jobs"]
+    surface: Literal["management", "jobs", "lb"]
     description: str
     status: Status
     # References "<scenario>:<step label>" of conformance steps that exercise the feature.
@@ -159,6 +159,12 @@ _MANAGEMENT_RULES: tuple[tuple[str, str, Status, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "lb-scaling-request-count",
+        "rejecting a PATCH that changes a load-balanced endpoint to QUEUE_DELAY scaling",
+        Status.SUPPORTED,
+        ("lb_crud:patch scaling to QUEUE_DELAY",),
+    ),
+    (
         "cpu-vcpu-power-of-two",
         "rejecting a vcpuCount that is not a power of two",
         Status.SUPPORTED,
@@ -235,8 +241,8 @@ FEATURES: tuple[Feature, ...] = (
         "management.endpoints.type.LOAD_BALANCER",
         "management",
         "load-balanced endpoints",
-        Status.UNSUPPORTED,
-        blocking=True,
+        Status.SUPPORTED,
+        ("lb_crud:create endpoint",),
     ),
     Feature(
         "management.endpoints.list.filters",

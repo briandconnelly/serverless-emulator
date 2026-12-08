@@ -7,6 +7,8 @@ from fastapi import Request
 
 from serverless_emulator.config import EmulatorConfig
 
+LB_PREFIX = "/_lb/v1"
+
 
 class EndpointKind(Protocol):
     type: str
@@ -15,7 +17,7 @@ class EndpointKind(Protocol):
     # Job operations (path segments under `/v2/{endpoint_id}/`) endpoints of this kind serve.
     job_operations: frozenset[str]
 
-    def request_urls(self, base_url: str, endpoint_id: str) -> dict[str, str]: ...
+    def request_urls(self, base_url: str, record: dict) -> dict[str, str]: ...
 
 
 class QueueKind:
@@ -35,8 +37,8 @@ class QueueKind:
         }
     )
 
-    def request_urls(self, base_url: str, endpoint_id: str) -> dict[str, str]:
-        base = f"{base_url}/v2/{endpoint_id}"
+    def request_urls(self, base_url: str, record: dict) -> dict[str, str]:
+        base = f"{base_url}/v2/{record['id']}"
         # `{job_id}` is a literal placeholder, as in the spec's examples.
         return {
             "run": f"{base}/run",
@@ -50,7 +52,25 @@ class QueueKind:
         }
 
 
-KINDS: dict[str, EndpointKind] = {"QUEUE": QueueKind()}
+def lb_health_path(record: dict) -> str:
+    path = record.get("env", {}).get("HEALTH_CHECK_PATH", "/ping")
+    return path if path.startswith("/") else f"/{path}"
+
+
+class LoadBalancerKind:
+    type = "LOAD_BALANCER"
+    feature_id = "management.endpoints.type.LOAD_BALANCER"
+    job_operations = frozenset({"health"})
+
+    def request_urls(self, base_url: str, record: dict) -> dict[str, str]:
+        base = f"{base_url}{LB_PREFIX}/{record['id']}"
+        return {"base": base, "health": base + lb_health_path(record)}
+
+
+KINDS: dict[str, EndpointKind] = {
+    "QUEUE": QueueKind(),
+    "LOAD_BALANCER": LoadBalancerKind(),
+}
 
 
 def base_url_for(request: Request, config: EmulatorConfig) -> str:

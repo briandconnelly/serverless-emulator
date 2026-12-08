@@ -308,7 +308,7 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `management.endpoints.get` | management | supported |
 | `management.endpoints.list` | management | supported |
 | `management.endpoints.list.filters` | management | unsupported |
-| `management.endpoints.type.LOAD_BALANCER` | management | unsupported |
+| `management.endpoints.type.LOAD_BALANCER` | management | supported |
 | `management.endpoints.update` | management | supported |
 | `management.rule.args-command-agree` | management | supported |
 | `management.rule.compute-exactly-one` | management | supported |
@@ -322,6 +322,7 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `management.rule.flashboot-tier-limit` | management | ignored |
 | `management.rule.gpu-excluded-types-catalog` | management | ignored |
 | `management.rule.idle-timeout-request-count` | management | supported |
+| `management.rule.lb-scaling-request-count` | management | supported |
 | `management.rule.mounts-one-kind` | management | supported |
 | `management.rule.network-volume-per-data-center` | management | ignored |
 | `management.rule.network-volumes-agree` | management | supported |

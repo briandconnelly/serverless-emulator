@@ -26,6 +26,13 @@ CPU_BODY = {
     "cpu": [{"id": "cpu3c", "vcpuCount": 4}, {"id": "cpu3g", "vcpuCount": 2}],
     "scaling": QUEUE_SCALING,
 }
+LB_BODY = {
+    "name": "lb-ep",
+    "image": "example/worker:1",
+    "type": "LOAD_BALANCER",
+    "cpu": [{"id": "cpu3c", "vcpuCount": 2}],
+    "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
+}
 SERVERLESS_TEMPLATE = {
     "name": "source",
     "image": "example/from-template:1",
@@ -190,17 +197,34 @@ def test_management_405_preserved(client: TestClient) -> None:
     assert_problem(client.put(f"/v2/serverless/{created['id']}", json={}), 405)
 
 
-@pytest.mark.parametrize("strict", [True, False])
-def test_load_balancer_501(config: EmulatorConfig, state: EmulatorState, strict: bool) -> None:
-    client = make_client(dataclasses.replace(config, strict=strict), state)
-    body = {
-        **GPU_BODY,
-        "type": "LOAD_BALANCER",
-        "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
-    }
-    problem = assert_problem(client.post("/v2/serverless", json=body), 501)
-    assert problem["code"] == "emulator_unsupported"
-    assert state.store.endpoints == {}
+def test_create_lb_endpoint(client: TestClient) -> None:
+    response = client.post("/v2/serverless", json=LB_BODY)
+    assert response.status_code == 201, response.text
+    assert set(response.json()["requestUrls"]) == {"base", "health"}
+    assert response.json()["timeout"] == 0 and "idleTimeout" in response.json()["workers"]
+    assert "X-Emulator-Warning" not in response.headers
+
+
+def test_lb_create_with_queue_delay_is_422(client: TestClient) -> None:
+    response = client.post("/v2/serverless", json={**LB_BODY, "scaling": QUEUE_SCALING})
+    assert_problem(response, 422)
+
+
+def test_lb_patch_to_queue_delay_is_400(client: TestClient) -> None:
+    created = create(client, LB_BODY)
+    response = client.patch(f"/v2/serverless/{created['id']}", json={"scaling": QUEUE_SCALING})
+    assert_problem(response, 400)
+
+
+def test_patch_env_moves_health_url(client: TestClient) -> None:
+    created = create(client, LB_BODY)
+    base = created["requestUrls"]["base"]
+    assert created["requestUrls"]["health"] == f"{base}/ping"
+    response = client.patch(
+        f"/v2/serverless/{created['id']}", json={"env": {"HEALTH_CHECK_PATH": "healthz"}}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["requestUrls"]["health"] == f"{base}/healthz"
 
 
 def test_missing_template_404(client: TestClient) -> None:
