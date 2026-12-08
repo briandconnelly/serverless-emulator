@@ -23,6 +23,7 @@ import httpx
 
 from conformance.normalize import RedactionError, redact_check, spec_allowlist
 from conformance.scenarios import (
+    DEFAULT_LB_HANDLER_IMAGE,
     DEFAULT_VLLM_IMAGE,
     DEFAULT_VLLM_MODEL,
     SCENARIOS,
@@ -164,6 +165,7 @@ def run_scenario(
     clock: Callable[[], float] = time.monotonic,
     vllm_image: str = DEFAULT_VLLM_IMAGE,
     vllm_model: str = DEFAULT_VLLM_MODEL,
+    lb_handler_image: str = DEFAULT_LB_HANDLER_IMAGE,
 ) -> ScenarioResult:
     """Run one scenario, always cleaning up; build and check its fixture if it passed.
 
@@ -177,6 +179,7 @@ def run_scenario(
         clock=clock,
         vllm_image=vllm_image,
         vllm_model=vllm_model,
+        lb_handler_image=lb_handler_image,
     )
     result = ScenarioResult(scenario.name)
     try:

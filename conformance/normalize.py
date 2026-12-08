@@ -81,6 +81,65 @@ OPENAI_FIELDS = frozenset(
         "param",
     }
 )
+# Keys of load-balanced (LB) probe steps: the WebSocket summary, the facts scenarios
+# reduce a handler echo to, and the conformance LB handler's own synthetic keys.
+LB_FIELDS = frozenset(
+    {
+        "accepted",
+        "handshakeStatus",
+        "subprotocolSelected",
+        "received",
+        "closeCode",
+        "closedBy",
+        "method",
+        "pathPreserved",
+        "queryNamesPreserved",
+        "probeHeadersPreserved",
+        "authForwarded",
+        "authScheme",
+        "addedHeaderNames",
+        "bodyLengthMatches",
+        "bodyShaMatches",
+        "worker",
+        "slept",
+        "part",
+        "reason",
+        "error",
+    }
+)
+HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
+# Error strings the public LB docs name (docs/design-load-balanced.md "Constraints and
+# facts"), kept literally under `error` and `reason`.
+LB_ERRORS = frozenset(
+    {
+        "no workers available",
+        "not allowed for QB API",
+        "affinity_worker_gone",
+        "worker_timeout",
+        "timed out waiting for worker",
+    }
+)
+LB_LITERALS = {
+    "authScheme": frozenset({"bearer", "bare"}),
+    "closedBy": frozenset({"server", "client", "none"}),
+    "received": frozenset({"text", "binary"}),
+    "method": HTTP_METHODS,
+    "error": LB_ERRORS,
+    "reason": LB_ERRORS,
+}
+# A recorded header name: lowercase token characters only, so it cannot carry a host,
+# an id with dots or free text. A 32+ character alphanumeric run is masked too, since
+# `redact_check` would read it as a key.
+_HEADER_NAME = re.compile(r"^[a-z0-9-]{1,40}$")
+_ALNUM_RUN = re.compile(r"[a-z0-9]{32,}")
+
+
+def header_name(name: str) -> str:
+    """`name` lowercased when it is a plain header token, else `<str>`."""
+    name = name.lower()
+    return name if _HEADER_NAME.match(name) and not _ALNUM_RUN.search(name) else "<str>"
+
+
 # A shape report's keys are the field names Runpod put in the handler's input (the
 # mapping the OpenAI probe looks for), not values, so any short lowercase identifier is
 # kept; anything else (an id, free text) is dropped and counted.
@@ -118,6 +177,21 @@ PATH_WORDS = frozenset(
         "chat",
         "completions",
         "models",
+        # Routes of the conformance LB handler (conformance/lb_handler/).
+        "echo",
+        "ping",
+        "healthz",
+        "whoami",
+        "sleep",
+        "slow-body",
+        "sse",
+        "big",
+        "upload",
+        "cookies",
+        "gzip",
+        "ws",
+        "control",
+        "ping-status",
     }
 )
 
@@ -126,6 +200,9 @@ BASE = "<base>"
 _URL = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?#\s]*(?P<rest>[/?#].*)?$")
 _PLACEHOLDER_SEGMENT = re.compile(r"^\{[a-z_]+\}$")
 _NUMBER = re.compile(r"^\d+$")
+# A short number in a path (an LB handler status code such as `/status/418`), too short
+# to be an id.
+_SHORT_NUMBER = re.compile(r"^\d{1,4}$")
 
 
 class RedactionError(ValueError):
@@ -136,12 +213,13 @@ def spec_allowlist(document: Mapping[str, Any]) -> tuple[frozenset[str], dict[st
     """`(allowed_keys, literals)` for `normalize`, from the OpenAPI document.
 
     `allowed_keys` holds every property name reachable from the management resource,
-    error, pagination and list schemas, plus the job and OpenAI fields. `literals` maps a key to its
-    closed set: the union of the string enums declared for that property name in those
-    schemas (for example `type`, `flashboot`, and `code` from `ConflictCode`), the job
-    statuses for `status`, and the HTTP reason phrases for `title`.
+    error, pagination and list schemas, plus the job, OpenAI and LB fields. `literals`
+    maps a key to its closed set: the union of the string enums declared for that
+    property name in those schemas (for example `type`, `flashboot`, and `code` from
+    `ConflictCode`), the job statuses for `status`, the HTTP reason phrases for `title`,
+    and `LB_LITERALS`.
     """
-    keys: set[str] = set(JOB_FIELDS | OPENAI_FIELDS)
+    keys: set[str] = set(JOB_FIELDS | OPENAI_FIELDS | LB_FIELDS)
     enums: dict[str, set[str]] = {}
     walker = _SchemaWalker(document)
     for name in _SCHEMAS:
@@ -149,6 +227,8 @@ def spec_allowlist(document: Mapping[str, Any]) -> tuple[frozenset[str], dict[st
     enums.setdefault("status", set()).update(JOB_STATUSES)
     enums.setdefault("title", set()).update(HTTP_TITLES)
     enums.setdefault("code", set()).update(OBSERVED_CODES)
+    for key, values in LB_LITERALS.items():
+        enums.setdefault(key, set()).update(values)
     return frozenset(keys), {key: frozenset(values) for key, values in enums.items()}
 
 
@@ -220,7 +300,12 @@ def normalize_path(path: str, ids: Collection[str]) -> str:
 def _path_segment(segment: str, ids: Collection[str]) -> str:
     if segment in ids:
         return ID
-    if not segment or segment in PATH_WORDS or _PLACEHOLDER_SEGMENT.match(segment):
+    if (
+        not segment
+        or segment in PATH_WORDS
+        or _PLACEHOLDER_SEGMENT.match(segment)
+        or _SHORT_NUMBER.match(segment)
+    ):
         return segment
     return "<str>"
 
@@ -241,6 +326,8 @@ def _string(
     if key == "marker" or (key is not None and value in literals.get(key, frozenset())):
         return value
     if key == "openaiRoute" and _ROUTE_PATH.match(value):
+        return value
+    if key == "addedHeaderNames" and header_name(value) == value:
         return value
     return "<str>"
 
