@@ -88,6 +88,7 @@ def test_default_behavior_applies_to_new_jobs(rig: Rig) -> None:
         "error": None,
         "stream": None,
         "returnAggregateStream": False,
+        "worker": "scripted",
     }
     job_id = rig.run()
     assert rig.status(job_id) == {"id": job_id, "status": "IN_PROGRESS", "delayTime": 0}
@@ -119,10 +120,40 @@ def test_stream_behavior_round_trips(rig: Rig) -> None:
         "error": None,
         "stream": ["a", {"b": 1}],
         "returnAggregateStream": True,
+        "worker": "scripted",
     }
     job_id = rig.run()
     rig.control.post(f"{V1}/clock/advance", json={"ms": 300})
     assert rig.status(job_id)["output"] == ["a", {"b": 1}]
+
+
+def test_external_worker_behavior_round_trips(rig: Rig) -> None:
+    response = rig.put_default({"worker": "external", "queueDelayMs": 10})
+    assert response.status_code == 200, response.text
+    returned = response.json()
+    assert returned["worker"] == "external"
+    # What the control API returns is valid to send back, as default, queued or retry.
+    assert rig.put_default(returned).json() == returned
+    queued = rig.control.post(f"{V1}/endpoints/{rig.endpoint_id}/behaviors", json=[returned])
+    assert queued.status_code == 200, queued.text
+    job_id = rig.run()
+    assert rig.status(job_id)["status"] == "IN_QUEUE"
+    retry = rig.control.post(f"{V1}/jobs/{job_id}/retry-behavior", json=returned)
+    assert retry.status_code == 200, retry.text
+    assert retry.json() == returned
+
+
+def test_external_worker_behavior_rejects_scripted_fields(rig: Rig) -> None:
+    for field, value in (
+        ("executionMs", 5),
+        ("outcome", "FAILED"),
+        ("output", 1),
+        ("error", "e"),
+        ("stream", ["a"]),
+        ("returnAggregateStream", True),
+    ):
+        response = rig.put_default({"worker": "external", field: value})
+        assert_problem(response, 422, "Unprocessable Entity")
 
 
 def test_queued_behaviors_must_be_a_non_empty_list(rig: Rig) -> None:

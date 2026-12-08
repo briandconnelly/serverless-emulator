@@ -805,6 +805,7 @@ def test_snapshot_order_and_removal(env: Env) -> None:
         "output": None,
         "error": None,
         "statusReads": 1,
+        "workerId": None,
         "history": [
             {"status": "IN_QUEUE", "atMs": 0},
             {"status": "IN_PROGRESS", "atMs": 0},

@@ -10,15 +10,22 @@ manual clock an operation at the instant a timer is due wins the tie. A timer th
 applies (the job moved on, was retried, removed, or the waiter left) is skipped when popped,
 except a RELEASE timer: it frees the slot a timed-out attempt still holds, whatever has
 happened to the job since.
+
+An attempt whose behavior names the external worker is not executed here: it waits in its
+own ready set until a worker route takes it (`take`), and ends when that worker posts its
+result (`post_result`), or by cancel, execution timeout or ttl, which queue a stop signal
+for the worker (`poll_stop`). Take and stop polls are transport, not job time: they wait on
+their own event loop's wall clock, never on a timer here, and are not waiters.
 """
 
 import asyncio
 import copy
 import heapq
 import itertools
+import json
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Literal, NamedTuple
@@ -102,6 +109,9 @@ class _Timer(NamedTuple):
     attempt: int
     waiter_id: int  # 0 for timers that are not WAIT_EXPIRY
     chunk: int = 0  # the yield's index, for CHUNK timers
+    # The job's run when pushed. A take that is never delivered returns its jobs to the
+    # queue as a new run, so the returned run's timers no longer apply.
+    run: int = 0
 
 
 WaiterKind = Literal["runsync", "stream", "openai"]
@@ -118,6 +128,22 @@ class _Waiter:
     # job ends; it claims nothing, so /stream readers are unaffected.
     kind: WaiterKind = "runsync"
     position: int = 0
+
+
+@dataclass
+class _Poll:
+    """A worker's take or stop poll: resolved with what it claimed, or `[]` (no content)."""
+
+    endpoint_id: str
+    worker_id: str
+    loop: asyncio.AbstractEventLoop
+    future: asyncio.Future
+    kind: Literal["take", "stop"]
+    size: int = 1  # most jobs a take accepts
+
+
+def _error_text(error: object) -> str:
+    return error if isinstance(error, str) else json.dumps(error)
 
 
 def _resolve(future: asyncio.Future, value: object) -> None:
@@ -171,6 +197,8 @@ class Scheduler:
         self._jobs: dict[str, Job] = {}
         self._by_endpoint: dict[str, list[str]] = {}  # job ids in submit order
         self._ready: dict[str, list[tuple[int, str]]] = {}  # heap of (queue_seq, job id)
+        # External attempts ready to be taken, a heap like `_ready`; they share its slots.
+        self._external_ready: dict[str, list[tuple[int, str]]] = {}
         self._running: dict[str, set[str]] = {}  # slots running an IN_PROGRESS job
         # Slots still held by a timed-out attempt, as (job id, attempt), until its RELEASE
         # timer.
@@ -187,6 +215,12 @@ class Scheduler:
         self._timers: list[_Timer] = []
         self._waiters: dict[int, _Waiter] = {}
         self._waiters_by_job: dict[str, set[int]] = {}
+        # The worker that took each job's current external attempt; kept after it ends.
+        self._taken_by: dict[str, str] = {}
+        self._runs: dict[str, int] = {}  # bumped when an undelivered take is returned
+        # Job ids to stop, per (endpoint id, worker id), until a stop poll delivers them.
+        self._stop_queues: dict[tuple[str, str], list[str]] = {}
+        self._polls: dict[int, _Poll] = {}  # in arrival order, the order takes are served
         self._seq = 0  # one counter for submit_seq, queue_seq and timer insertion order
 
     # --- public surface -------------------------------------------------------------
@@ -306,6 +340,7 @@ class Scheduler:
             # old one are dropped (assumed: live, the old attempt had been read to the end).
             self._yielded.pop(job_id, None)
             self._unread.pop(job_id, None)
+            self._taken_by.pop(job_id, None)
             # status_body derives timing from these; a retried job must show none.
             job.started_ms = None
             job.ended_ms = None
@@ -368,6 +403,92 @@ class Scheduler:
                 self._claim(endpoint_id, now)
             self._finish_op(now)
 
+    # --- external workers -----------------------------------------------------------
+
+    def take(
+        self, endpoint_id: str, worker_id: str, size: int, loop: asyncio.AbstractEventLoop
+    ) -> "asyncio.Future[list[dict]]":
+        """A worker's take poll: resolves with up to `size` jobs, `{"id", "input"}` each,
+        as soon as external jobs are ready and the endpoint has free slots, or with `[]`
+        when the endpoint is deleted, on reset or on shutdown. The caller bounds the wait
+        and cancels the future; a claim that reaches a cancelled future goes back to the
+        front of the queue, as does one passed to `return_take`."""
+        with self._cond:
+            future: asyncio.Future[list[dict]] = loop.create_future()
+            if self._shut_down:
+                future.set_result([])
+                return future
+            now = self._begin_read()
+            self._add_poll(_Poll(endpoint_id, worker_id, loop, future, "take", size))
+            self._claim(endpoint_id, now)
+            self._finish_op(now)
+            return future
+
+    def return_take(self, endpoint_id: str, worker_id: str, job_ids: list[str]) -> None:
+        """Put back jobs a take claimed but could not deliver."""
+        with self._cond:
+            now = self._begin_read()
+            self._unclaim_take(endpoint_id, worker_id, [(job_id, None) for job_id in job_ids])
+            self._finish_op(now)
+
+    def poll_stop(
+        self, endpoint_id: str, worker_id: str, loop: asyncio.AbstractEventLoop
+    ) -> "asyncio.Future[list[str]]":
+        """A worker's stop poll: resolves with the ids of its attempts that ended by cancel,
+        execution timeout or ttl, as soon as there are any, or with `[]` as `take` does.
+        Ids that reach a cancelled future are kept for the next poll."""
+        with self._cond:
+            future: asyncio.Future[list[str]] = loop.create_future()
+            if self._shut_down:
+                future.set_result([])
+                return future
+            now = self._begin_read()
+            poll_id = self._add_poll(_Poll(endpoint_id, worker_id, loop, future, "stop"))
+            if self._stop_queues.get((endpoint_id, worker_id)):
+                self._deliver_stops(poll_id)
+            self._finish_op(now)
+            return future
+
+    def return_stops(self, endpoint_id: str, worker_id: str, job_ids: list[str]) -> None:
+        """Put back stop signals a stop poll resolved with but could not deliver."""
+        with self._cond:
+            self._requeue_stops((endpoint_id, worker_id), job_ids)
+
+    def post_chunk(self, endpoint_id: str, worker_id: str, job_id: str, chunk: object) -> None:
+        """A streamed chunk from the worker holding the job's live attempt; else ignored."""
+        with self._cond:
+            now = self._begin_read()
+            job = self._held(endpoint_id, worker_id, job_id)
+            if job is not None:
+                yielded = self._yielded.setdefault(job.id, [])
+                yielded.append(copy.deepcopy(chunk))
+                self._unread.setdefault(job.id, []).append(len(yielded) - 1)
+                self._wake_readers(job)
+            self._finish_op(now)
+
+    def post_result(self, endpoint_id: str, worker_id: str, job_id: str, body: object) -> None:
+        """The worker's result for the job's live attempt; the first one ends it.
+
+        A truthy `error` ends it FAILED with that error as text (its `output`, if any, is
+        kept for the control API); otherwise it ends COMPLETED with `output`. A body with
+        neither, such as `{"stopPod": true}`, ends nothing. Results for an attempt that
+        has ended, or that another worker holds, are ignored.
+        """
+        with self._cond:
+            now = self._begin_read()
+            job = self._held(endpoint_id, worker_id, job_id)
+            if job is not None and isinstance(body, dict):
+                output = copy.deepcopy(body.get("output"))
+                error = body.get("error")
+                if error:
+                    text = _error_text(error)
+                    self._end(job, JobStatus.FAILED, now, output=output, error=text, by_worker=True)
+                elif "output" in body or "error" in body:
+                    self._end(
+                        job, JobStatus.COMPLETED, now, output=output, error=None, by_worker=True
+                    )
+            self._finish_op(now)
+
     def set_retry_behavior(self, job_id: str, behavior: Behavior) -> None:
         with self._cond:
             endpoint_id = self._issued.get(job_id)
@@ -411,6 +532,11 @@ class Scheduler:
                 return len(self._waiters)
             return sum(waiter.kind == kind for waiter in self._waiters.values())
 
+    def pending_polls(self) -> int:
+        """Worker take and stop polls waiting now; they are not waiters."""
+        with self._cond:
+            return len(self._polls)
+
     def snapshot(self, endpoint_id: str) -> list[dict]:
         with self._cond:
             return [self._record(job) for job in self._endpoint_jobs(endpoint_id)]
@@ -429,6 +555,7 @@ class Scheduler:
             self._shut_down = True
             for waiter_id in list(self._waiters):
                 self._release(waiter_id, EmulatorShuttingDown("The emulator is shutting down."))
+            self._end_polls(lambda poll: True)
             self._cond.notify_all()
             thread, self._thread = self._thread, None
         if thread is not None:
@@ -438,6 +565,7 @@ class Scheduler:
         with self._cond:
             for waiter_id in list(self._waiters):
                 self._release(waiter_id, None)
+            self._end_polls(lambda poll: True)
             self._clear()
             self._behaviors.reset()
             self._cond.notify_all()
@@ -478,7 +606,8 @@ class Scheduler:
         return self._seq
 
     def _push(self, due_ms: int, kind: _Kind, job: Job, waiter_id: int = 0, chunk: int = 0) -> None:
-        timer = _Timer(due_ms, kind, self._next_seq(), job.id, job.attempt, waiter_id, chunk)
+        run = self._runs.get(job.id, 0)
+        timer = _Timer(due_ms, kind, self._next_seq(), job.id, job.attempt, waiter_id, chunk, run)
         heapq.heappush(self._timers, timer)
 
     def _drain_key(self, timer: _Timer) -> tuple[str, tuple[str, int]] | None:
@@ -501,7 +630,7 @@ class Scheduler:
         if job is None or job.removed_ms is not None or job.attempt != timer.attempt:
             return False
         if timer.kind in (_Kind.CHUNK, _Kind.FINISH, _Kind.TIMEOUT):
-            return job.status is JobStatus.IN_PROGRESS
+            return job.status is JobStatus.IN_PROGRESS and timer.run == self._runs.get(job.id, 0)
         if timer.kind is _Kind.READY:
             return job.status is JobStatus.IN_QUEUE
         if timer.kind is _Kind.RETENTION:
@@ -558,6 +687,10 @@ class Scheduler:
             execution = self._executions[job.id]
             status = JobStatus(execution.outcome)
             self._end(job, status, at, output=execution.output, error=execution.error)
+        elif timer.kind is _Kind.TIMEOUT and self._is_external(job):
+            # The worker is told through its stop channel, and the slot is free at once:
+            # nothing acknowledges a stop (docs/plans, plan 5, decision 5).
+            self._end(job, JobStatus.FAILED, at, output=None, error=None)
         elif timer.kind is _Kind.TIMEOUT:
             # Live, a job past its execution timeout ends FAILED, never TIMED_OUT, and the
             # next job waits for the worker (docs/design.md, "Probed rules"): the slot stays
@@ -569,7 +702,8 @@ class Scheduler:
         elif timer.kind is _Kind.TTL:
             self._remove(job, "ttl", at)
         elif timer.kind is _Kind.READY:
-            heapq.heappush(self._ready.setdefault(job.endpoint_id, []), (job.queue_seq, job.id))
+            ready = self._external_ready if self._is_external(job) else self._ready
+            heapq.heappush(ready.setdefault(job.endpoint_id, []), (job.queue_seq, job.id))
             self._claim(job.endpoint_id, at)
         else:
             self._remove(job, "retention", at)
@@ -618,26 +752,69 @@ class Scheduler:
         self._push(now + _policy(job.body).get("ttl", DEFAULT_TTL_MS), _Kind.TTL, job)
 
     def _claim(self, endpoint_id: str, at: int) -> None:
-        """Start ready jobs in FIFO order while the endpoint has free slots."""
+        """Fill the endpoint's free slots with ready jobs, oldest first: a scripted job
+        starts here, an external one goes to the oldest take poll with room (none waiting:
+        it stays ready and scripted jobs behind it go on)."""
         record = self._store.endpoints.get(endpoint_id)
-        ready = self._ready.get(endpoint_id)
-        if record is None or not ready:
+        if record is None:
             return
         running = self._running.setdefault(endpoint_id, set())
-        while ready and self._busy(endpoint_id) < record["workers"]["max"]:
-            queue_seq, job_id = heapq.heappop(ready)
+        takes = [
+            (poll_id, poll)
+            for poll_id, poll in self._polls.items()
+            if poll.kind == "take" and poll.endpoint_id == endpoint_id
+        ]
+        claims: dict[int, list[Job]] = {poll_id: [] for poll_id, _ in takes}
+        while self._busy(endpoint_id) < record["workers"]["max"]:
+            scripted = self._peek_ready(self._ready.get(endpoint_id))
+            open_take = next((item for item in takes if len(claims[item[0]]) < item[1].size), None)
+            external = None
+            if open_take is not None:
+                external = self._peek_ready(self._external_ready.get(endpoint_id))
+            if scripted is None and external is None:
+                break
+            if external is None or (
+                scripted is not None and scripted.queue_seq < external.queue_seq
+            ):
+                assert scripted is not None
+                heapq.heappop(self._ready[endpoint_id])
+                self._start(scripted, record, at)
+                running.add(scripted.id)
+            else:
+                assert open_take is not None
+                poll_id, poll = open_take
+                heapq.heappop(self._external_ready[endpoint_id])
+                timeout_ms = self._begin_attempt(external, record, at)
+                self._push(at + timeout_ms, _Kind.TIMEOUT, external)
+                self._taken_by[external.id] = poll.worker_id
+                # A stop still queued for an earlier attempt of this job must not reach
+                # this one: the SDK stops whatever task runs under the job id.
+                pending = self._stop_queues.get((endpoint_id, poll.worker_id))
+                if pending and external.id in pending:
+                    pending[:] = [job_id for job_id in pending if job_id != external.id]
+                running.add(external.id)
+                claims[poll_id].append(external)
+        for poll_id, jobs in claims.items():
+            if jobs:
+                self._deliver_take(poll_id, jobs)
+
+    def _peek_ready(self, ready: list[tuple[int, str]] | None) -> Job | None:
+        """The oldest job still ready in `ready`, dropping stale entries; None if none."""
+        while ready:
+            queue_seq, job_id = ready[0]
             job = self._jobs.get(job_id)
             if (
-                job is None
-                or job.removed_ms is not None
-                or job.status is not JobStatus.IN_QUEUE
-                or job.queue_seq != queue_seq
+                job is not None
+                and job.removed_ms is None
+                and job.status is JobStatus.IN_QUEUE
+                and job.queue_seq == queue_seq
             ):
-                continue
-            self._start(job, record, at)
-            running.add(job_id)
+                return job
+            heapq.heappop(ready)
+        return None
 
-    def _start(self, job: Job, record: dict, at: int) -> None:
+    def _begin_attempt(self, job: Job, record: dict, at: int) -> int:
+        """Move the job IN_PROGRESS and set its execution timeout, which it returns."""
         job.status = JobStatus.IN_PROGRESS
         job.started_ms = at
         job.history.append((JobStatus.IN_PROGRESS, at))
@@ -648,6 +825,10 @@ class Scheduler:
             job.timeout_ms = record["timeout"]
         else:
             job.timeout_ms = DEFAULT_EXECUTION_TIMEOUT_MS
+        return job.timeout_ms
+
+    def _start(self, job: Job, record: dict, at: int) -> None:
+        timeout_ms = self._begin_attempt(job, record, at)
         work = ExecutionInput(
             job_id=job.id,
             endpoint_id=job.endpoint_id,
@@ -666,7 +847,7 @@ class Scheduler:
                 due = at + round((index + 1) * execution.duration_ms / intervals)
                 self._push(due, _Kind.CHUNK, job, chunk=index)
         self._push(at + execution.duration_ms, _Kind.FINISH, job)
-        self._push(at + job.timeout_ms, _Kind.TIMEOUT, job)
+        self._push(at + timeout_ms, _Kind.TIMEOUT, job)
 
     def _end(
         self,
@@ -677,10 +858,14 @@ class Scheduler:
         output: object,
         error: str | None,
         hold_ms: int = 0,
+        by_worker: bool = False,
     ) -> None:
         """End the job. A running job's slot is freed, or with `hold_ms` > 0 held until a
-        RELEASE timer that long from now."""
+        RELEASE timer that long from now. An external attempt ended by anything but its
+        worker's result is signalled to stop."""
         was_running = job.status is JobStatus.IN_PROGRESS
+        if was_running and self._is_external(job) and not by_worker:
+            self._signal_stop(job)
         job.status = status
         job.ended_ms = at
         job.output = output
@@ -711,6 +896,8 @@ class Scheduler:
         self._unread.pop(job.id, None)
         self._release_job_waiters(job.id, None)
         if job.status is JobStatus.IN_PROGRESS:
+            if self._is_external(job):
+                self._signal_stop(job)
             self._free_slot(job, at)
 
     def _free_slot(self, job: Job, at: int) -> None:
@@ -728,8 +915,14 @@ class Scheduler:
             self._unread.pop(job_id, None)
             self._status_reads.pop(job_id, None)
             self._retry_overrides.pop(job_id, None)
+            self._taken_by.pop(job_id, None)
+            self._runs.pop(job_id, None)
             self._release_job_waiters(job_id, None)
+        self._end_polls(lambda poll: poll.endpoint_id == endpoint_id)
+        for key in [key for key in self._stop_queues if key[0] == endpoint_id]:
+            del self._stop_queues[key]
         self._ready.pop(endpoint_id, None)
+        self._external_ready.pop(endpoint_id, None)
         self._running.pop(endpoint_id, None)
         self._draining.pop(endpoint_id, None)
         self._counters.pop(endpoint_id, None)
@@ -772,6 +965,8 @@ class Scheduler:
             "output": copy.deepcopy(job.output),
             "error": job.error,
             "statusReads": self._status_reads.get(job.id, 0),
+            # The worker that took the current attempt, for an external one.
+            "workerId": self._taken_by.get(job.id),
             "history": [{"status": s.value, "atMs": at} for s, at in job.history],
             "removed": removed,
         }
@@ -854,6 +1049,160 @@ class Scheduler:
             unread = self._unread.setdefault(job_id, [])
             unread[:] = sorted({*unread, *claimed})
             self._wake_readers(job)
+
+    # --- worker polls ---------------------------------------------------------------
+
+    def _is_external(self, job: Job) -> bool:
+        return job.behavior.worker == "external"
+
+    def _held(self, endpoint_id: str, worker_id: str, job_id: str) -> Job | None:
+        """The job if its live attempt is external and held by `worker_id`, else None."""
+        job = self._jobs.get(job_id)
+        if (
+            job is None
+            or job.endpoint_id != endpoint_id
+            or job.removed_ms is not None
+            or job.status is not JobStatus.IN_PROGRESS
+            or not self._is_external(job)
+            or self._taken_by.get(job_id) != worker_id
+        ):
+            return None
+        return job
+
+    def _add_poll(self, poll: _Poll) -> int:
+        poll_id = next(self._waiter_ids)
+        self._polls[poll_id] = poll
+        poll.future.add_done_callback(lambda done: self._drop_poll(poll_id, done))
+        return poll_id
+
+    def _drop_poll(self, poll_id: int, future: asyncio.Future) -> None:
+        """Done-callback, as `_drop_waiter`: forget a poll whose future is settled."""
+        with self._cond:
+            poll = self._polls.get(poll_id)
+            if poll is not None and poll.future is future:
+                del self._polls[poll_id]
+
+    def _end_polls(self, matches: Callable[[_Poll], bool]) -> None:
+        """Answer matching polls with nothing (`[]`)."""
+        for poll_id in [poll_id for poll_id, poll in self._polls.items() if matches(poll)]:
+            poll = self._polls.pop(poll_id)
+            try:
+                poll.loop.call_soon_threadsafe(_resolve, poll.future, [])
+            except RuntimeError:
+                pass  # the poll's loop is closed; it claimed nothing
+
+    def _deliver_take(self, poll_id: int, jobs: list[Job]) -> None:
+        """Resolve a take with the jobs it claimed that are still held when it resolves:
+        a job cancelled, reset or deleted in between, or any after shutdown, never reaches
+        the worker. If the poll is gone by then, the claim goes back to the front of the
+        queue (plan 5, decision 8)."""
+        poll = self._polls.pop(poll_id)
+        body = [{"id": job.id, "input": copy.deepcopy(job.body.get("input"))} for job in jobs]
+        claim = [(job.id, job.attempt) for job in jobs]
+        endpoint_id, worker_id, future = poll.endpoint_id, poll.worker_id, poll.future
+
+        def resolve() -> None:
+            with self._cond:
+                now = self._begin_read()
+                if future.done():
+                    self._unclaim_take(endpoint_id, worker_id, claim)
+                elif self._shut_down:
+                    future.set_result([])
+                else:
+                    held = {
+                        job_id
+                        for job_id, attempt in claim
+                        if (job := self._held(endpoint_id, worker_id, job_id)) is not None
+                        and job.attempt == attempt
+                    }
+                    future.set_result([item for item in body if item["id"] in held])
+                self._finish_op(now)
+
+        try:
+            poll.loop.call_soon_threadsafe(resolve)
+        except RuntimeError:
+            self._unclaim_take(endpoint_id, worker_id, claim)
+
+    def _unclaim_take(
+        self, endpoint_id: str, worker_id: str, claim: Sequence[tuple[str, int | None]]
+    ) -> None:
+        """Return taken jobs to the external ready set at their old place, as if never
+        taken; each (job id, attempt) still IN_PROGRESS under `worker_id`. The returned
+        run's timers lapse; its ttl does not restart."""
+        returned = False
+        for job_id, attempt in claim:
+            job = self._held(endpoint_id, worker_id, job_id)
+            if job is None or (attempt is not None and job.attempt != attempt):
+                continue
+            job.status = JobStatus.IN_QUEUE
+            job.started_ms = None
+            job.timeout_ms = None
+            if job.history and job.history[-1][0] is JobStatus.IN_PROGRESS:
+                job.history.pop()
+            self._running.get(endpoint_id, set()).discard(job_id)
+            self._taken_by.pop(job_id, None)
+            self._runs[job_id] = self._runs.get(job_id, 0) + 1
+            ready = self._external_ready.setdefault(endpoint_id, [])
+            heapq.heappush(ready, (job.queue_seq, job_id))
+            returned = True
+        if returned:
+            self._claim(endpoint_id, self._clock.now_ms())
+
+    def _signal_stop(self, job: Job) -> None:
+        """Queue a stop for the worker holding the job's attempt and wake its stop poll."""
+        worker_id = self._taken_by.get(job.id)
+        if worker_id is None:
+            return
+        key = (job.endpoint_id, worker_id)
+        self._stop_queues.setdefault(key, []).append(job.id)
+        for poll_id, poll in self._polls.items():
+            if poll.kind == "stop" and (poll.endpoint_id, poll.worker_id) == key:
+                self._deliver_stops(poll_id)
+                return
+
+    def _deliver_stops(self, poll_id: int) -> None:
+        """Resolve a stop poll with its worker's queued ids; ids that reach a poll that is
+        gone go back to the front of the queue. An id whose job this worker took again
+        (a retry) before the poll resolves is dropped: stops target only ended attempts,
+        and the SDK stops whatever task runs under the job id."""
+        poll = self._polls.pop(poll_id)
+        key = (poll.endpoint_id, poll.worker_id)
+        ids = self._stop_queues.pop(key, [])
+        future = poll.future
+
+        def resolve() -> None:
+            with self._cond:
+                live = [job_id for job_id in ids if self._held(*key, job_id) is None]
+                if future.done():
+                    self._requeue_stops(key, live)
+                else:
+                    future.set_result(live)
+
+        try:
+            poll.loop.call_soon_threadsafe(resolve)
+        except RuntimeError:
+            self._requeue_stops(key, ids)
+
+    def _requeue_stops(self, key: tuple[str, str], ids: list[str]) -> None:
+        """Return undelivered stop signals to the front of the worker's queue, keeping
+        only those whose stopped attempt is still the job's latest: not after a reset,
+        endpoint deletion or a retry."""
+        worker_id = key[1]
+        kept = [
+            job_id
+            for job_id in ids
+            if (job := self._jobs.get(job_id)) is not None
+            and self._taken_by.get(job_id) == worker_id
+            and (job.removed_ms is not None or job.status in TERMINAL)
+        ]
+        if not kept:
+            return
+        queue = self._stop_queues.setdefault(key, [])
+        queue[:0] = kept
+        for poll_id, poll in self._polls.items():
+            if poll.kind == "stop" and (poll.endpoint_id, poll.worker_id) == key:
+                self._deliver_stops(poll_id)
+                return
 
     # --- waiters --------------------------------------------------------------------
 

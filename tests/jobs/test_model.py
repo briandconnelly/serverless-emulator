@@ -162,3 +162,37 @@ def test_scripted_worker_reports_the_yields() -> None:
     assert (plain.stream, plain.output) == (None, "x")
     streaming = run(Behavior(stream=["a", "b"], returnAggregateStream=True, executionMs=4))
     assert (streaming.stream, streaming.output) == (("a", "b"), ["a", "b"])
+
+
+def test_external_worker_behavior_defaults_to_scripted() -> None:
+    assert Behavior().worker == "scripted"
+    external = Behavior(worker="external", queueDelayMs=250)
+    assert (external.worker, external.queueDelayMs) == ("external", 250)
+
+
+@pytest.mark.parametrize(
+    "scripted",
+    [
+        {"executionMs": 1},
+        {"outcome": "FAILED"},
+        {"output": 0},
+        {"error": "boom"},
+        {"stream": []},
+        {"returnAggregateStream": True},
+    ],
+)
+def test_external_worker_rejects_scripted_fields(scripted: dict) -> None:
+    with pytest.raises(ValidationError, match="external worker decides"):
+        Behavior(worker="external", **scripted)
+
+
+def test_external_worker_behavior_round_trips_its_dump() -> None:
+    # Defaults are compared by value, so what the control API returns is valid to resubmit.
+    dumped = Behavior(worker="external", queueDelayMs=5).model_dump(mode="json")
+    assert dumped["output"] is None and dumped["executionMs"] == 0
+    assert Behavior(**dumped) == Behavior(worker="external", queueDelayMs=5)
+
+
+def test_behavior_rejects_unknown_worker() -> None:
+    with pytest.raises(ValidationError):
+        Behavior(worker="container")  # ty: ignore[invalid-argument-type]  # asserting it raises

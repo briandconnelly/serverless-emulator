@@ -7,8 +7,8 @@ serverless-emulator runs locally in Docker and serves Runpod Serverless's REST A
 management API (templates and queue-based endpoints), the job API (`run`, `runsync`,
 `status`, `stream`, `cancel`, `retry`, `purge-queue`, `health`) and the OpenAI-compatible
 route (`chat/completions`, `completions`, `models`). Point the Runpod SDK or any HTTP client
-at it. No worker image runs: you script what each job does, and the image name is
-just metadata.
+at it. You can script what each job does or start your own worker to run it. The image name
+in the template is metadata.
 
 This is an independent project, not an official Runpod product.
 
@@ -126,7 +126,7 @@ Control API, under `http://localhost:8001/_emulator/v1`:
 | `PUT /endpoints/{id}/default-behavior` | Set the endpoint's default behavior. |
 | `POST /endpoints/{id}/behaviors` | Queue behaviors (a non-empty list); each attempt, a new job or a retry, takes the next one. |
 | `POST /jobs/{job_id}/retry-behavior` | The behavior for that job's next retry. |
-| `GET /endpoints/{id}/jobs` | `{"jobs": [...]}`: each job's request, history and scripted error. |
+| `GET /endpoints/{id}/jobs` | `{"jobs": [...]}` with each job's request, history, error and `workerId`. |
 | `GET /clock` | `{"mode", "nowMs", "pendingRunsync"}`. |
 | `POST /clock/advance` | Body `{"ms": n}`; manual clock only (409 otherwise). |
 | `POST /reset` | Delete all templates, endpoints, jobs and behaviors (204). The clock keeps its time. |
@@ -137,6 +137,82 @@ running. So call it from another thread, wait (bounded) until `GET /clock` shows
 `pendingRunsync` > 0, then advance. The
 [Testcontainers module](clients/python/README.md#waiting-on-the-manual-clock) shows this
 with the SDK.
+
+## Running your own worker
+
+On a queue-based endpoint, set `{"worker": "external"}` as the default behavior to send
+jobs to a worker you start. You can also queue that behavior for one attempt or set it for
+a specific job's next retry using the [control API](#scripting-jobs). `queueDelayMs` still
+applies. The worker supplies the result and any streamed chunks.
+
+Set these variables before the worker imports `runpod`. `<api>` is the API origin, such as
+`http://localhost:8000`, and `<endpointId>` is your emulator endpoint ID. Keep `$ID` and
+`$RUNPOD_POD_ID` literal in the URLs so the SDK can substitute them.
+
+| Variable | Value |
+| --- | --- |
+| `RUNPOD_WEBHOOK_GET_JOB` | `<api>/_worker/v1/<endpointId>/job-take/$ID?w=1` |
+| `RUNPOD_WEBHOOK_POST_OUTPUT` | `<api>/_worker/v1/<endpointId>/job-done/$RUNPOD_POD_ID/$ID?w=1` |
+| `RUNPOD_WEBHOOK_POST_STREAM` | `<api>/_worker/v1/<endpointId>/job-stream/$RUNPOD_POD_ID/$ID?w=1` |
+| `RUNPOD_AI_API_KEY` | The emulator's API key, or any non-empty test key if `EMULATOR_API_KEY` is unset. |
+| `RUNPOD_ENDPOINT_ID` | The emulator endpoint ID. |
+| `RUNPOD_WEBHOOK_PING` | Empty. |
+| `RUNPOD_POD_ID` | A unique, non-empty ID for each worker process. |
+
+Run the worker in a container without `~/.runpod/config.toml` or point `HOME` at an empty
+directory. The SDK prefers the credential file's key over `RUNPOD_AI_API_KEY`. Anyone
+holding `EMULATOR_API_KEY` can act as a worker. With `RUNPOD_ENDPOINT_ID` set, the SDK runs
+startup fitness checks, including a GPU check; on a machine without a GPU, set
+`RUNPOD_SKIP_GPU_CHECK=1` or `RUNPOD_SKIP_AUTO_SYSTEM_CHECKS=1`.
+
+Build `serverless-emulator:dev` as shown in [Contributing](#contributing) and use it in the
+any-language quickstart. Leave the emulator running and reuse that example's `endpoint`
+and `CTL` variables. The quickstart publishes the API on the host's loopback only, so put
+the worker container on a Docker network with the emulator and reach it by name:
+
+```sh
+curl -sf "${CTL[@]}" -X PUT "http://localhost:8001/_emulator/v1/endpoints/$endpoint/default-behavior" \
+  -d '{"worker":"external"}'
+
+docker network create emulator-net
+docker network connect emulator-net emulator
+worker_url="http://emulator:8000/_worker/v1/$endpoint"
+docker run --rm --network emulator-net \
+  -e RUNPOD_WEBHOOK_GET_JOB="$worker_url"'/job-take/$ID?w=1' \
+  -e RUNPOD_WEBHOOK_POST_OUTPUT="$worker_url"'/job-done/$RUNPOD_POD_ID/$ID?w=1' \
+  -e RUNPOD_WEBHOOK_POST_STREAM="$worker_url"'/job-stream/$RUNPOD_POD_ID/$ID?w=1' \
+  -e RUNPOD_AI_API_KEY=test-key -e RUNPOD_ENDPOINT_ID="$endpoint" \
+  -e RUNPOD_WEBHOOK_PING= -e RUNPOD_POD_ID="$(uuidgen)" \
+  example/worker:1
+```
+
+With Testcontainers, pass `emulator.worker_env(endpoint_id)` to the worker process. Call
+it once per process for a fresh worker ID. For a worker in another container, pass an
+`api_origin` it can reach. See [Running a worker](clients/python/README.md#running-a-worker)
+in the Testcontainers module's README.
+
+- Take and stop polls wait up to 20 s of wall-clock time and return `204` if empty
+  (**assumed**). Under the manual clock, a running external job times out only when your
+  test advances the clock. The handler itself runs in real time.
+- An external attempt releases its slot as soon as it ends, including on timeout.
+  Health counts each busy slot as one running worker, even when a single process runs
+  a batch (**assumed**).
+- A batch take returns at most the endpoint's free slots, whatever `batch_size` asks for.
+  Result and stream posts accept bodies up to 32 MiB and return `200` even for stale
+  attempts or unknown jobs. Larger bodies return `413` and fail the job if the posting
+  worker still holds the attempt (**assumed**).
+- Cancel and execution timeout signal the worker via `job-stop` on a best-effort basis.
+  If the same worker process takes a retry, a late result from its stopped earlier
+  attempt can be attributed to the retry because both attempts share the same job ID.
+- A take whose worker leaves before the response is sent goes back to the queue. One the
+  emulator has already answered cannot be recalled: if the worker drops it (the SDK
+  does when a prestart hook fails at once), the job stays `IN_PROGRESS` until its
+  execution timeout.
+
+Worker routes follow the public SDK source. The **assumed** rules are emulator choices
+based on that source. Fidelity for these routes means the pinned SDK worker runs correctly
+against the emulator. The verification runs workers of the pinned
+[`runpod` 2.4.1](https://pypi.org/project/runpod/2.4.1/) SDK in subprocesses.
 
 ## Streaming and the OpenAI route
 
@@ -197,6 +273,9 @@ evidence.
   header, though Runpod might reject them.
 
 ## Compatibility matrix
+
+The matrix covers the Runpod APIs. The worker routes are not in it; see
+[Running your own worker](#running-your-own-worker).
 
 <details>
 <summary>Every operation and field, and whether the emulator supports it</summary>

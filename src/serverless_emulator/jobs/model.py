@@ -34,6 +34,17 @@ def _has_non_finite(value: object) -> bool:
     return False
 
 
+# What a scripted worker reports and an external worker decides for itself.
+_SCRIPTED_FIELDS = (
+    "executionMs",
+    "outcome",
+    "output",
+    "error",
+    "stream",
+    "returnAggregateStream",
+)
+
+
 class Behavior(BaseModel):
     """What the scripted worker does for one attempt of a job.
 
@@ -42,6 +53,10 @@ class Behavior(BaseModel):
     interval after its last yield instead (n yields, n + 1 intervals). Its final `output`
     is derived from them (`[]`, or every yield with `returnAggregateStream`), so `output`
     must stay unset.
+
+    With `worker` set to `"external"` the attempt goes to the developer's own worker,
+    which takes it over the worker routes and decides its duration and result, so the
+    fields that script those must keep their defaults; `queueDelayMs` still applies.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -53,9 +68,22 @@ class Behavior(BaseModel):
     error: str | None = None
     stream: list[JsonValue] | None = None
     returnAggregateStream: StrictBool = False
+    worker: Literal["scripted", "external"] = "scripted"
 
     @model_validator(mode="after")
     def _check(self) -> "Behavior":
+        if self.worker == "external":
+            # Compared against the defaults, not presence, so a behavior read back from the
+            # control API stays valid to resubmit.
+            scripted = [
+                name
+                for name in _SCRIPTED_FIELDS
+                if getattr(self, name) != type(self).model_fields[name].default
+            ]
+            if scripted:
+                raise ValueError(
+                    f"an external worker decides {', '.join(scripted)}; leave them unset"
+                )
         if _has_non_finite(self.output):
             raise ValueError("output must not contain NaN or infinite numbers")
         if self.stream is not None:
