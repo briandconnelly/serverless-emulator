@@ -506,6 +506,13 @@ class Scheduler:
             self._retry_overrides[job_id] = behavior
 
     def call_at(self, due_ms: int, callback: Callable[[int], None]) -> int:
+        """Run `callback(due_ms)` at `due_ms` on the scheduler's clock; returns a timer id.
+
+        The callback runs under the scheduler lock, during `advance`, the real-clock driver
+        or any operation's settle. At one instant it runs after every other timer, and at
+        most once. It must not raise: an exception propagates out of the settle and would
+        stop the real-clock driver.
+        """
         with self._cond:
             timer_id = next(self._call_ids)
             self._calls[timer_id] = callback
@@ -515,6 +522,7 @@ class Scheduler:
             return timer_id
 
     def cancel_call(self, timer_id: int) -> None:
+        """Cancel a callback timer. Idempotent: an unknown, fired or cancelled id is ignored."""
         with self._cond:
             self._calls.pop(timer_id, None)
             self._cond.notify_all()
