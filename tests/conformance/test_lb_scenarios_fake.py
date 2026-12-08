@@ -278,9 +278,23 @@ def test_affinity_header_value_never_recorded(spec: Spec) -> None:
     assert steps["strict to unknown"]["status"] == 404
     assert steps["strict-resume to worker 2"]["body"]["worker"] == 2
     assert result.fixture["observations"]["affinity"] == {
+        "workersDiscovered": 2,
         "workersSeen": 2,
         "responseHeaderPresent": True,
     }
+
+
+def test_affinity_discovers_a_second_worker_behind_sticky_routing(spec: Spec) -> None:
+    result = _run(FakeLbPlatform(spec, sticky_routing=True), spec, "lb_affinity")
+    assert result.error is None, result.error
+    assert result.fixture is not None
+    assert result.fixture["observations"]["affinity"] == {
+        "workersDiscovered": 2,
+        "workersSeen": 1,
+        "responseHeaderPresent": True,
+    }
+    steps = {step["label"]: step for step in result.fixture["steps"]}
+    assert steps["strict to worker 2"]["body"]["worker"] == 2
 
 
 def test_slow_scenarios_record_timeouts_without_failing(spec: Spec) -> None:

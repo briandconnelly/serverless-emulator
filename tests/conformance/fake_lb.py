@@ -74,6 +74,7 @@ class FakeLbPlatform:
     `accept_queue_delay_create` and `accept_patch_type` make the fake accept requests the
     spec rejects, to test that scenarios clean up after an unexpected success.
     `honor_health_path` False makes the fake poll `/ping` whatever `HEALTH_CHECK_PATH` says.
+    `sticky_routing` sends each plain request to the first idle worker, not round robin.
     """
 
     name = "fake-lb"
@@ -86,6 +87,7 @@ class FakeLbPlatform:
         accept_patch_type: bool = False,
         buffer_sse: bool = False,
         honor_health_path: bool = True,
+        sticky_routing: bool = False,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -94,6 +96,7 @@ class FakeLbPlatform:
         self.accept_patch_type = accept_patch_type
         self.buffer_sse = buffer_sse
         self.honor_health_path = honor_health_path
+        self.sticky_routing = sticky_routing
         self.clock = clock
         self.sleep = sleep
         self.endpoints: dict[str, _Endpoint] = {}
@@ -190,6 +193,9 @@ class FakeLbPlatform:
                 return worker
         if strict:
             return _json(404, {"error": "affinity_worker_gone"})
+        if self.sticky_routing:
+            idle = [w for w in endpoint.workers if w.busy_until <= self.clock()]
+            return (idle or endpoint.workers)[0]
         return endpoint.workers[next(endpoint.turn) % count]
 
     def _route(self, endpoint_id: str) -> _Endpoint | TransportFailure | httpx.Response:

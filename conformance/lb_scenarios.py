@@ -652,6 +652,51 @@ def _strict_to_busy_worker(
     }
 
 
+def _discover_workers(
+    run: _LbRun, endpoint_id: str, *, want: int, timeout_s: float = READY_TIMEOUT_S
+) -> dict[int, str]:
+    """Find up to `want` workers, unrecorded: worker ordinal -> platform worker id.
+
+    The platform may send every idle-time request to the same worker, so each round holds
+    a known worker with a strict `/sleep` while a plain `/whoami` looks for another.
+    """
+    found: dict[int, str] = {}
+
+    def whoami(headers: dict[str, str] | None = None) -> None:
+        outcome = run.target.lb_request(
+            endpoint_id, "GET", "/whoami", headers=headers, timeout_s=30
+        )
+        if not isinstance(outcome, httpx.Response) or outcome.status_code != 200:
+            return
+        marker = _json_object(outcome).get("worker")
+        worker_id = outcome.headers.get(WORKER_ID_HEADER)
+        if isinstance(marker, str) and worker_id:
+            found.setdefault(run.worker_ordinal(marker), worker_id)
+
+    deadline = run.ctx.clock() + timeout_s
+    while len(found) < want and run.ctx.clock() < deadline:
+        if not found:
+            whoami()
+            run.ctx.sleep(READY_INTERVAL_S)
+            continue
+        strict = {WORKER_ID_HEADER: f"strict {next(iter(found.values()))}"}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            hold = pool.submit(
+                run.target.lb_request,
+                endpoint_id,
+                "GET",
+                "/sleep?s=10",
+                headers=strict,
+                timeout_s=60,
+            )
+            run.ctx.wait(HOLD_HEAD_START_S)
+            whoami()
+            hold.result()
+        if len(found) < want:
+            run.ctx.sleep(READY_INTERVAL_S)
+    return found
+
+
 def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     """Settles soft and strict worker selection, including strict affinity while busy."""
     run = _LbRun("lb_affinity", target, rec, ctx)
@@ -659,6 +704,7 @@ def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
         run.lb_endpoint("create endpoint", run.lb_body(workers={"min": 2, "max": 2}))
     )
     run.wait_ready(endpoint_id)
+    discovered = _discover_workers(run, endpoint_id, want=2)
 
     def whoami(
         affinity: str | None = None, *, timeout_s: float = 150
@@ -669,7 +715,7 @@ def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
         )
 
     workers_seen: set[int] = set()
-    worker_ids: dict[int, str] = {}
+    worker_ids: dict[int, str] = dict(discovered)
     header_present = False
     for attempt in range(1, 7):
         outcome = whoami()
@@ -683,7 +729,12 @@ def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
             if worker is not None:
                 worker_ids.setdefault(worker, worker_id)
     rec.observe(
-        "affinity", {"workersSeen": len(workers_seen), "responseHeaderPresent": header_present}
+        "affinity",
+        {
+            "workersDiscovered": len(discovered),
+            "workersSeen": len(workers_seen),
+            "responseHeaderPresent": header_present,
+        },
     )
 
     worker_one = worker_ids.get(1)
