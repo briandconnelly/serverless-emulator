@@ -9,6 +9,7 @@ import uvicorn
 
 from serverless_emulator.app import EmulatorState, create_api_app, create_control_app
 from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.lb.health import HealthPoller
 from serverless_emulator.spec import Spec, SpecError, load_spec
 
 API_PORT = 8000
@@ -51,6 +52,7 @@ class Emulator:
         control_port: int = CONTROL_PORT,
     ) -> None:
         self.state = EmulatorState.create(config, spec)
+        self.health_poller = HealthPoller(self.state.lb, self.state.lb_timings)
         self.api_server = EmulatorServer(
             uvicorn.Config(create_api_app(config, self.state), host=host, port=api_port),
             self._request_exit,
@@ -80,9 +82,13 @@ class Emulator:
 
     async def serve(self) -> None:
         self.state.scheduler.start()
+        if not self.state.scheduler.is_manual:
+            self.health_poller.start()
         try:
             await asyncio.gather(self.api_server.serve(), self.control_server.serve())
         finally:
+            # Off the loop: stop joins the polling thread, with a bounded timeout.
+            await asyncio.to_thread(self.health_poller.stop)
             self.state.scheduler.shutdown()
 
 
