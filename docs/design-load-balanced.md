@@ -170,12 +170,12 @@ LB traffic is not modeled as jobs.
 
 ### Ingress auth, precedence and kind isolation
 
-- LB ingress takes the auth form(s) the probe finds live (assumed until then: the job
-  API's Bearer-or-bare-key check, `EMULATOR_API_KEY` honored, 401 problem+json). The
+- LB ingress takes Bearer or a bare key (**probed**; `EMULATOR_API_KEY` honored, 401
+  problem+json). The
   check is written against the connection scope so HTTP and WebSocket routes share it.
-- Order of checks on an LB request: auth → unknown endpoint → wrong kind → paused
-  (`workers.max` 0) → payload limit → behavior selection. Rejections earlier in the
-  order consume no one-shot behavior and reach no worker.
+- Order of checks on an LB request: auth → method (`PATCH`, `OPTIONS`, `HEAD` → 403) →
+  unknown endpoint → wrong kind → paused (`workers.max` 0) → behavior selection.
+  Rejections earlier in the order consume no one-shot behavior and reach no worker.
 - An LB endpoint id on a QB route (`/v2/{id}/run`, `/status-sync`, OpenAI routes) and a
   QB endpoint id on `/_lb/v1/` answer what the probe shows for each direction, under
   either strict setting, with no state change. SDK worker routes (`/_worker/v1/`) and QB
@@ -219,10 +219,9 @@ GET    /_emulator/v1/endpoints/{id}/lb/workers
 - `url` must be an `http` or `https` origin (scheme, host, optional port; no userinfo,
   path, query or fragment), reachable from the emulator: a Docker network alias,
   `host.docker.internal:<port>`, or `127.0.0.1:<port>` for a local process. `healthUrl`
-  (same rules, plus a path) defaults to `url` + the endpoint's effective
-  `HEALTH_CHECK_PATH`; set it when `PORT_HEALTH` differs from `PORT`. Endpoint env can
-  change only that path, never the host. Hosts under `runpod.ai`, `runpod.io` and
-  `runpod.net` are rejected (422), and rechecked at connect time. The endpoint's
+  (same rules, plus a path) defaults to `url` + `/ping`, which the platform polls whatever
+  `HEALTH_CHECK_PATH` says (**probed**); set it when `PORT_HEALTH` differs from `PORT`.
+  Hosts under `runpod.ai`, `runpod.io` and `runpod.net` are rejected (422), and rechecked at connect time. The endpoint's
   `PORT`/`PORT_HEALTH` values are not used for addressing, since port mapping makes them
   meaningless outside the worker.
 - `workerId` is the developer's choice; it is what `X-Runpod-Worker-Id` reports.
@@ -252,7 +251,7 @@ GET    /_emulator/v1/endpoints/{id}/lb/workers
 - Selection: the active, non-busy worker with the fewest in-flight requests; ties by
   registration order (**assumed**).
 - With no active non-busy worker, the request waits on the emulator clock for one, up to
-  the no-worker deadline (2 min, per probe), then gets the no-workers response. This is
+  until the client disconnects (no 2 min answer: the probe saw none within 200 s). This is
   the cold-start path and also what an endpoint with no registered worker does.
 
 **Scripted responses.** Control API, mirroring QB:
@@ -284,22 +283,19 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
 
 ### Relay
 
-- **Requests.** The body is read and buffered up to the 30 MB limit before any worker is
-  contacted (counting bytes as they arrive, so chunked uploads are bounded too); over the
-  limit, the probed response and no forwarding. Then forwarded with the raw target, header
-  pairs in order (repeated headers kept), hop-by-hop and `Connection`-named headers
-  removed, `Host` regenerated. Whether `Authorization` is forwarded and which headers the
-  platform adds come from the probe; the README warns that a forwarded key reaches the
-  worker.
+- **Requests.** The body is read and buffered before any worker is contacted (no size
+  limit: the probe saw none at 31 MiB). Then forwarded with the raw target, header pairs
+  in order (repeated headers kept), hop-by-hop and `Connection`-named headers removed,
+  `Authorization` removed (**probed**), `Host` regenerated, and `x-forwarded-for`,
+  `x-forwarded-host` and `x-forwarded-proto` added (the probed platform also adds CDN
+  headers, not emulated).
 - **Responses.** Status and header pairs relayed as received (repeated `Set-Cookie` kept,
   hop-by-hop removed); body bytes streamed as the worker writes them, never decoded or
   re-encoded, so SSE arrives event by event and compressed bodies stay intact. `HEAD` and
-  no-body statuses relayed without a body. A response past 30 MB is cut as the probe
-  shows. `X-Runpod-Worker-Id` is set on every response that reached a worker or script.
+  no-body statuses relayed without a body; no response size limit. `X-Runpod-Worker-Id` is set on every response that reached a worker or script.
 - **Errors.** Connection refused or reset before response headers → the probed bad
   gateway response (the "misconfigured ports" 502). Processing timeout before headers →
-  the probed timeout response; after headers, the stream is terminated as the probe
-  shows. Client disconnect cancels the upstream request.
+  the probed timeout response; after headers, no deadline applies (**probed**). Client disconnect cancels the upstream request.
 - **WebSockets (Plan 8).** Auth, kind, pause and selection happen before the upgrade. The
   emulator opens the upstream connection first (bounded open wait), carries the
   subprotocol the worker selects, then accepts the client. It relays application messages
@@ -422,6 +418,69 @@ with the surface.
   network (registered by alias), a no-worker case under the manual clock, and an SSE case
   (Plan 7), plus a WebSocket case (Plan 8). The client README documents the URL
   construction, shared-origin limits and the token.
+
+## Probed rules: load-balanced endpoints
+
+Live run against Runpod, 2026-12-08, CPU endpoints, handler image
+`ghcr.io/briandconnelly/conformance-lb-handler:v1`; fixtures `fixtures/lb_*.json`.
+Verdicts: **probed** (a fixture step shows it), **inferred** (follows from probed steps),
+**contradicts** (the probe disagrees with the public docs; the probe wins),
+**inconclusive** (the run could not settle it), **local** (emulator-only contract),
+**gap** (unprobed, documented in the README).
+
+| Behavior | Verdict | Rule | Evidence (`scenario: step`) |
+|---|---|---|---|
+| LB create with `QUEUE_DELAY` | probed | 422 problem+json | `lb_crud: create with QUEUE_DELAY` |
+| `requestUrls` | probed | `{base, health}`; `base` is the endpoint host; `health` = `base` + `HEALTH_CHECK_PATH` (default `/ping`), and follows a PATCH of `env` at once | `lb_crud: create endpoint`, `create endpoint custom health path`, `patch env health path` |
+| LB defaults | probed | `idleTimeout` shown; `timeout` 0; no `env` keys added | `lb_crud: observation lb defaults` |
+| PATCH `scaling` to `QUEUE_DELAY` | probed | 400 problem+json (rule `lb-scaling-request-count`) | `lb_crud: patch scaling to QUEUE_DELAY` |
+| PATCH `type` | probed | 422 problem+json | `lb_crud: patch type` |
+| Ingress auth | probed | `Bearer <key>` and a bare key both accepted; none → 401 problem+json, no worker reached | `lb_requests: echo bearer`, `echo bare key`, `echo no auth` |
+| Methods | probed | `GET`, `POST`, `PUT`, `DELETE` reach the worker; `PATCH`, `OPTIONS`, `HEAD` → 403 problem+json from the platform, no worker reached | `lb_requests: echo *` |
+| Path, query, headers, body | probed | raw path (escapes kept), repeated query keys, repeated request headers and body bytes reach the worker unchanged | `lb_requests: echo escaped path`, `echo repeated query and headers`, `echo post body` |
+| `Authorization` forwarded | probed | no: the worker never sees it | `lb_requests: observation forwarding` |
+| Headers added | probed | `cdn-loop`, `cf-connecting-ip`, `cf-ipcountry`, `cf-ray`, `cf-visitor`, `x-forwarded-for`, `x-forwarded-host`, `x-forwarded-proto` | `lb_requests: echo bearer` |
+| Status passthrough | probed | 418, 204, 500 relayed as the worker sent them | `lb_requests: status 418`, `status 204`, `status 500` |
+| Response headers | probed | repeated `Set-Cookie` kept (2 of 2); a worker's gzip body arrives intact; `X-Runpod-Worker-Id` on every response a worker produced, absent on platform rejections | `lb_requests: cookies`, `gzip`, `observation response headers` |
+| Response compression | probed | the platform may compress an uncompressed worker response (`content-encoding` on `/echo`); not emulated | `lb_requests: echo bearer` |
+| Health path | contradicts | the platform polls `/ping` whatever `HEALTH_CHECK_PATH` says: a worker serving health only at `/healthz` never became ready in 600 s, with or without a separate health port | `lb_health_url: observation health same port custom path`, `health split port custom path` |
+| Health port | inferred | `PORT_HEALTH` is polled: with the data port dead and `/ping` only on `PORT_HEALTH`, requests got 502 (worker ready) rather than the no-worker hang | `lb_bad_gateway: echo with dead data port`, `lb_no_workers` |
+| What `requestUrls.health` answers | probed | the worker (its `/ping` body, 200) | `lb_health_url: get health url split port default path` |
+| QB routes on an LB endpoint | probed | `/run`, `/runsync`, `/openai/v1/models` → 400 problem+json; `/health` → 200 with the QB health shape | `lb_kind_mismatch: run on lb endpoint`, `runsync on lb endpoint`, `openai models on lb endpoint`, `health on lb endpoint` |
+| LB host of a QB endpoint | probed | 400 problem+json | `lb_kind_mismatch: lb host of queue endpoint` |
+| Paused (`workers.max` 0) | probed | 409 problem+json, `code` `ENDPOINT_PAUSED` | `lb_paused: echo on paused endpoint` |
+| Cold start | probed | the first request is held through the worker's start and `INIT_SECONDS` (204) phase, then served (200 after about 32 s) | `lb_cold_start: first request` |
+| Ready worker regressing to non-200 | contradicts | still served for 60 s after `/ping` turned 503 (the docs say it leaves routing) | `lb_cold_start: after ping failure` |
+| Bad gateway | probed | 502 `text/html`, no `X-Runpod-Worker-Id`, on each of 3 requests | `lb_bad_gateway: echo with dead data port` 1–3 |
+| SSE | probed | streamed: events arrive at the worker's 2 s spacing | `lb_stream: sse` |
+| Body after headers | probed | streamed: headers at about 1 s, the rest when the worker sends it | `lb_stream: slow body` |
+| Payload limit | contradicts | 31 MiB (32.5 MB) uploads, known-length and chunked, and 31 MiB downloads pass intact; the documented 30 MB limit was not enforced at that size; the real limit is a gap | `lb_payload: *` |
+| WebSockets | probed | text and binary echo; the worker's subprotocol is carried; a refused handshake → 403; server close code (4001) reaches the client; a 90 s idle session survives | `lb_websocket: *` |
+| Routing without affinity | probed | sequential requests all went to one of two ready workers | `lb_affinity: whoami` 1–6 |
+| Soft affinity | probed | `<id>` routes to that worker; an unknown id falls back | `lb_affinity: soft to worker 1`, `soft to unknown` |
+| Strict affinity | probed | `strict <id>` and `strict-resume <id>` route to that worker; an unknown id → 404 problem+json | `lb_affinity: strict to worker 2`, `strict-resume to worker 2`, `strict to unknown` |
+| Strict to a busy worker | probed | waits until the worker is free (about 18 s for a 20 s hold), then served | `lb_affinity: observation strict to busy worker` |
+| Strict affinity expiry | probed | 400 problem+json after about 301 s | `lb_affinity_timeout: strict to busy worker` |
+| No worker ever ready | contradicts | no response within 200 s (the client gave up); the docs' 2 min answer did not come; what happens later is a gap | `lb_no_workers: request with no ready worker` |
+| Processing timeout | probed | 504 `text/html` after about 330 s (5.5 min) with no response headers, regardless of a 30 s endpoint `timeout` (a 60 s request got 200) | `lb_processing_timeout: sleep 60 with endpoint timeout 30 s`, `sleep 400 default timeout` |
+| Timeout after headers | probed | none: a body still arriving at 404 s completed | `lb_processing_timeout: slow body 400` |
+| Registration, health polling, selection, `maxConcurrency`, request log, `pendingLb` | local | as designed above | — |
+| Autoscaling lifecycle, `strict-resume` resuming a scaled-down worker, overload drop, the real payload limit, the no-worker deadline | gap | README | — |
+
+Design changes these verdicts make (Plan 7 builds to them):
+
+- Health checks poll `/ping` on the worker's health URL; `HEALTH_CHECK_PATH` changes only
+  `requestUrls.health`. A registered worker's default `healthUrl` is `url` + `/ping`.
+- A worker answering non-200 after it was ready stays routable (no removal deadline is
+  emulated); only a failed connection or a check before it was first ready keeps it out.
+- Ingress: Bearer or bare key; `PATCH`, `OPTIONS` and `HEAD` are rejected with 403 before
+  behavior selection; `Authorization` is stripped before forwarding.
+- No 30 MB payload limit at the probed size: the emulator enforces none until the real
+  limit is probed (`lb.payload-limit` stays unsupported).
+- No worker: the request waits until a worker is ready or the client disconnects; no
+  2 min answer is emulated (`lb.no-workers` partial, documented).
+- Processing timeout: 504 at 5.5 min before headers only; endpoint `timeout` is ignored
+  for LB requests.
 
 ## Left to the builder
 

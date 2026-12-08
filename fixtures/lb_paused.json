@@ -1,0 +1,104 @@
+{
+  "observations": {
+    "paused": {
+      "answered": true,
+      "status": 409
+    }
+  },
+  "observedOn": "2026-12-08",
+  "scenario": "lb_paused",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 745,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 744
+      }
+    },
+    {
+      "body": {
+        "code": "ENDPOINT_PAUSED",
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Conflict"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 1320,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary"
+      ],
+      "label": "echo on paused endpoint",
+      "method": "GET",
+      "path": "/echo",
+      "status": 409,
+      "timings": {
+        "requestMs": 566
+      }
+    }
+  ]
+}

@@ -1,0 +1,193 @@
+{
+  "observations": {
+    "cold start": {
+      "firstRequestMs": 31574,
+      "firstRequestStatus": 200,
+      "servedAfterPingFailure": true
+    }
+  },
+  "observedOn": "2026-12-08",
+  "scenario": "lb_cold_start",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 3
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 853,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 852
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 32426,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "first request",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 31574
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 32973,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "second request",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 538
+      }
+    },
+    {
+      "body": {
+        "status": "<int>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 33235,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "set ping 503",
+      "method": "POST",
+      "path": "/control/ping-status?code=503",
+      "status": 200,
+      "timings": {
+        "requestMs": 253
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 39346,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "after ping failure",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 1095
+      }
+    }
+  ]
+}

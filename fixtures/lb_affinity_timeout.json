@@ -1,0 +1,163 @@
+{
+  "observations": {
+    "strict wait": {
+      "responseHeaderPresent": true,
+      "strictEndedBeforeHold": null,
+      "strictWaitedMs": 301062
+    }
+  },
+  "observedOn": "2026-12-08",
+  "scenario": "lb_affinity_timeout",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 759,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 758
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 66646,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "whoami",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 737
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Bad Request"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 370717,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary"
+      ],
+      "label": "strict to busy worker",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 400,
+      "timings": {
+        "requestMs": 301062
+      }
+    },
+    {
+      "body": "<non-json>",
+      "contentType": "text/html",
+      "elapsedMs": 396831,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cache-control",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "expires",
+        "referrer-policy",
+        "retry-after",
+        "server",
+        "x-frame-options"
+      ],
+      "label": "hold worker 1",
+      "method": "GET",
+      "path": "/sleep?s=400",
+      "status": 504,
+      "timings": {
+        "requestMs": 330169
+      }
+    }
+  ]
+}

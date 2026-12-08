@@ -1,0 +1,690 @@
+{
+  "observations": {
+    "forwarding": {
+      "authorizationForwarded": false,
+      "status": 200
+    },
+    "gzip": {
+      "decodedMatches": true
+    },
+    "response headers": {
+      "workerIdOnEveryResponse": false,
+      "workerIdOnSomeResponses": true
+    }
+  },
+  "observedOn": "2026-12-08",
+  "scenario": "lb_requests",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 720,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 720
+      }
+    },
+    {
+      "body": {
+        "addedHeaderNames": [
+          "cdn-loop",
+          "cf-connecting-ip",
+          "cf-ipcountry",
+          "cf-ray",
+          "cf-visitor",
+          "x-forwarded-for",
+          "x-forwarded-host",
+          "x-forwarded-proto"
+        ],
+        "authForwarded": false,
+        "authScheme": null,
+        "bodyLengthMatches": true,
+        "bodyShaMatches": true,
+        "method": "GET",
+        "pathPreserved": true,
+        "probeHeadersPreserved": true,
+        "queryNamesPreserved": true,
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 57145,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-encoding",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "transfer-encoding",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "echo bearer",
+      "method": "GET",
+      "path": "/echo",
+      "status": 200,
+      "timings": {
+        "requestMs": 205
+      }
+    },
+    {
+      "body": {
+        "addedHeaderNames": [
+          "cdn-loop",
+          "cf-connecting-ip",
+          "cf-ipcountry",
+          "cf-ray",
+          "cf-visitor",
+          "x-forwarded-for",
+          "x-forwarded-host",
+          "x-forwarded-proto"
+        ],
+        "authForwarded": false,
+        "authScheme": null,
+        "bodyLengthMatches": true,
+        "bodyShaMatches": true,
+        "method": "GET",
+        "pathPreserved": true,
+        "probeHeadersPreserved": true,
+        "queryNamesPreserved": true,
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 57401,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-encoding",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "transfer-encoding",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "echo bare key",
+      "method": "GET",
+      "path": "/echo",
+      "status": 200,
+      "timings": {
+        "requestMs": 246
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Unauthorized"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 57564,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary"
+      ],
+      "label": "echo no auth",
+      "method": "GET",
+      "path": "/echo",
+      "status": 401,
+      "timings": {
+        "requestMs": 153
+      }
+    },
+    {
+      "body": {
+        "addedHeaderNames": [
+          "cdn-loop",
+          "cf-connecting-ip",
+          "cf-ipcountry",
+          "cf-ray",
+          "cf-visitor",
+          "x-forwarded-for",
+          "x-forwarded-host",
+          "x-forwarded-proto"
+        ],
+        "authForwarded": false,
+        "authScheme": null,
+        "bodyLengthMatches": true,
+        "bodyShaMatches": true,
+        "method": "POST",
+        "pathPreserved": true,
+        "probeHeadersPreserved": true,
+        "queryNamesPreserved": true,
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 57769,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-encoding",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "transfer-encoding",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "echo post body",
+      "method": "POST",
+      "path": "/echo",
+      "status": 200,
+      "timings": {
+        "requestMs": 196
+      }
+    },
+    {
+      "body": {
+        "addedHeaderNames": [
+          "cdn-loop",
+          "cf-connecting-ip",
+          "cf-ipcountry",
+          "cf-ray",
+          "cf-visitor",
+          "x-forwarded-for",
+          "x-forwarded-host",
+          "x-forwarded-proto"
+        ],
+        "authForwarded": false,
+        "authScheme": null,
+        "bodyLengthMatches": true,
+        "bodyShaMatches": true,
+        "method": "PUT",
+        "pathPreserved": true,
+        "probeHeadersPreserved": true,
+        "queryNamesPreserved": true,
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 57967,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-encoding",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "transfer-encoding",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "echo put",
+      "method": "PUT",
+      "path": "/echo",
+      "status": 200,
+      "timings": {
+        "requestMs": 188
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Forbidden"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 58131,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary"
+      ],
+      "label": "echo patch",
+      "method": "PATCH",
+      "path": "/echo",
+      "status": 403,
+      "timings": {
+        "requestMs": 155
+      }
+    },
+    {
+      "body": {
+        "addedHeaderNames": [
+          "cdn-loop",
+          "cf-connecting-ip",
+          "cf-ipcountry",
+          "cf-ray",
+          "cf-visitor",
+          "x-forwarded-for",
+          "x-forwarded-host",
+          "x-forwarded-proto"
+        ],
+        "authForwarded": false,
+        "authScheme": null,
+        "bodyLengthMatches": true,
+        "bodyShaMatches": true,
+        "method": "DELETE",
+        "pathPreserved": true,
+        "probeHeadersPreserved": true,
+        "queryNamesPreserved": true,
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 58337,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-encoding",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "transfer-encoding",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "echo delete",
+      "method": "DELETE",
+      "path": "/echo",
+      "status": 200,
+      "timings": {
+        "requestMs": 197
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Forbidden"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 58490,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary"
+      ],
+      "label": "echo options",
+      "method": "OPTIONS",
+      "path": "/echo",
+      "status": 403,
+      "timings": {
+        "requestMs": 145
+      }
+    },
+    {
+      "body": null,
+      "contentType": "application/problem+json",
+      "elapsedMs": 58645,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary"
+      ],
+      "label": "echo head",
+      "method": "HEAD",
+      "path": "/echo",
+      "status": 403,
+      "timings": {
+        "requestMs": 147
+      }
+    },
+    {
+      "body": {
+        "addedHeaderNames": [
+          "cdn-loop",
+          "cf-connecting-ip",
+          "cf-ipcountry",
+          "cf-ray",
+          "cf-visitor",
+          "x-forwarded-for",
+          "x-forwarded-host",
+          "x-forwarded-proto"
+        ],
+        "authForwarded": false,
+        "authScheme": null,
+        "bodyLengthMatches": true,
+        "bodyShaMatches": true,
+        "method": "GET",
+        "pathPreserved": true,
+        "probeHeadersPreserved": true,
+        "queryNamesPreserved": true,
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 58854,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-encoding",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "transfer-encoding",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "echo escaped path",
+      "method": "GET",
+      "path": "/echo/<str>",
+      "status": 200,
+      "timings": {
+        "requestMs": 202
+      }
+    },
+    {
+      "body": {
+        "addedHeaderNames": [
+          "cdn-loop",
+          "cf-connecting-ip",
+          "cf-ipcountry",
+          "cf-ray",
+          "cf-visitor",
+          "x-forwarded-for",
+          "x-forwarded-host",
+          "x-forwarded-proto"
+        ],
+        "authForwarded": false,
+        "authScheme": null,
+        "bodyLengthMatches": true,
+        "bodyShaMatches": true,
+        "method": "GET",
+        "pathPreserved": true,
+        "probeHeadersPreserved": true,
+        "queryNamesPreserved": true,
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 59056,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-encoding",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "transfer-encoding",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "echo repeated query and headers",
+      "method": "GET",
+      "path": "/echo?x=1&x=2",
+      "status": 200,
+      "timings": {
+        "requestMs": 192
+      }
+    },
+    {
+      "body": {
+        "status": "<int>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 59242,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "status 418",
+      "method": "GET",
+      "path": "/status/418",
+      "status": 418,
+      "timings": {
+        "requestMs": 178
+      }
+    },
+    {
+      "body": null,
+      "contentType": null,
+      "elapsedMs": 59431,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "status 204",
+      "method": "GET",
+      "path": "/status/204",
+      "status": 204,
+      "timings": {
+        "requestMs": 181
+      }
+    },
+    {
+      "body": {
+        "status": "<int>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 59621,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "status 500",
+      "method": "GET",
+      "path": "/status/500",
+      "status": 500,
+      "timings": {
+        "requestMs": 183
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 59815,
+      "headerCounts": {
+        "set-cookie": 2,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "set-cookie",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "cookies",
+      "method": "GET",
+      "path": "/cookies",
+      "status": 200,
+      "timings": {
+        "requestMs": 185
+      }
+    },
+    {
+      "body": {
+        "_droppedKeys": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 60026,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-encoding",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "gzip",
+      "method": "GET",
+      "path": "/gzip",
+      "status": 200,
+      "timings": {
+        "requestMs": 202
+      }
+    }
+  ]
+}

@@ -1,0 +1,210 @@
+{
+  "observations": {
+    "ws idle 90 s": {
+      "idleSurvived": true
+    }
+  },
+  "observedOn": "2026-12-08",
+  "scenario": "lb_websocket",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 809,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 808
+      }
+    },
+    {
+      "body": {
+        "accepted": true,
+        "closeCode": 1000,
+        "closedBy": "client",
+        "handshakeStatus": 101,
+        "received": [
+          [
+            "text",
+            5
+          ],
+          [
+            "binary",
+            5
+          ]
+        ],
+        "subprotocolSelected": false
+      },
+      "contentType": null,
+      "elapsedMs": 46837,
+      "label": "ws echo",
+      "method": "WEBSOCKET",
+      "path": "/ws",
+      "status": 101,
+      "timings": {
+        "messageMs": [
+          1780,
+          1875
+        ],
+        "requestMs": 2093
+      }
+    },
+    {
+      "body": {
+        "accepted": true,
+        "closeCode": 1000,
+        "closedBy": "client",
+        "handshakeStatus": 101,
+        "received": [],
+        "subprotocolSelected": true
+      },
+      "contentType": null,
+      "elapsedMs": 47630,
+      "label": "ws subprotocol",
+      "method": "WEBSOCKET",
+      "path": "/ws",
+      "status": 101,
+      "timings": {
+        "messageMs": [],
+        "requestMs": 792
+      }
+    },
+    {
+      "body": {
+        "accepted": false,
+        "closeCode": null,
+        "closedBy": "none",
+        "handshakeStatus": 403,
+        "received": [],
+        "subprotocolSelected": false
+      },
+      "contentType": null,
+      "elapsedMs": 47980,
+      "label": "ws refused",
+      "method": "WEBSOCKET",
+      "path": "/ws?refuse=1",
+      "status": 403,
+      "timings": {
+        "messageMs": [],
+        "requestMs": 350
+      }
+    },
+    {
+      "body": {
+        "accepted": true,
+        "closeCode": 4001,
+        "closedBy": "server",
+        "handshakeStatus": 101,
+        "received": [
+          [
+            "text",
+            5
+          ]
+        ],
+        "subprotocolSelected": false
+      },
+      "contentType": null,
+      "elapsedMs": 48518,
+      "label": "ws server close 4001",
+      "method": "WEBSOCKET",
+      "path": "/ws?close=4001",
+      "status": 101,
+      "timings": {
+        "messageMs": [
+          439
+        ],
+        "requestMs": 537
+      }
+    },
+    {
+      "body": {
+        "accepted": true,
+        "closeCode": 1000,
+        "closedBy": "client",
+        "handshakeStatus": 101,
+        "received": [],
+        "subprotocolSelected": false
+      },
+      "contentType": null,
+      "elapsedMs": 49156,
+      "label": "ws client close",
+      "method": "WEBSOCKET",
+      "path": "/ws",
+      "status": 101,
+      "timings": {
+        "messageMs": [],
+        "requestMs": 638
+      }
+    },
+    {
+      "body": {
+        "accepted": true,
+        "closeCode": 1000,
+        "closedBy": "client",
+        "handshakeStatus": 101,
+        "received": [],
+        "subprotocolSelected": false
+      },
+      "contentType": null,
+      "elapsedMs": 139451,
+      "label": "ws idle 90 s",
+      "method": "WEBSOCKET",
+      "path": "/ws",
+      "status": 101,
+      "timings": {
+        "messageMs": [],
+        "requestMs": 90294
+      }
+    }
+  ]
+}
