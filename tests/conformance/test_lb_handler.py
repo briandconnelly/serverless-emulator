@@ -2,11 +2,16 @@
 
 import hashlib
 import re
+import socket
+import threading
+import time
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from conformance.lb_handler.__main__ import serve
 from conformance.lb_handler.app import WORKER_MARKER, create_app
 
 
@@ -129,3 +134,40 @@ def test_websocket_close_code(client: TestClient) -> None:
         with pytest.raises(WebSocketDisconnect) as raised:
             ws.receive_text()
     assert raised.value.code == 4001
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _get(port: int, path: str) -> int | None:
+    """The status of `GET path` on loopback `port`, or None if the connection fails."""
+    try:
+        return httpx.get(f"http://127.0.0.1:{port}{path}", timeout=2).status_code
+    except httpx.TransportError:
+        return None
+
+
+def _serve_in_background(env: dict[str, str], ready_port: int) -> None:
+    threading.Thread(target=serve, args=(env,), daemon=True).start()
+    deadline = time.monotonic() + 10
+    while _get(ready_port, "/ping") != 200:
+        assert time.monotonic() < deadline, "handler did not start"
+        time.sleep(0.05)
+
+
+def test_main_serves_both_ports() -> None:
+    port, health_port = _free_port(), _free_port()
+    _serve_in_background({"PORT": str(port), "PORT_HEALTH": str(health_port)}, health_port)
+    assert _get(port, "/ping") == 200
+    assert _get(port, "/echo") == 200
+    assert _get(health_port, "/echo") == 404
+
+
+def test_data_port_disabled() -> None:
+    port, health_port = _free_port(), _free_port()
+    env = {"PORT": str(port), "PORT_HEALTH": str(health_port), "DATA_PORT_DISABLED": "1"}
+    _serve_in_background(env, health_port)
+    assert _get(port, "/echo") is None

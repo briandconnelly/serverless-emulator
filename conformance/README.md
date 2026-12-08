@@ -71,6 +71,38 @@ Runpod vLLM worker image for a real run. `CONFORMANCE_VLLM_MODEL` defaults to
 run, verify the variable against the [vLLM worker environment variables](https://docs.runpod.io/serverless/vllm/environment-variables)
 and confirm the chosen image serves the configured model name.
 
+### LB handler image
+
+The load-balanced (LB) scenarios use a separate HTTP and WebSocket worker,
+`conformance/lb_handler/` (FastAPI and uvicorn, pinned in its Dockerfile). Its routes
+answer with synthetic data only:
+
+| Route | Answer |
+|---|---|
+| `GET <HEALTH_CHECK_PATH>` | 204 while initializing, then the ping status (200 `{"status": "healthy"}` by default) |
+| `POST /control/ping-status?code=N` | sets the status later health checks answer with |
+| any method `/echo[/...]` | what the worker received: method, raw path and query, query and header names, auth scheme, `x-conformance-probe` values, body length and SHA-256, worker marker |
+| `GET /status/{code}` | that status |
+| `GET /sleep?s=` | 200 after `s` seconds |
+| `GET /slow-body?s=` | headers and a first line at once, the rest after `s` seconds |
+| `GET /sse?n=&interval=` | `n` SSE events `interval` seconds apart, then `[DONE]` |
+| `GET /big?mb=` | `mb` MiB of bytes |
+| `POST /upload` | body length and SHA-256 |
+| `GET /cookies`, `GET /gzip`, `GET /whoami` | two `Set-Cookie` headers; a gzip body; the worker marker |
+| WebSocket `/ws` | echoes messages, selecting subprotocol `conformance.v1`; `?refuse=1` refuses, `?close=N` closes with code N after one echo |
+
+Environment: `PORT` and `PORT_HEALTH` (both default 80; when they differ, the health port
+serves only the health route), `HEALTH_CHECK_PATH` (default `/ping`), `INIT_SECONDS`
+(health answers 204 for that long) and `DATA_PORT_DISABLED=1` (serve only the health
+port).
+
+```sh
+docker build --platform linux/amd64 -t conformance-lb-handler:dev -f conformance/lb_handler/Dockerfile .
+```
+
+The build context is the repo root. Runpod pulls the image, so a live run needs it
+published and anonymously pullable; set its reference in `CONFORMANCE_LB_HANDLER_IMAGE`.
+
 ## Fixtures
 
 ```json
