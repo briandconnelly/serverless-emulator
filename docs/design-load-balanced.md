@@ -74,7 +74,8 @@ Spec (pinned `openapi.json`, digest per `spec-pin.json`):
 - `updateEndpoint`: env changes roll out as workers cycle.
 
 Docs (`serverless/load-balancing/overview`, `build-a-worker`, `vllm-worker`,
-`worker-affinity`):
+`worker-affinity`). These are the docs' claims; the live probe's answers, including where
+they contradict the claims below, are in "Probed rules: load-balanced endpoints":
 
 - Clients call `https://ENDPOINT_ID.api.runpod.ai/<path>` and
   `wss://ENDPOINT_ID.api.runpod.ai/<path>` with `Authorization: Bearer <key>` (every
@@ -441,7 +442,8 @@ Verdicts: **probed** (a fixture step shows it), **inferred** (follows from probe
 | `Authorization` forwarded | probed | no: the worker never sees it | `lb_requests: observation forwarding` |
 | Headers added | probed | `cdn-loop`, `cf-connecting-ip`, `cf-ipcountry`, `cf-ray`, `cf-visitor`, `x-forwarded-for`, `x-forwarded-host`, `x-forwarded-proto` | `lb_requests: echo bearer` |
 | Status passthrough | probed | 418, 204, 500 relayed as the worker sent them | `lb_requests: status 418`, `status 204`, `status 500` |
-| Response headers | probed | repeated `Set-Cookie` kept (2 of 2); a worker's gzip body arrives intact; `X-Runpod-Worker-Id` on every response a worker produced, absent on platform rejections | `lb_requests: cookies`, `gzip`, `observation response headers` |
+| Response headers | probed | repeated `Set-Cookie` kept (2 of 2); a worker's gzip body arrives intact | `lb_requests: cookies`, `gzip` |
+| `X-Runpod-Worker-Id` on responses | contradicts | on every response a worker produced, absent on the platform's own (401, 403, 502, 504); the docs say it is always set | `lb_requests: observation response headers`, `echo no auth`, `echo patch`; `lb_bad_gateway`; `lb_processing_timeout: sleep 400 default timeout` |
 | Response compression | probed | the platform may compress an uncompressed worker response (`content-encoding` on `/echo`); not emulated | `lb_requests: echo bearer` |
 | Health path | contradicts | the platform polls `/ping` whatever `HEALTH_CHECK_PATH` says: a worker serving health only at `/healthz` never became ready in 600 s, with or without a separate health port | `lb_health_url: observation health same port custom path`, `health split port custom path` |
 | Health port | inferred | `PORT_HEALTH` is polled: with the data port dead and `/ping` only on `PORT_HEALTH`, requests got 502 (worker ready) rather than the no-worker hang | `lb_bad_gateway: echo with dead data port`, `lb_no_workers` |
