@@ -53,7 +53,6 @@ CLIENT_HEADER_NAMES = frozenset(
         "connection",
         "user-agent",
         "content-length",
-        "content-type",
         "transfer-encoding",
     }
 )
@@ -575,38 +574,57 @@ def _first_worker_id(run: _LbRun, endpoint_id: str, label: str) -> str | None:
     return None
 
 
+# Head start for the hold request, so it reaches the worker before the strict one.
+HOLD_HEAD_START_S = 3
+
+
 def _strict_to_busy_worker(
     run: _LbRun, endpoint_id: str, worker_id: str, *, hold_s: float, timeout_s: float
-) -> int:
+) -> dict[str, object]:
     """Hold `worker_id` with `/sleep`, then send a strict request to it; record both.
 
-    Returns how long the strict request took, in ms. The worker id stays in memory.
+    Returns facts for an observation: how long the strict request took, and whether it
+    ended no later than the hold did. A strict request that ended first was served alongside
+    the hold (or the hold had not reached the worker yet), so a short wait is evidence
+    of waiting only when `strictEndedBeforeHold` is false. The worker id stays in memory.
     """
     holding = Event()
     path = f"/sleep?s={hold_s:g}"
     strict = {WORKER_ID_HEADER: f"strict {worker_id}"}
+    hold_ended: list[float] = []
 
     def hold_worker() -> httpx.Response | TransportFailure:
         holding.set()
-        return run.target.lb_request(endpoint_id, "GET", path, headers=strict, timeout_s=timeout_s)
+        outcome = run.target.lb_request(
+            endpoint_id, "GET", path, headers=strict, timeout_s=timeout_s
+        )
+        hold_ended.append(run.ctx.clock())
+        return outcome
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         hold = pool.submit(hold_worker)
         holding.wait()
-        run.ctx.wait(1)  # let the hold reach the worker first
+        run.ctx.wait(HOLD_HEAD_START_S)
         started = run.ctx.clock()
         outcome = run.target.lb_request(
             endpoint_id, "GET", "/whoami", headers=strict, timeout_s=timeout_s
         )
-        waited_ms = round((run.ctx.clock() - started) * 1000)
+        strict_ended = run.ctx.clock()
+        waited_ms = round((strict_ended - started) * 1000)
         _record_whoami(run, "strict to busy worker", outcome)
         run.rec.steps[-1].request_ms = waited_ms
         held = hold.result()
     facts = None
-    if isinstance(held, httpx.Response) and _ok(held.status_code):
+    held_ok = isinstance(held, httpx.Response) and _ok(held.status_code)
+    if isinstance(held, httpx.Response) and held_ok:
         facts = {"worker": 1 if held.headers.get(WORKER_ID_HEADER) == worker_id else None}
     run.rec.lb_step("hold worker 1", held, "GET", path, facts=facts)
-    return waited_ms
+    both_ok = held_ok and isinstance(outcome, httpx.Response) and _ok(outcome.status_code)
+    return {
+        "strictWaitedMs": waited_ms,
+        # A tie is inconclusive too: the hold may not have been in flight.
+        "strictEndedBeforeHold": strict_ended <= hold_ended[0] if both_ok else None,
+    }
 
 
 def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
@@ -660,12 +678,10 @@ def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
         isinstance(invalid, httpx.Response) and _rejected(invalid.status_code),
     )
 
-    strict_waited_ms = None
+    busy: dict[str, object] = {"strictWaitedMs": None, "strictEndedBeforeHold": None}
     if worker_one:
-        strict_waited_ms = _strict_to_busy_worker(
-            run, endpoint_id, worker_one, hold_s=20, timeout_s=60
-        )
-    rec.observe("strict to busy worker", {"strictWaitedMs": strict_waited_ms})
+        busy = _strict_to_busy_worker(run, endpoint_id, worker_one, hold_s=20, timeout_s=60)
+    rec.observe("strict to busy worker", busy)
     if worker_two:
         _record_whoami(run, "strict-resume to worker 2", whoami(f"strict-resume {worker_two}"))
 
@@ -728,14 +744,10 @@ def lb_affinity_timeout(target: Target, rec: Recorder, ctx: ScenarioContext) -> 
     )
     run.wait_ready(endpoint_id)
     worker_id = _first_worker_id(run, endpoint_id, "whoami")
-    waited_ms = (
-        _strict_to_busy_worker(run, endpoint_id, worker_id, hold_s=400, timeout_s=420)
-        if worker_id
-        else None
-    )
-    rec.observe(
-        "strict wait", {"responseHeaderPresent": worker_id is not None, "strictWaitedMs": waited_ms}
-    )
+    busy: dict[str, object] = {"strictWaitedMs": None, "strictEndedBeforeHold": None}
+    if worker_id:
+        busy = _strict_to_busy_worker(run, endpoint_id, worker_id, hold_s=400, timeout_s=420)
+    rec.observe("strict wait", {"responseHeaderPresent": worker_id is not None, **busy})
 
 
 _LB_FREE = "free: workers.max 0, ~5 s wall clock"

@@ -6,6 +6,7 @@ errors, clean up, and produce fixtures that pass `redact_check`, before the live
 
 import hashlib
 import json
+import time
 
 import pytest
 
@@ -37,6 +38,9 @@ class _Clock:
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds
+        # Yield on wall time too, so a background request (the busy-worker hold) runs
+        # before the waiting thread continues, as it would on a real clock.
+        time.sleep(0.005)
 
 
 def _run(fake: FakeLbPlatform, spec: Spec, name: str) -> ScenarioResult:
@@ -260,5 +264,9 @@ def test_slow_scenarios_record_timeouts_without_failing(spec: Spec) -> None:
     assert no_workers["steps"][-1]["transport"] == "timeout"
     affinity = results["lb_affinity_timeout"].fixture
     assert affinity is not None
-    assert affinity["observations"]["strict wait"]["responseHeaderPresent"] is True
+    strict_wait = affinity["observations"]["strict wait"]
+    assert strict_wait["responseHeaderPresent"] is True
+    # The fake holds the worker, so the strict request waits for the hold to end.
+    assert strict_wait["strictEndedBeforeHold"] is False
+    assert strict_wait["strictWaitedMs"] > 0
     assert "fakeworker" not in json.dumps(affinity)

@@ -270,20 +270,20 @@ fixtures hold worker ordinals and header names only.
 
 | Scenario | `live_cost` | Settles |
 |---|---|---|
-| `lb_crud` | free: workers.max 0, ~5 s | LB create and update rules, `requestUrls`, health URL from `HEALTH_CHECK_PATH`, LB defaults |
-| `lb_requests` | cold start + ~1 min CPU worker | ingress auth forms, methods, raw path, repeated query and headers, status passthrough, response headers |
-| `lb_health_url` | cold start + ~1 min CPU worker | whether `requestUrls.health` reaches the worker or the platform |
-| `lb_kind_mismatch` | cold start + ~1 min CPU worker | queue routes on an LB endpoint; the LB host of a queue endpoint |
-| `lb_paused` | free: workers.max 0, up to 30 s | what an LB endpoint with `workers.max` 0 answers |
-| `lb_cold_start` | cold start + 1 min health polling | first-request latency; routing after the worker's health turns 503 |
+| `lb_crud` | free: workers.max 0, ~5 s wall clock | LB create and update rules, `requestUrls`, health URL from `HEALTH_CHECK_PATH`, LB defaults |
+| `lb_requests` | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker | ingress auth forms, methods, raw path, repeated query and headers, status passthrough, response headers |
+| `lb_health_url` | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker | whether `requestUrls.health` reaches the worker or the platform |
+| `lb_kind_mismatch` | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker | queue routes on an LB endpoint; the LB host of a queue endpoint |
+| `lb_paused` | free: workers.max 0, up to 30 s wall clock | what an LB endpoint with `workers.max` 0 answers |
+| `lb_cold_start` | LB cold start + 1 min health polling | first-request latency; routing after the worker's health turns 503 |
 | `lb_bad_gateway` | 1 CPU worker, 3 requests up to 150 s each | the answer when health passes but the data port is dead |
-| `lb_stream` | cold start + ~30 s streaming | whether SSE and slow bodies are streamed or buffered |
-| `lb_payload` | cold start + 151 MiB across 5 requests | request (known length, chunked) and response size limits |
-| `lb_websocket` | cold start + 90 s idle | upgrade, echo, subprotocol, refusal, close codes, idle survival |
-| `lb_affinity` | 2 CPU workers + a 20 s hold | soft and strict `X-Runpod-Worker-Id` routing, strict to a busy worker |
-| `lb_no_workers` (slow) | 1 CPU worker that never turns healthy, up to 200 s | status, body and wait when no worker is ready |
-| `lb_processing_timeout` (slow) | cold start + up to ~16 min of held requests | endpoint `timeout` vs the documented 5.5 min limit; a body still sending |
-| `lb_affinity_timeout` (slow) | cold start + a 400 s hold | how long strict affinity waits for a busy worker, and its answer |
+| `lb_stream` | LB cold start + 30 s streaming on 1 CPU worker | whether SSE and slow bodies are streamed or buffered |
+| `lb_payload` | LB cold start + 151 MiB across 5 requests | request (known length, chunked) and response size limits |
+| `lb_websocket` | LB cold start + 90 s idle on 1 CPU worker | upgrade, echo, subprotocol, refusal, close codes, idle survival |
+| `lb_affinity` | 2 CPU workers + a 20 s busy-worker trial | soft and strict `X-Runpod-Worker-Id` routing, strict to a busy worker |
+| `lb_no_workers` (slow) | 1 CPU worker that never turns healthy, up to 200 s wall clock | status, body and wait when no worker is ready |
+| `lb_processing_timeout` (slow) | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker + up to ~16 min of held requests | endpoint `timeout` vs the documented 5.5 min limit; a body still sending |
+| `lb_affinity_timeout` (slow) | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker + a 400 s busy-worker hold | how long strict affinity waits for a busy worker, and its answer |
 
 ## Management registry coverage
 
@@ -358,7 +358,8 @@ well under a second:
   body on both sides: live status and health bodies carry keys the design does not name,
   and the emulator does not invent them.
 
-Every fixture scenario replays. The exemptions are in `tests/conformance/test_fixtures.py`
+Every fixture scenario replays, except the load-balanced ones, which replay once the
+emulator has LB endpoints (Plan 7). The exemptions are in `tests/conformance/test_fixtures.py`
 (`test_exemptions_are_live` checks each still names a fixture step); a new one needs Brian's
 approval. `JOB_STEP_EXEMPT` removes these steps from both sides, each a known gap in
 docs/design.md:
