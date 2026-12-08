@@ -23,6 +23,7 @@ dev = [
     "runpod==2.4.1",
     "prek>=0.6.0",
     "zizmor>=1.33.1",
+    "websockets>=17.4",
 ]
 
 [tool.uv.workspace]
