@@ -162,6 +162,9 @@ def test_lb_fixture_has_no_markers(spec: Spec) -> None:
     assert steps["echo bearer"]["body"]["authScheme"] == "bearer"
     assert steps["echo no auth"]["body"]["authForwarded"] is False
     assert steps["echo escaped path"]["body"]["pathPreserved"] is True
+    repeated = steps["echo repeated query and headers"]["body"]
+    assert repeated["probeHeadersPreserved"] is True
+    assert repeated["queryNamesPreserved"] is True
     assert steps["cookies"]["headerCounts"]["set-cookie"] == 2
     assert result.fixture["observations"]["response headers"]["workerIdOnEveryResponse"]
 

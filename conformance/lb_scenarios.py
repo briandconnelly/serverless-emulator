@@ -33,7 +33,7 @@ from conformance.scenarios import (
     _rejected,
     _Run,
 )
-from conformance.targets import API_KEY, OMIT, Capture, Target, TransportFailure
+from conformance.targets import API_KEY, OMIT, Capture, LbHeaders, Target, TransportFailure
 
 LB_SCALING = {"type": "REQUEST_COUNT", "requestCount": 1}
 LB_PORTS = {"PORT": "8000", "PORT_HEALTH": "8000"}
@@ -174,20 +174,26 @@ class _LbRun(_Run):
         method: str = "GET",
         path: str = "/echo",
         *,
-        headers: Mapping[str, str] | None = None,
+        headers: LbHeaders | None = None,
         body: bytes = b"",
         **kwargs: Any,
     ) -> tuple[int | None, dict]:
         """`lb` to the handler's `/echo`, recorded as `reduce_echo` facts."""
-        headers = dict(headers or {})
+        pairs = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+        names = [name.lower() for name, value in pairs if value != OMIT]
         query = urlsplit(path).query
         sent = EchoSent(
             method=method,
             path=path,
             query_names=[part.partition("=")[0] for part in query.split("&")] if query else [],
-            header_names=[name for name, value in headers.items() if value != OMIT]
-            + (["authorization"] if "Authorization" not in headers else []),
-            probe_values=[value for name, value in headers.items() if name.lower() == PROBE_HEADER],
+            # The target adds bearer auth unless the scenario sets `Authorization`.
+            header_names=names
+            + (
+                []
+                if any(name.lower() == "authorization" for name, _ in pairs)
+                else ["authorization"]
+            ),
+            probe_values=[value for name, value in pairs if name.lower() == PROBE_HEADER],
             body=body,
         )
         return self.lb(
@@ -196,7 +202,7 @@ class _LbRun(_Run):
             method,
             path,
             reduce=reduce_echo(sent),
-            headers=headers,
+            headers=pairs,
             content=body or None,
             **kwargs,
         )
@@ -299,7 +305,12 @@ def lb_requests(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     for method in ("PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"):
         run.echo(f"echo {method.lower()}", endpoint_id, method)
     run.echo("echo escaped path", endpoint_id, path="/echo/a%2Fb")
-    run.echo("echo repeated query", endpoint_id, path="/echo?x=1&x=2")
+    run.echo(
+        "echo repeated query and headers",
+        endpoint_id,
+        path="/echo?x=1&x=2",
+        headers=[(PROBE_HEADER, "p1"), (PROBE_HEADER, "p2")],
+    )
     for code in (418, 204, 500):
         run.lb(f"status {code}", endpoint_id, "GET", f"/status/{code}")
     run.lb("cookies", endpoint_id, "GET", "/cookies")
