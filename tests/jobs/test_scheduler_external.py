@@ -7,7 +7,7 @@ import pytest
 
 from serverless_emulator.jobs.model import Behavior
 from serverless_emulator.jobs.scheduler import DEFAULT_TTL_MS
-from tests.jobs.test_scheduler import Env, make_env, set_endpoint, status_of
+from tests.jobs.test_scheduler import Env, make_env, status_of
 from tests.jobs.test_scheduler_stream import chunks, run, settle
 
 EXTERNAL = Behavior(worker="external")
@@ -104,7 +104,7 @@ def test_queue_delay_gates_takeability(env: Env) -> None:
 @pytest.mark.parametrize("ending", ["result", "cancel", "timeout", "ttl"])
 def test_a_freed_slot_goes_to_a_waiting_take_at_once(ending: str) -> None:
     async def main(loop: asyncio.AbstractEventLoop) -> None:
-        env = make_env(timeout=5_000)
+        env = make_env(timeout=60_000 if ending == "ttl" else 5_000)
         first = submit(env, policy={"ttl": 20_000})
         await take(env, loop)
         second = submit(env)
@@ -116,8 +116,8 @@ def test_a_freed_slot_goes_to_a_waiting_take_at_once(ending: str) -> None:
         elif ending == "timeout":
             env.scheduler.advance(5_000)
         else:
-            env.scheduler.endpoint_write("e1", set_endpoint(env.store, "e1", timeout=60_000))
             env.scheduler.advance(20_000)
+            assert record(env, first)["removed"] == {"atMs": 20_000, "reason": "ttl"}
         assert [job["id"] for job in await asyncio.wait_for(poll, 1)] == [second]
 
     run(main)
@@ -224,7 +224,7 @@ def test_chunks_reach_stream_and_the_relay_and_survive_a_failure(env: Env) -> No
 @pytest.mark.parametrize("ending", ["cancel", "timeout", "ttl"])
 def test_an_ending_queues_one_stop_for_the_taking_worker(ending: str) -> None:
     async def main(loop: asyncio.AbstractEventLoop) -> None:
-        env = make_env(timeout=5_000)
+        env = make_env(timeout=60_000 if ending == "ttl" else 5_000)
         job_id = submit(env, policy={"ttl": 10_000})
         await take(env, loop)
         other = env.scheduler.poll_stop("e1", "w2", loop)
@@ -236,8 +236,8 @@ def test_an_ending_queues_one_stop_for_the_taking_worker(ending: str) -> None:
         elif ending == "timeout":
             env.scheduler.advance(5_000)
         else:
-            env.scheduler.endpoint_write("e1", set_endpoint(env.store, "e1", timeout=60_000))
             env.scheduler.advance(10_000)
+            assert record(env, job_id)["removed"] == {"atMs": 10_000, "reason": "ttl"}
         assert await asyncio.wait_for(stop, 1) == [job_id]
         await settle()
         assert not other.done()
@@ -401,6 +401,45 @@ def test_a_queued_stop_never_reaches_a_retry_on_the_same_worker() -> None:
         await settle()
         assert not again.done()
         again.cancel()
+
+    run(main)
+
+
+@pytest.mark.parametrize("ending", ["cancel", "reset", "delete", "shutdown"])
+def test_a_take_drops_jobs_that_end_before_it_resolves(ending: str) -> None:
+    async def main(loop: asyncio.AbstractEventLoop) -> None:
+        env = make_env()
+        poll = env.scheduler.take("e1", "w1", 1, loop)
+        job_id = submit(env)  # claimed now; the take resolves on a later loop turn
+        assert record(env, job_id)["status"] == "IN_PROGRESS"
+        if ending == "cancel":
+            env.scheduler.cancel("e1", job_id)
+        elif ending == "reset":
+            env.scheduler.reset()
+        elif ending == "delete":
+            env.scheduler.endpoint_write(
+                "e1", lambda: env.store.remove("endpoints", "e1"), deleted=True
+            )
+        else:
+            env.scheduler.shutdown()
+        assert await asyncio.wait_for(poll, 1) == []
+
+    run(main)
+
+
+def test_a_stop_in_flight_never_reaches_a_retry_on_the_same_worker() -> None:
+    async def main(loop: asyncio.AbstractEventLoop) -> None:
+        env = make_env(timeout=5_000)
+        job_id = submit(env)
+        await take(env, loop)
+        stop = env.scheduler.poll_stop("e1", "w1", loop)
+        await settle()
+        env.scheduler.advance(5_000)  # times out; the stop resolves on a later loop turn
+        env.behaviors.queue("e1", [EXTERNAL])
+        env.scheduler.retry("e1", job_id)
+        retake = env.scheduler.take("e1", "w1", 1, loop)
+        assert await asyncio.wait_for(stop, 1) == []
+        assert [job["id"] for job in await asyncio.wait_for(retake, 1)] == [job_id]
 
     run(main)
 

@@ -1092,21 +1092,31 @@ class Scheduler:
                 pass  # the poll's loop is closed; it claimed nothing
 
     def _deliver_take(self, poll_id: int, jobs: list[Job]) -> None:
-        """Resolve a take with the jobs it claimed. If the poll is gone by then, the claim
-        goes back to the front of the queue (plan 5, decision 8)."""
+        """Resolve a take with the jobs it claimed that are still held when it resolves:
+        a job cancelled, reset or deleted in between, or any after shutdown, never reaches
+        the worker. If the poll is gone by then, the claim goes back to the front of the
+        queue (plan 5, decision 8)."""
         poll = self._polls.pop(poll_id)
         body = [{"id": job.id, "input": copy.deepcopy(job.body.get("input"))} for job in jobs]
         claim = [(job.id, job.attempt) for job in jobs]
         endpoint_id, worker_id, future = poll.endpoint_id, poll.worker_id, poll.future
 
         def resolve() -> None:
-            if not future.done():
-                future.set_result(body)
-            else:
-                with self._cond:
-                    now = self._begin_read()
+            with self._cond:
+                now = self._begin_read()
+                if future.done():
                     self._unclaim_take(endpoint_id, worker_id, claim)
-                    self._finish_op(now)
+                elif self._shut_down:
+                    future.set_result([])
+                else:
+                    held = {
+                        job_id
+                        for job_id, attempt in claim
+                        if (job := self._held(endpoint_id, worker_id, job_id)) is not None
+                        and job.attempt == attempt
+                    }
+                    future.set_result([item for item in body if item["id"] in held])
+                self._finish_op(now)
 
         try:
             poll.loop.call_soon_threadsafe(resolve)
@@ -1152,18 +1162,21 @@ class Scheduler:
 
     def _deliver_stops(self, poll_id: int) -> None:
         """Resolve a stop poll with its worker's queued ids; ids that reach a poll that is
-        gone go back to the front of the queue."""
+        gone go back to the front of the queue. An id whose job this worker took again
+        (a retry) before the poll resolves is dropped: stops target only ended attempts,
+        and the SDK stops whatever task runs under the job id."""
         poll = self._polls.pop(poll_id)
         key = (poll.endpoint_id, poll.worker_id)
         ids = self._stop_queues.pop(key, [])
         future = poll.future
 
         def resolve() -> None:
-            if not future.done():
-                future.set_result(ids)
-            else:
-                with self._cond:
-                    self._requeue_stops(key, ids)
+            with self._cond:
+                live = [job_id for job_id in ids if self._held(*key, job_id) is None]
+                if future.done():
+                    self._requeue_stops(key, live)
+                else:
+                    future.set_result(live)
 
         try:
             poll.loop.call_soon_threadsafe(resolve)
