@@ -2,11 +2,18 @@
 
 import math
 import re
+import socket
 import time
+from abc import ABC, abstractmethod
+from collections.abc import Generator, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal, Never, Protocol, runtime_checkable
 
 import httpx
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+from websockets.sync.client import connect
+from websockets.typing import Subprotocol
 
 type Api = Literal["management", "jobs"]
 
@@ -40,6 +47,22 @@ class Capture:
     elapsed_ms: int
 
 
+@dataclass
+class TransportFailure:
+    kind: Literal["dns", "connect", "timeout", "protocol"]
+
+
+@dataclass
+class WsCapture:
+    accepted: bool
+    handshake_status: int | None
+    subprotocol: str | None
+    received: list[tuple[int, Literal["text", "binary"], int]]
+    close_code: int | None
+    closed_by: Literal["server", "client", "none"]
+    elapsed_ms: int
+
+
 class RequestTarget(Protocol):
     name: str
 
@@ -56,7 +79,7 @@ class RequestTarget(Protocol):
 
 
 @runtime_checkable
-class Target(RequestTarget, Protocol):
+class StreamTarget(RequestTarget, Protocol):
     def stream(
         self,
         api: Api,
@@ -76,6 +99,57 @@ class Target(RequestTarget, Protocol):
         A timeout before headers raises the HTTPX error, since there is no HTTP status.
         """
         ...
+
+
+@runtime_checkable
+class Target(StreamTarget, Protocol):
+    def lb_base(self, endpoint_id: str) -> str: ...
+
+    def lb_request(
+        self,
+        endpoint_id: str,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        content: bytes | Iterator[bytes] | None = None,
+        timeout_s: float = TIMEOUT_S,
+    ) -> httpx.Response | TransportFailure: ...
+
+    def lb_stream(
+        self,
+        endpoint_id: str,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        max_s: float,
+        max_bytes: int,
+    ) -> Capture | TransportFailure: ...
+
+    def lb_websocket(
+        self,
+        endpoint_id: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        subprotocols: Sequence[str] = (),
+        send: Sequence[str | bytes] = (),
+        idle_s: float = 0,
+        max_s: float,
+    ) -> WsCapture: ...
+
+
+class QueueOnlyTarget:
+    """Supply the LB members of Target for existing queue-only replay targets."""
+
+    def _unsupported_lb(self, *args: object, **kwargs: object) -> Never:
+        raise NotImplementedError("this target only supports queue-based endpoints")
+
+    lb_base = _unsupported_lb
+    lb_request = _unsupported_lb
+    lb_stream = _unsupported_lb
+    lb_websocket = _unsupported_lb
 
 
 def _headers(
@@ -103,11 +177,19 @@ def _capture(
     max_s: float,
     max_bytes: int,
     stop_after_first_event: bool,
+    lb: bool = False,
 ) -> Capture:
     if not math.isfinite(max_s) or max_s <= 0 or max_bytes <= 0:
         raise ValueError("stream limits must be positive and finite")
     start = time.monotonic()
-    with client.stream(method, path, json=json, headers=headers, timeout=max_s) as response:
+    with client.stream(
+        method,
+        path,
+        json=json,
+        headers=headers,
+        timeout=max_s,
+        follow_redirects=False if lb else client.follow_redirects,
+    ) as response:
         content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
         header_time = time.monotonic() - start
         capture = Capture(
@@ -166,13 +248,161 @@ def _capture(
                             line if capture.lines else line.removeprefix("\ufeff"),
                         )
                     )
-        except httpx.ReadTimeout:
+        except httpx.RequestError as exc:
+            if not lb and not isinstance(exc, httpx.ReadTimeout):
+                raise
             capture.cut_short = True
         capture.elapsed_ms = round((time.monotonic() - start) * 1000)
         return capture
 
 
-class RealTarget:
+def _transport_failure(error: httpx.RequestError) -> TransportFailure:
+    if isinstance(error, httpx.TimeoutException):
+        return TransportFailure("timeout")
+    if isinstance(error, httpx.ConnectError):
+        cause = error.__cause__
+        while cause is not None:
+            if isinstance(cause, socket.gaierror):
+                return TransportFailure("dns")
+            # httpcore may suppress the original socket error with "raise ... from None".
+            cause = cause.__cause__ or cause.__context__
+        return TransportFailure("connect")
+    return TransportFailure("protocol")
+
+
+class _LbTransports(ABC):
+    _api_key: str
+
+    @abstractmethod
+    def lb_base(self, endpoint_id: str) -> str: ...
+
+    @contextmanager
+    def _lb_client(self) -> Generator[httpx.Client]:
+        with httpx.Client(trust_env=False) as client:
+            yield client
+
+    def _lb_url(self, endpoint_id: str, path: str) -> str:
+        return self.lb_base(endpoint_id).rstrip("/") + "/" + path.lstrip("/")
+
+    def lb_request(
+        self,
+        endpoint_id: str,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        content: bytes | Iterator[bytes] | None = None,
+        timeout_s: float = TIMEOUT_S,
+    ) -> httpx.Response | TransportFailure:
+        with self._lb_client() as client:
+            try:
+                return client.request(
+                    method,
+                    self._lb_url(endpoint_id, path),
+                    headers=_headers(self._api_key, headers, None),
+                    content=content,
+                    timeout=timeout_s,
+                    follow_redirects=False,
+                )
+            except httpx.RequestError as exc:
+                return _transport_failure(exc)
+
+    def lb_stream(
+        self,
+        endpoint_id: str,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        max_s: float,
+        max_bytes: int,
+    ) -> Capture | TransportFailure:
+        with self._lb_client() as client:
+            try:
+                return _capture(
+                    client,
+                    method,
+                    self._lb_url(endpoint_id, path),
+                    json=None,
+                    headers=_headers(self._api_key, headers, None),
+                    max_s=max_s,
+                    max_bytes=max_bytes,
+                    stop_after_first_event=False,
+                    lb=True,
+                )
+            except httpx.RequestError as exc:
+                return _transport_failure(exc)
+
+    def lb_websocket(
+        self,
+        endpoint_id: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        subprotocols: Sequence[str] = (),
+        send: Sequence[str | bytes] = (),
+        idle_s: float = 0,
+        max_s: float,
+    ) -> WsCapture:
+        if not math.isfinite(max_s) or max_s <= 0:
+            raise ValueError("WebSocket time limit must be positive and finite")
+        url = self._lb_url(endpoint_id, path)
+        uri = "ws" + url.removeprefix("http")
+        capture = WsCapture(False, None, None, [], None, "none", 0)
+        start = time.monotonic()
+        deadline = start + max_s
+
+        def remaining() -> float:
+            return max(0, deadline - time.monotonic())
+
+        def record(message: str | bytes) -> None:
+            kind = "text" if isinstance(message, str) else "binary"
+            capture.received.append((round((time.monotonic() - start) * 1000), kind, len(message)))
+
+        connection = connect(
+            uri,
+            additional_headers=_headers(self._api_key, headers, None),
+            subprotocols=[Subprotocol(value) for value in subprotocols] or None,
+            proxy=None,
+            open_timeout=remaining(),
+            close_timeout=min(1, max_s),
+            legacy=False,
+        )
+        # Preserve the HTTP refusal, including redirects, without sending another handshake.
+        connection.process_redirect = lambda exc: exc
+        try:
+            with connection as ws:
+                capture.accepted = True
+                capture.handshake_status = 101
+                capture.subprotocol = ws.subprotocol
+                capture.closed_by = "client"
+                capture.close_code = 1000
+                try:
+                    for message in send:
+                        if remaining() == 0:
+                            break
+                        ws.send(message)
+                        record(ws.recv(timeout=remaining()))
+                    # Leave a short window for a server close sent immediately after an echo.
+                    observe_until = min(deadline, time.monotonic() + max(idle_s, 0.1))
+                    while (wait := observe_until - time.monotonic()) > 0:
+                        record(ws.recv(timeout=wait))
+                except TimeoutError:
+                    pass
+                except ConnectionClosed as exc:
+                    capture.closed_by = "server"
+                    capture.close_code = exc.rcvd.code if exc.rcvd is not None else None
+                finally:
+                    ws.close_timeout = min(1, remaining())
+        except InvalidStatus as exc:
+            capture.handshake_status = exc.response.status_code
+        except (InvalidHandshake, OSError):
+            pass
+        capture.elapsed_ms = round((time.monotonic() - start) * 1000)
+        return capture
+
+
+class RealTarget(_LbTransports):
     """The public Runpod APIs. Offline tests redirect the base URLs to loopback."""
 
     name = "real"
@@ -186,6 +416,11 @@ class RealTarget:
 
     def __repr__(self) -> str:
         return "RealTarget()"  # never show the key
+
+    def lb_base(self, endpoint_id: str) -> str:
+        if not re.fullmatch(r"[a-z0-9]{6,32}", endpoint_id):
+            raise ValueError("invalid load-balanced endpoint id")
+        return f"https://{endpoint_id}.api.runpod.ai"
 
     def request(
         self,
@@ -229,7 +464,7 @@ class RealTarget:
         )
 
 
-class EmulatorTarget:
+class EmulatorTarget(_LbTransports):
     """An emulator: both APIs on the client's one base URL."""
 
     name = "emulator"
@@ -238,6 +473,13 @@ class EmulatorTarget:
         # Starlette's TestClient is an httpx.Client.
         self._client = client
         self._api_key = api_key
+
+    def lb_base(self, endpoint_id: str) -> str:
+        return f"{str(self._client.base_url).rstrip('/')}/_lb/v1/{endpoint_id}"
+
+    @contextmanager
+    def _lb_client(self) -> Generator[httpx.Client]:
+        yield self._client
 
     def request(
         self,
