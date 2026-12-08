@@ -113,6 +113,11 @@ def test_worker_take_on_lb_endpoint_answers_204(spec: Spec) -> None:
     assert take(jobs).status_code == 204
 
 
+def test_worker_stop_poll_on_lb_endpoint_answers_204(spec: Spec) -> None:
+    jobs = make_jobs(spec, endpoint=LB_ENDPOINT_BODY)
+    assert jobs.client.get(worker_url(jobs, "job-stop/w1")).status_code == 204
+
+
 def test_result_posts_answer_200_for_unknown_and_stale_jobs(jobs: Jobs) -> None:
     job_id = jobs.job_id()
     take(jobs)

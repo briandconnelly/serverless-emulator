@@ -164,8 +164,6 @@ def _apply_network_volumes(record: dict, body: dict) -> None:
 
 
 def _catalog_warnings(request: Request, response: Response, body: dict) -> None:
-    if body.get("type") == "LOAD_BALANCER":
-        return
     gpu = body.get("gpu", {})
     cpus = body.get("cpu", [])
     if gpu.get("pools") or gpu.get("excludedTypes") or cpus or body.get("dataCenterIds"):

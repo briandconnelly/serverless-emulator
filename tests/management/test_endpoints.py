@@ -202,7 +202,27 @@ def test_create_lb_endpoint(client: TestClient) -> None:
     assert response.status_code == 201, response.text
     assert set(response.json()["requestUrls"]) == {"base", "health"}
     assert response.json()["timeout"] == 0 and "idleTimeout" in response.json()["workers"]
-    assert "X-Emulator-Warning" not in response.headers
+    assert "load-balanced" not in response.headers.get("X-Emulator-Warning", "")
+
+
+def test_lb_create_warns_like_queue_create(client: TestClient) -> None:
+    unknown_cpu = [{"id": "cpu-unlisted", "vcpuCount": 2}]
+    lb = client.post("/v2/serverless", json={**LB_BODY, "cpu": unknown_cpu})
+    queue = client.post(
+        "/v2/serverless",
+        json={
+            **LB_BODY,
+            "name": "q-ep",
+            "type": "QUEUE",
+            "cpu": unknown_cpu,
+            "scaling": QUEUE_SCALING,
+        },
+    )
+    assert lb.status_code == queue.status_code == 201
+    # The catalog warnings are the same; the vCPU and disk rule warnings are QUEUE-only.
+    for warning in ("validating GPU, CPU flavor and data center ids", "cpu-unlisted"):
+        assert warning in lb.headers["X-Emulator-Warning"]
+        assert warning in queue.headers["X-Emulator-Warning"]
 
 
 def test_lb_create_with_queue_delay_is_422(client: TestClient) -> None:
