@@ -17,7 +17,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from conformance.lb_handler.app import create_app
-from conformance.targets import Api, Capture, TransportFailure, WsCapture, _headers
+from conformance.targets import Api, Capture, LbHeaders, TransportFailure, WsCapture, _lb_headers
 from serverless_emulator.spec import Spec
 
 FAKE_KEY = "fake-key"
@@ -169,7 +169,7 @@ class FakeLbPlatform:
         method: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         content: bytes | Iterator[bytes] | None = None,
         timeout_s: float = 150.0,
     ) -> httpx.Response | TransportFailure:
@@ -178,9 +178,7 @@ class FakeLbPlatform:
             return routed
         worker_id, client = self._worker(routed)
         body = content if isinstance(content, bytes | None) else b"".join(content)
-        answer = client.request(
-            method, path, headers=_headers(FAKE_KEY, headers, None), content=body
-        )
+        answer = client.request(method, path, headers=_lb_headers(FAKE_KEY, headers), content=body)
         # The test client's response type is not `httpx.Response`, and its content is
         # already decoded, so rebuild one without the encoding headers.
         kept = [
@@ -200,7 +198,7 @@ class FakeLbPlatform:
         method: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         max_s: float,
         max_bytes: int,
     ) -> Capture | TransportFailure:
@@ -211,7 +209,7 @@ class FakeLbPlatform:
         endpoint_id: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         subprotocols: Sequence[str] = (),
         send: Sequence[str | bytes] = (),
         idle_s: float = 0,

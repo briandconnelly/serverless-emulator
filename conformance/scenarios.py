@@ -231,6 +231,7 @@ class Recorder:
                 request_ms=capture.elapsed_ms,
                 facts=True,
                 message_ms=[ms for ms, _, _ in capture.received],
+                transport=capture.transport,
             )
         )
 

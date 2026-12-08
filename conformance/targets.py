@@ -5,7 +5,7 @@ import re
 import socket
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Literal, Never, Protocol, runtime_checkable
@@ -16,6 +16,8 @@ from websockets.sync.client import connect
 from websockets.typing import Subprotocol
 
 type Api = Literal["management", "jobs"]
+# LB request headers: a mapping, or name-value pairs when a name repeats.
+type LbHeaders = Mapping[str, str] | Sequence[tuple[str, str]]
 
 # In a header value, replaced by the target's API key, so a scenario can send the key in
 # another form (e.g. bare, without `Bearer`) without ever holding it.
@@ -61,6 +63,8 @@ class WsCapture:
     close_code: int | None
     closed_by: Literal["server", "client", "none"]
     elapsed_ms: int
+    # Set when no HTTP answer to the handshake arrived.
+    transport: Literal["dns", "connect", "timeout", "protocol"] | None = None
 
 
 class RequestTarget(Protocol):
@@ -111,7 +115,7 @@ class Target(StreamTarget, Protocol):
         method: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         content: bytes | Iterator[bytes] | None = None,
         timeout_s: float = TIMEOUT_S,
     ) -> httpx.Response | TransportFailure: ...
@@ -122,7 +126,7 @@ class Target(StreamTarget, Protocol):
         method: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         max_s: float,
         max_bytes: int,
     ) -> Capture | TransportFailure: ...
@@ -132,7 +136,7 @@ class Target(StreamTarget, Protocol):
         endpoint_id: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         subprotocols: Sequence[str] = (),
         send: Sequence[str | bytes] = (),
         idle_s: float = 0,
@@ -164,6 +168,14 @@ def _headers(
     }
 
 
+def _lb_headers(api_key: str, headers: LbHeaders | None) -> list[tuple[str, str]]:
+    """`_headers` for LB requests, keeping repeated names and their order."""
+    pairs = list(headers.items()) if isinstance(headers, Mapping) else list(headers or ())
+    if not any(name.lower() == "authorization" for name, _ in pairs):
+        pairs.insert(0, ("Authorization", f"Bearer {API_KEY}"))
+    return [(name, value.replace(API_KEY, api_key)) for name, value in pairs if value != OMIT]
+
+
 _LINE_END = re.compile(rb"\r\n?|\n")
 
 
@@ -173,7 +185,7 @@ def _capture(
     path: str,
     *,
     json: object | None,
-    headers: dict[str, str],
+    headers: dict[str, str] | list[tuple[str, str]],
     max_s: float,
     max_bytes: int,
     stop_after_first_event: bool,
@@ -290,7 +302,7 @@ class _LbTransports(ABC):
         method: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         content: bytes | Iterator[bytes] | None = None,
         timeout_s: float = TIMEOUT_S,
     ) -> httpx.Response | TransportFailure:
@@ -299,7 +311,7 @@ class _LbTransports(ABC):
                 return client.request(
                     method,
                     self._lb_url(endpoint_id, path),
-                    headers=_headers(self._api_key, headers, None),
+                    headers=_lb_headers(self._api_key, headers),
                     content=content,
                     timeout=timeout_s,
                     follow_redirects=False,
@@ -313,7 +325,7 @@ class _LbTransports(ABC):
         method: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         max_s: float,
         max_bytes: int,
     ) -> Capture | TransportFailure:
@@ -324,7 +336,7 @@ class _LbTransports(ABC):
                     method,
                     self._lb_url(endpoint_id, path),
                     json=None,
-                    headers=_headers(self._api_key, headers, None),
+                    headers=_lb_headers(self._api_key, headers),
                     max_s=max_s,
                     max_bytes=max_bytes,
                     stop_after_first_event=False,
@@ -338,7 +350,7 @@ class _LbTransports(ABC):
         endpoint_id: str,
         path: str,
         *,
-        headers: dict[str, str] | None = None,
+        headers: LbHeaders | None = None,
         subprotocols: Sequence[str] = (),
         send: Sequence[str | bytes] = (),
         idle_s: float = 0,
@@ -361,7 +373,7 @@ class _LbTransports(ABC):
 
         connection = connect(
             uri,
-            additional_headers=_headers(self._api_key, headers, None),
+            additional_headers=_lb_headers(self._api_key, headers),
             subprotocols=[Subprotocol(value) for value in subprotocols] or None,
             proxy=None,
             open_timeout=remaining(),
@@ -396,8 +408,14 @@ class _LbTransports(ABC):
                     ws.close_timeout = min(1, remaining())
         except InvalidStatus as exc:
             capture.handshake_status = exc.response.status_code
-        except (InvalidHandshake, OSError):
-            pass
+        except InvalidHandshake:
+            capture.transport = "protocol"
+        except socket.gaierror:
+            capture.transport = "dns"
+        except TimeoutError:
+            capture.transport = "timeout"
+        except OSError:
+            capture.transport = "connect"
         capture.elapsed_ms = round((time.monotonic() - start) * 1000)
         return capture
 

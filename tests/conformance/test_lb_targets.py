@@ -221,3 +221,36 @@ def test_real_lb_base_rejects_bad_ids(target: LoopbackTarget) -> None:
 def test_real_target_repr_hides_key(target: LoopbackTarget) -> None:
     assert repr(target) == "RealTarget()"
     assert "fixture-key" not in repr(target)
+
+
+def test_lb_request_sends_repeated_headers_in_order(lb_target: LoopbackTarget) -> None:
+    probe = "x-conformance-probe"
+    response = lb_target.lb_request(
+        ENDPOINT, "GET", "/echo", headers=[(probe, "p1"), (probe, "p2")]
+    )
+    assert isinstance(response, httpx.Response)
+    echo = response.json()
+    assert echo["probeHeaders"] == ["p1", "p2"]
+    assert echo["authScheme"] == "bearer"
+
+
+def test_lb_websocket_records_transport_failures(
+    target: LoopbackTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve = socket.getaddrinfo
+
+    def local_resolve(host, *args, **kwargs):
+        if host == "conformance.invalid":
+            raise socket.gaierror(socket.EAI_NONAME, "name not found")
+        return resolve(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", local_resolve)
+    dns = target.lb_websocket(ENDPOINT, "/ws", max_s=1)
+    assert (dns.accepted, dns.handshake_status, dns.transport) == (False, None, "dns")
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    target.base = f"http://127.0.0.1:{port}"
+    refused = target.lb_websocket(ENDPOINT, "/ws", max_s=2)
+    assert (refused.accepted, refused.transport) == (False, "connect")

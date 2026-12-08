@@ -166,8 +166,24 @@ def test_lb_fixture_passes_redact_check(allowlist) -> None:
         ),
         "/ws?refuse=1",
     )
+    rec.ws_step(
+        "ws dns",
+        WsCapture(
+            accepted=False,
+            handshake_status=None,
+            subprotocol=None,
+            received=[],
+            close_code=None,
+            closed_by="none",
+            elapsed_ms=1,
+            transport="dns",
+        ),
+        "/ws",
+    )
     fixture = rec.fixture("lb")
     assert fixture["steps"][0]["body"] == {"bodyShaMatches": "<str>"}
+    assert fixture["steps"][-1]["transport"] == "dns"
+    assert "transport" not in fixture["steps"][-2]
     redact_check(fixture)
     with pytest.raises(RedactionError):
         redact_check({"steps": [{"body": {"bodySha256": "f" * 64}}]})
