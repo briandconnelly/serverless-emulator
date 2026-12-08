@@ -134,6 +134,15 @@ published and anonymously pullable; set its reference in `CONFORMANCE_LB_HANDLER
   as in steps.
 - A status value outside its closed set is masked in the fixture and printed as a `note:`
   on the console, so the closed set can be extended.
+- **Load-balanced steps** record response header names (never values) in `headerNames`,
+  counts of `set-cookie` and `x-runpod-worker-id` in `headerCounts`, and `transport`
+  (`dns`, `connect`, `timeout`, `protocol`) when no HTTP status arrived. A step that
+  checks what the worker received records facts the scenario reduced the handler's echo
+  to (booleans for path, query, header and body-hash matches, added header names, a
+  worker ordinal) instead of the echo itself; these keep their values, as observations
+  do. WebSocket steps record whether the handshake was accepted, its status, whether a
+  subprotocol was selected, the type and length of each message, and the close code and
+  side; `timings.messageMs` holds message arrival times.
 
 ## Checkpoints
 

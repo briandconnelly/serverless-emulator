@@ -363,10 +363,12 @@ with the surface.
   `INIT_SECONDS` after start, then 200; a switch to make it fail), an optional separate
   health listener on `PORT_HEALTH`, `/echo` (method, raw path, query names, header names,
   synthetic header equality checks, body length and SHA-256), `/status/{code}`,
-  `/sleep?s=`, `/sse?n=&interval=` (with a hold-until-read gate for first-byte timing),
-  `/big?mb=`, `/headers-after?s=` (headers, then a long body), `/ws` (echo, text and
-  binary, subprotocol selection, refusal, server close, idle), `/whoami` (a worker
-  ordinal). For local replay it also runs on the test runner's own architecture.
+  `/sleep?s=`, `/sse?n=&interval=` (streaming vs buffering is read from per-line
+  arrival times), `/big?mb=`, `/slow-body?s=` (headers and a first line, then the rest
+  later), `/upload`, `/cookies`, `/gzip`, `/ws` (echo, text and binary, subprotocol
+  selection, refusal, server close, idle), `/whoami` (a random per-process marker the
+  harness turns into a worker ordinal). For local replay it also runs on the test
+  runner's own architecture.
 - **Harness.** The `Target` gains LB HTTP and WebSocket methods. Real: the exact
   `https://{id}.api.runpod.ai` / `wss://` host for a run-owned id, checked against the
   endpoint's `requestUrls.base` where present before the key is attached, redirects off.
