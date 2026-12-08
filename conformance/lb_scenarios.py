@@ -139,6 +139,17 @@ class _LbRun(_Run):
 
         self.ctx.poll(ready, bool, timeout_s=timeout_s, interval_s=READY_INTERVAL_S)
 
+    def became_ready(self, endpoint_id: str, *, timeout_s: float = READY_TIMEOUT_S) -> bool:
+        """Like `wait_ready`, but a worker that never answers is a result, not a failure."""
+        deadline = self.ctx.clock() + timeout_s
+        while True:
+            outcome = self.target.lb_request(endpoint_id, "GET", "/whoami", timeout_s=30)
+            if isinstance(outcome, httpx.Response) and outcome.status_code == 200:
+                return True
+            if self.ctx.clock() >= deadline:
+                return False
+            self.ctx.sleep(READY_INTERVAL_S)
+
     def worker_ordinal(self, marker: str) -> int:
         """1, 2, ... in order of first sight; the marker itself is never recorded."""
         return self._workers.setdefault(marker, len(self._workers) + 1)
@@ -336,25 +347,39 @@ def lb_requests(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     )
 
 
+# Health-check trials: which of `PORT_HEALTH` and `HEALTH_CHECK_PATH` the platform honors.
+# The handler serves the health route only at `HEALTH_CHECK_PATH`, and on `PORT_HEALTH`
+# serves nothing else, so a platform ignoring either never sees a healthy worker.
+HEALTH_TRIALS: dict[str, dict[str, str]] = {
+    "split port custom path": {"PORT_HEALTH": "8001", "HEALTH_CHECK_PATH": "/healthz"},
+    "split port default path": {"PORT_HEALTH": "8001"},
+    "same port custom path": {"HEALTH_CHECK_PATH": "/healthz"},
+}
+# Per trial; the trials' cold starts overlap, as all endpoints are created first.
+HEALTH_READY_TIMEOUT_S = 600
+
+
 def lb_health_url(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
-    """Settles what `requestUrls.health` answers: the platform or the worker."""
+    """Settles which health settings the platform honors, and what `requestUrls.health`
+    answers once a worker is up."""
     run = _LbRun("lb_health_url", target, rec, ctx)
-    created = run.lb_endpoint(
-        "create endpoint",
-        run.lb_body(
-            workers=ONE_WORKER, env={"PORT_HEALTH": "8001", "HEALTH_CHECK_PATH": "/healthz"}
-        ),
-    )
-    endpoint_id = _lb_endpoint_id(created)
-    run.wait_ready(endpoint_id)
-    health = _request_urls(created).get("health")
-    health_path = urlsplit(health).path if isinstance(health, str) else "/healthz"
-    status, body = run.lb("get health url", endpoint_id, "GET", health_path or "/")
-    run.lb("get ping on data port path", endpoint_id, "GET", "/ping")
-    rec.observe(
-        "health url",
-        {"status": status, "healthAnsweredByWorker": body == {"status": "healthy"}},
-    )
+    created = {
+        trial: run.lb_endpoint(
+            f"create endpoint {trial}",
+            run.lb_body(f"h{i}", workers=ONE_WORKER, env=env),
+        )
+        for i, (trial, env) in enumerate(HEALTH_TRIALS.items(), 1)
+    }
+    for trial, endpoint in created.items():
+        endpoint_id = _lb_endpoint_id(endpoint)
+        ready = run.became_ready(endpoint_id, timeout_s=HEALTH_READY_TIMEOUT_S)
+        facts: dict[str, object] = {"ready": ready}
+        if ready:
+            health = _request_urls(endpoint).get("health")
+            path = urlsplit(health).path if isinstance(health, str) else ""
+            status, body = run.lb(f"get health url {trial}", endpoint_id, "GET", path or "/")
+            facts |= {"status": status, "healthAnsweredByWorker": body == {"status": "healthy"}}
+        rec.observe(f"health {trial}", facts)
 
 
 def lb_kind_mismatch(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
@@ -758,7 +783,12 @@ LB_SCENARIOS: dict[str, Scenario] = {
     for s in (
         Scenario("lb_crud", "lb", lb_crud, _LB_FREE),
         Scenario("lb_requests", "lb", lb_requests, _LB_WARM),
-        Scenario("lb_health_url", "lb", lb_health_url, _LB_WARM),
+        Scenario(
+            "lb_health_url",
+            "lb",
+            lb_health_url,
+            "3 LB cold starts in parallel (up to 30 min if none comes up), 1 CPU worker each",
+        ),
         Scenario("lb_kind_mismatch", "lb", lb_kind_mismatch, _LB_WARM),
         Scenario("lb_paused", "lb", lb_paused, "free: workers.max 0, up to 30 s wall clock"),
         Scenario("lb_cold_start", "lb", lb_cold_start, "LB cold start + 1 min health polling"),

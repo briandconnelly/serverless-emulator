@@ -73,6 +73,7 @@ class FakeLbPlatform:
 
     `accept_queue_delay_create` and `accept_patch_type` make the fake accept requests the
     spec rejects, to test that scenarios clean up after an unexpected success.
+    `honor_health_path` False makes the fake poll `/ping` whatever `HEALTH_CHECK_PATH` says.
     """
 
     name = "fake-lb"
@@ -84,6 +85,7 @@ class FakeLbPlatform:
         accept_queue_delay_create: bool = False,
         accept_patch_type: bool = False,
         buffer_sse: bool = False,
+        honor_health_path: bool = True,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -91,6 +93,7 @@ class FakeLbPlatform:
         self.accept_queue_delay_create = accept_queue_delay_create
         self.accept_patch_type = accept_patch_type
         self.buffer_sse = buffer_sse
+        self.honor_health_path = honor_health_path
         self.clock = clock
         self.sleep = sleep
         self.endpoints: dict[str, _Endpoint] = {}
@@ -228,8 +231,9 @@ class FakeLbPlatform:
         route = urlsplit(path)
         query = parse_qs(route.query)
         health_path = routed.env().get("HEALTH_CHECK_PATH", "/ping")
+        polled_path = health_path if self.honor_health_path else "/ping"
         if route.path != health_path:
-            if worker.client.get(health_path).status_code != 200:
+            if worker.client.get(polled_path).status_code != 200:
                 return _json(400, {"error": "no workers available"})
             if routed.env().get("DATA_PORT_DISABLED") == "1":
                 return _json(502, {"error": "bad gateway"})

@@ -11,7 +11,7 @@ import time
 import pytest
 
 from conformance.lb_handler.app import WORKER_MARKER
-from conformance.lb_scenarios import LB_SCENARIOS, EchoSent, reduce_echo
+from conformance.lb_scenarios import HEALTH_TRIALS, LB_SCENARIOS, EchoSent, reduce_echo
 from conformance.normalize import redact_check, spec_allowlist
 from conformance.run import ScenarioResult, run_scenario
 from serverless_emulator.spec import Spec
@@ -75,6 +75,32 @@ def test_lb_scenarios_are_registered() -> None:
     assert set(LB_SCENARIOS) == set(FAST + WORKER_TIME + SLOW)
     assert all(s.surface == "lb" and s.live_cost for s in LB_SCENARIOS.values())
     assert [name for name, s in LB_SCENARIOS.items() if s.slow] == SLOW
+
+
+def _observations(result: ScenarioResult) -> dict:
+    assert result.fixture is not None
+    return result.fixture["observations"]
+
+
+def test_lb_health_url_records_each_trial(spec: Spec) -> None:
+    observations = _observations(_run(FakeLbPlatform(spec), spec, "lb_health_url"))
+    for trial in HEALTH_TRIALS:
+        assert observations[f"health {trial}"] == {
+            "ready": True,
+            "status": 200,
+            "healthAnsweredByWorker": True,
+        }
+
+
+def test_lb_health_url_records_a_worker_never_ready(spec: Spec) -> None:
+    fake = FakeLbPlatform(spec, honor_health_path=False)
+    result = _run(fake, spec, "lb_health_url")
+    assert result.error is None, result.error
+    observations = _observations(result)
+    assert observations["health split port custom path"] == {"ready": False}
+    assert observations["health same port custom path"] == {"ready": False}
+    assert observations["health split port default path"]["ready"] is True
+    assert fake.endpoints == {}
 
 
 def test_lb_cleanup_after_checkpoint_failure(spec: Spec) -> None:
