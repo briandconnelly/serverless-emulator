@@ -17,6 +17,14 @@ from serverless_emulator.spec import Spec
 from tests.conformance.fake_lb import FakeLbPlatform
 
 FAST = ["lb_crud", "lb_requests", "lb_health_url", "lb_kind_mismatch", "lb_paused"]
+WORKER_TIME = [
+    "lb_cold_start",
+    "lb_bad_gateway",
+    "lb_stream",
+    "lb_payload",
+    "lb_websocket",
+    "lb_affinity",
+]
 
 
 class _Clock:
@@ -33,6 +41,8 @@ class _Clock:
 def _run(fake: FakeLbPlatform, spec: Spec, name: str) -> ScenarioResult:
     allowed_keys, literals = spec_allowlist(spec.document)
     clock = _Clock()
+    fake.clock = clock
+    fake.sleep = clock.sleep
     return run_scenario(
         fake,
         LB_SCENARIOS[name],
@@ -45,7 +55,7 @@ def _run(fake: FakeLbPlatform, spec: Spec, name: str) -> ScenarioResult:
     )
 
 
-@pytest.mark.parametrize("name", FAST)
+@pytest.mark.parametrize("name", FAST + WORKER_TIME)
 def test_fast_lb_scenario_runs_and_cleans_up(spec: Spec, name: str) -> None:
     fake = FakeLbPlatform(spec)
     result = _run(fake, spec, name)
@@ -57,7 +67,10 @@ def test_fast_lb_scenario_runs_and_cleans_up(spec: Spec, name: str) -> None:
 
 
 def test_fast_scenarios_are_registered() -> None:
-    assert all(LB_SCENARIOS[name].surface == "lb" for name in FAST)
+    assert all(
+        LB_SCENARIOS[name].surface == "lb" and not LB_SCENARIOS[name].slow
+        for name in FAST + WORKER_TIME
+    )
 
 
 def test_lb_cleanup_after_checkpoint_failure(spec: Spec) -> None:
@@ -151,3 +164,87 @@ def test_lb_fixture_has_no_markers(spec: Spec) -> None:
     assert steps["echo escaped path"]["body"]["pathPreserved"] is True
     assert steps["cookies"]["headerCounts"]["set-cookie"] == 2
     assert result.fixture["observations"]["response headers"]["workerIdOnEveryResponse"]
+
+
+def test_cold_start_uses_fake_clock(spec: Spec) -> None:
+    result = _run(FakeLbPlatform(spec), spec, "lb_cold_start")
+    assert result.fixture is not None, result.error
+    assert result.fixture["observations"]["cold start"] == {
+        "firstRequestStatus": 200,
+        "firstRequestMs": 20_000,
+        "servedAfterPingFailure": False,
+    }
+    steps = {step["label"]: step for step in result.fixture["steps"]}
+    assert steps["first request"]["timings"]["requestMs"] == 20_000
+    assert steps["after ping failure"]["status"] == 400
+
+
+def test_dead_data_port_returns_bad_gateway(spec: Spec) -> None:
+    result = _run(FakeLbPlatform(spec), spec, "lb_bad_gateway")
+    assert result.fixture is not None, result.error
+    attempts = [
+        step for step in result.fixture["steps"] if step["label"].startswith("echo with dead")
+    ]
+    assert [step["status"] for step in attempts] == [502, 502, 502]
+    assert [step["elapsedMs"] for step in attempts] == [0, 10_000, 20_000]
+
+
+@pytest.mark.parametrize("buffer_sse", [False, True])
+def test_sse_streamed_observation(spec: Spec, buffer_sse: bool) -> None:
+    result = _run(FakeLbPlatform(spec, buffer_sse=buffer_sse), spec, "lb_stream")
+    assert result.fixture is not None, result.error
+    observations = result.fixture["observations"]
+    assert observations["sse streamed"]["streamed"] is not buffer_sse
+    assert observations["slow body"]["headersBeforeBody"] is True
+
+
+def test_payload_records_sizes_and_matches(spec: Spec) -> None:
+    result = _run(FakeLbPlatform(spec), spec, "lb_payload")
+    assert result.fixture is not None, result.error
+    steps = {step["label"]: step for step in result.fixture["steps"]}
+    assert steps["upload 29 MiB known length"]["body"] == {
+        "bodyLengthMatches": True,
+        "bodyShaMatches": True,
+        "workerSawBytes": True,
+    }
+    for label in ("upload 31 MiB known length", "upload 31 MiB chunked"):
+        assert steps[label]["status"] == 400
+        assert steps[label]["body"]["workerSawBytes"] is False
+    observations = result.fixture["observations"]
+    assert observations["download 29 MiB"] == {
+        "bytesReceived": 29 * 1024 * 1024,
+        "cutShort": False,
+        "status": 200,
+    }
+    assert observations["download 31 MiB"]["status"] == 400
+
+
+def test_websocket_records_handshake_close_and_idle(spec: Spec) -> None:
+    result = _run(FakeLbPlatform(spec), spec, "lb_websocket")
+    assert result.fixture is not None, result.error
+    steps = {step["label"]: step for step in result.fixture["steps"]}
+    assert steps["ws echo"]["body"]["received"] == [["text", 5], ["binary", 5]]
+    assert steps["ws subprotocol"]["body"]["subprotocolSelected"] is True
+    assert steps["ws refused"]["status"] == 403
+    assert steps["ws server close 4001"]["body"]["closeCode"] == 4001
+    assert steps["ws client close"]["body"]["closedBy"] == "client"
+    assert result.fixture["observations"]["ws idle 90 s"]["idleSurvived"] is True
+
+
+def test_affinity_header_value_never_recorded(spec: Spec) -> None:
+    result = _run(FakeLbPlatform(spec), spec, "lb_affinity")
+    assert result.fixture is not None, result.error
+    rendered = json.dumps(result.fixture)
+    assert "fakeworker" not in rendered
+    assert "fake-marker-" not in rendered
+    assert "conformance-unknown-worker" not in rendered
+    steps = {step["label"]: step for step in result.fixture["steps"]}
+    assert steps["whoami"]["headerCounts"]["x-runpod-worker-id"] == 1
+    assert steps["soft to worker 1"]["body"]["worker"] == 1
+    assert steps["strict to worker 2"]["body"]["worker"] == 2
+    assert steps["strict to unknown"]["status"] == 404
+    assert steps["strict-resume to worker 2"]["body"]["worker"] == 2
+    assert result.fixture["observations"]["affinity"] == {
+        "workersSeen": 2,
+        "responseHeaderPresent": True,
+    }

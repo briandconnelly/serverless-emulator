@@ -36,6 +36,7 @@ class Capture:
     """An in-memory HTTP stream capture. All times are milliseconds from request start.
 
     Lines are UTF-8 with line endings removed. An empty line is an SSE event boundary.
+    LB octet-stream responses keep only the decoded byte count.
     `cut_short` means a limit was reached before observing EOF, or the client stopped
     after the first event. A partial line is discarded on cutoff.
     Pass the capture to `Recorder.stream_step` before exporting any of its contents.
@@ -47,6 +48,7 @@ class Capture:
     lines: list[tuple[int, str]] = field(repr=False)
     cut_short: bool
     elapsed_ms: int
+    bytes_received: int = 0
 
 
 @dataclass
@@ -221,6 +223,7 @@ def _capture(
         after_cr = False
         has_data = False
         stop_at_event = stop_after_first_event and content_type == "text/event-stream"
+        binary = lb and content_type == "application/octet-stream"
         try:
             for chunk in response.iter_bytes():
                 elapsed = time.monotonic() - start
@@ -229,6 +232,12 @@ def _capture(
                     break
                 chunk = chunk[:remaining]
                 remaining -= len(chunk)
+                capture.bytes_received += len(chunk)
+                if binary:
+                    if remaining == 0:
+                        capture.cut_short = True
+                        break
+                    continue
                 # A CR already ended a line. Skip the LF if CRLF straddles chunks.
                 offset = int(after_cr and chunk.startswith(b"\n"))
                 after_cr = chunk.endswith(b"\r")

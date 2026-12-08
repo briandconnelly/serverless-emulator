@@ -100,6 +100,7 @@ LB_FIELDS = frozenset(
         "addedHeaderNames",
         "bodyLengthMatches",
         "bodyShaMatches",
+        "workerSawBytes",
         "worker",
         "slept",
         "part",

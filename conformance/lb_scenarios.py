@@ -12,8 +12,10 @@ become ordinals (`worker_ordinal`).
 """
 
 import hashlib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from threading import Event
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -31,7 +33,7 @@ from conformance.scenarios import (
     _rejected,
     _Run,
 )
-from conformance.targets import API_KEY, OMIT, Target
+from conformance.targets import API_KEY, OMIT, Capture, Target, TransportFailure
 
 LB_SCALING = {"type": "REQUEST_COUNT", "requestCount": 1}
 LB_PORTS = {"PORT": "8000", "PORT_HEALTH": "8000"}
@@ -40,6 +42,8 @@ ONE_WORKER = {"min": 0, "max": 1}
 READY_TIMEOUT_S = 900
 READY_INTERVAL_S = 5
 PROBE_HEADER = "x-conformance-probe"
+WORKER_ID_HEADER = "x-runpod-worker-id"
+MIB = 1024 * 1024
 # Header names HTTPX sends on its own; not counted as headers the platform added.
 CLIENT_HEADER_NAMES = frozenset(
     {
@@ -371,6 +375,268 @@ def lb_paused(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
     rec.observe("paused", {"status": status, "answered": status is not None})
 
 
+def _record_whoami(
+    run: _LbRun, label: str, outcome: httpx.Response | TransportFailure
+) -> int | None:
+    marker = _json_object(outcome).get("worker") if isinstance(outcome, httpx.Response) else None
+    worker = run.worker_ordinal(marker) if isinstance(marker, str) else None
+    facts = {"worker": worker} if worker is not None else None
+    run.rec.lb_step(label, outcome, "GET", "/whoami", facts=facts)
+    return worker
+
+
+def lb_cold_start(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles first-request latency and routing after a worker starts failing health."""
+    run = _LbRun("lb_cold_start", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint(
+            "create endpoint", run.lb_body(workers=ONE_WORKER, env={"INIT_SECONDS": "20"})
+        )
+    )
+    started = ctx.clock()
+    first = target.lb_request(endpoint_id, "GET", "/whoami", timeout_s=900)
+    first_ms = round((ctx.clock() - started) * 1000)
+    _record_whoami(run, "first request", first)
+    rec.steps[-1].request_ms = first_ms
+    _record_whoami(run, "second request", target.lb_request(endpoint_id, "GET", "/whoami"))
+    ping_status, _ = run.lb("set ping 503", endpoint_id, "POST", "/control/ping-status?code=503")
+
+    served_after_failure = False
+    previous = None
+    switched_at = ctx.clock()
+    for seconds in range(5, 61, 5):
+        ctx.wait(max(0, switched_at + seconds - ctx.clock()))
+        outcome = target.lb_request(endpoint_id, "GET", "/whoami", timeout_s=5)
+        result = outcome.status_code if isinstance(outcome, httpx.Response) else outcome.kind
+        served_after_failure |= isinstance(result, int) and _ok(result)
+        if result != previous:
+            label = "after ping failure" if previous is None else f"after ping failure {seconds} s"
+            _record_whoami(run, label, outcome)
+            previous = result
+
+    rec.observe(
+        "cold start",
+        {
+            "firstRequestStatus": first.status_code if isinstance(first, httpx.Response) else None,
+            "firstRequestMs": first_ms,
+            "servedAfterPingFailure": served_after_failure
+            if ping_status is not None and _ok(ping_status)
+            else None,
+        },
+    )
+
+
+def lb_bad_gateway(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles the ingress response when health succeeds but the data port is dead."""
+    run = _LbRun("lb_bad_gateway", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint(
+            "create endpoint",
+            run.lb_body(
+                workers={"min": 1, "max": 1},
+                env={"PORT_HEALTH": "8001", "DATA_PORT_DISABLED": "1"},
+            ),
+        )
+    )
+    for attempt in range(1, 4):
+        label = "echo with dead data port"
+        if attempt > 1:
+            ctx.wait(10)
+            label += f" {attempt}"
+        run.echo(label, endpoint_id, timeout_s=150)
+
+
+def lb_stream(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles whether ingress buffers SSE and a response with a slow body."""
+    run = _LbRun("lb_stream", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint("create endpoint", run.lb_body(workers=ONE_WORKER))
+    )
+    run.wait_ready(endpoint_id)
+
+    path = "/sse?n=5&interval=2"
+    sse = target.lb_stream(endpoint_id, "GET", path, max_s=60, max_bytes=64 * 1024)
+    rec.lb_stream_step("sse", sse, "GET", path)
+    events = []
+    if isinstance(sse, Capture) and sse.content_type == "text/event-stream":
+        events = [ms for ms, line in sse.lines if line.startswith("data:")]
+    rec.observe("sse streamed", {"streamed": len(events) > 1 and events[-1] - events[0] >= 4000})
+
+    path = "/slow-body?s=20"
+    slow = target.lb_stream(endpoint_id, "GET", path, max_s=60, max_bytes=64 * 1024)
+    rec.lb_stream_step("slow body", slow, "GET", path)
+    rec.observe(
+        "slow body",
+        {
+            "headersBeforeBody": isinstance(slow, Capture)
+            and len(slow.lines) >= 2
+            and slow.lines[-1][0] - slow.headers_ms >= 10_000
+        },
+    )
+
+
+def lb_payload(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles request and response size limits for fixed-length and chunked bodies."""
+    run = _LbRun("lb_payload", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint("create endpoint", run.lb_body(workers=ONE_WORKER))
+    )
+    run.wait_ready(endpoint_id)
+
+    chunk = b"a" * MIB
+    for size, chunked in ((29, False), (31, False), (31, True)):
+        length = size * MIB
+        digest = hashlib.sha256()
+        for _ in range(size):
+            digest.update(chunk)
+        content: Iterator[bytes] = (chunk for _ in range(size))
+        headers = {} if chunked else {"Content-Length": str(length)}
+        label = f"upload {size} MiB " + ("chunked" if chunked else "known length")
+        outcome = target.lb_request(
+            endpoint_id, "POST", "/upload", headers=headers, content=content
+        )
+        body = _json_object(outcome) if isinstance(outcome, httpx.Response) else {}
+        body_length = body.get("bodyLength")
+        facts: dict[str, object] = {
+            "bodyLengthMatches": body_length == length,
+            "bodyShaMatches": body.get("bodySha256") == digest.hexdigest(),
+            "workerSawBytes": isinstance(body_length, int) and body_length > 0,
+        }
+        if isinstance(body.get("error"), str):
+            facts["error"] = body["error"]
+        rec.lb_step(label, outcome, "POST", "/upload", facts=facts)
+
+    for size in (29, 31):
+        label = f"download {size} MiB"
+        path = f"/big?mb={size}"
+        result = target.lb_stream(endpoint_id, "GET", path, max_s=150, max_bytes=size * MIB + 1)
+        rec.lb_stream_step(label, result, "GET", path)
+        captured = isinstance(result, Capture)
+        rec.observe(
+            label,
+            {
+                "bytesReceived": result.bytes_received if captured else None,
+                "cutShort": result.cut_short if captured else None,
+                "status": result.status if captured else None,
+            },
+        )
+
+
+def lb_websocket(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles upgrade, messages, negotiation, refusal, close and idle behavior."""
+    run = _LbRun("lb_websocket", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint("create endpoint", run.lb_body(workers=ONE_WORKER))
+    )
+    run.wait_ready(endpoint_id)
+    for label, path, protocols, messages, idle in (
+        ("ws echo", "/ws", (), ("hello", b"hello"), 0),
+        ("ws subprotocol", "/ws", ("conformance.v1",), (), 0),
+        ("ws refused", "/ws?refuse=1", (), (), 0),
+        ("ws server close 4001", "/ws?close=4001", (), ("hello",), 0),
+        ("ws client close", "/ws", (), (), 0),
+        ("ws idle 90 s", "/ws", (), (), 90),
+    ):
+        result = target.lb_websocket(
+            endpoint_id, path, subprotocols=protocols, send=messages, idle_s=idle, max_s=idle + 30
+        )
+        rec.ws_step(label, result, path)
+        if idle:
+            rec.observe(
+                label,
+                {
+                    "idleSurvived": result.accepted
+                    and idle * 1000 <= result.elapsed_ms < (idle + 30) * 1000
+                    and result.closed_by == "client"
+                },
+            )
+
+
+def lb_affinity(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
+    """Settles soft and strict worker selection, including strict affinity while busy."""
+    run = _LbRun("lb_affinity", target, rec, ctx)
+    endpoint_id = _lb_endpoint_id(
+        run.lb_endpoint("create endpoint", run.lb_body(workers={"min": 2, "max": 2}))
+    )
+    run.wait_ready(endpoint_id)
+
+    def whoami(
+        affinity: str | None = None, *, timeout_s: float = 150
+    ) -> httpx.Response | TransportFailure:
+        headers = {WORKER_ID_HEADER: affinity} if affinity is not None else None
+        return target.lb_request(
+            endpoint_id, "GET", "/whoami", headers=headers, timeout_s=timeout_s
+        )
+
+    workers_seen: set[int] = set()
+    worker_ids: dict[int, str] = {}
+    header_present = False
+    for attempt in range(1, 7):
+        outcome = whoami()
+        worker = _record_whoami(run, "whoami" if attempt == 1 else f"whoami {attempt}", outcome)
+        if worker is not None:
+            workers_seen.add(worker)
+        if isinstance(outcome, httpx.Response) and (
+            worker_id := outcome.headers.get(WORKER_ID_HEADER)
+        ):
+            header_present = True
+            if worker is not None:
+                worker_ids.setdefault(worker, worker_id)
+    rec.observe(
+        "affinity", {"workersSeen": len(workers_seen), "responseHeaderPresent": header_present}
+    )
+
+    worker_one = worker_ids.get(1)
+    worker_two = worker_ids.get(2)
+    unknown = "conformance-unknown-worker"
+    if worker_one:
+        for attempt in range(1, 4):
+            label = "soft to worker 1" if attempt == 1 else f"soft to worker 1 attempt {attempt}"
+            _record_whoami(run, label, whoami(worker_one))
+    _record_whoami(run, "soft to unknown", whoami(unknown))
+    if worker_two:
+        _record_whoami(run, "strict to worker 2", whoami(f"strict {worker_two}"))
+    invalid = whoami(f"strict {unknown}")
+    _record_whoami(run, "strict to unknown", invalid)
+    run.checkpoint(
+        "strict to unknown: rejected with a 4xx",
+        isinstance(invalid, httpx.Response) and _rejected(invalid.status_code),
+    )
+
+    strict_waited_ms = None
+    if worker_one:
+        holding = Event()
+        path = "/sleep?s=20"
+
+        def hold_worker() -> httpx.Response | TransportFailure:
+            holding.set()
+            return target.lb_request(
+                endpoint_id,
+                "GET",
+                path,
+                headers={WORKER_ID_HEADER: f"strict {worker_one}"},
+                timeout_s=60,
+            )
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            hold = pool.submit(hold_worker)
+            holding.wait()
+            ctx.wait(1)
+            started = ctx.clock()
+            outcome = whoami(f"strict {worker_one}", timeout_s=60)
+            strict_waited_ms = round((ctx.clock() - started) * 1000)
+            _record_whoami(run, "strict to busy worker", outcome)
+            rec.steps[-1].request_ms = strict_waited_ms
+            held = hold.result()
+            facts = None
+            if isinstance(held, httpx.Response) and _ok(held.status_code):
+                facts = {"worker": 1 if held.headers.get(WORKER_ID_HEADER) == worker_one else None}
+            rec.lb_step("hold worker 1", held, "GET", path, facts=facts)
+    rec.observe("strict to busy worker", {"strictWaitedMs": strict_waited_ms})
+    if worker_two:
+        _record_whoami(run, "strict-resume to worker 2", whoami(f"strict-resume {worker_two}"))
+
+
 _LB_FREE = "free: workers.max 0, ~5 s wall clock"
 _LB_WARM = "LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker"
 
@@ -382,5 +648,13 @@ LB_SCENARIOS: dict[str, Scenario] = {
         Scenario("lb_health_url", "lb", lb_health_url, _LB_WARM),
         Scenario("lb_kind_mismatch", "lb", lb_kind_mismatch, _LB_WARM),
         Scenario("lb_paused", "lb", lb_paused, "free: workers.max 0, up to 30 s wall clock"),
+        Scenario("lb_cold_start", "lb", lb_cold_start, "LB cold start + 1 min health polling"),
+        Scenario(
+            "lb_bad_gateway", "lb", lb_bad_gateway, "1 CPU worker, 3 requests up to 150 s each"
+        ),
+        Scenario("lb_stream", "lb", lb_stream, "LB cold start + 30 s streaming on 1 CPU worker"),
+        Scenario("lb_payload", "lb", lb_payload, "LB cold start + 151 MiB across 5 requests"),
+        Scenario("lb_websocket", "lb", lb_websocket, "LB cold start + 90 s idle on 1 CPU worker"),
+        Scenario("lb_affinity", "lb", lb_affinity, "2 CPU workers + a 20 s busy-worker trial"),
     )
 }
