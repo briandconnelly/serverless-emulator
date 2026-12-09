@@ -50,17 +50,56 @@ runs only when you ask for it.
 
 ## Copy the pattern
 
-1. **Keep the decision separate from the call.** `decide()` turns the model's answer into a
-   routing and has no I/O, so most of the app's behavior is tested with plain pytest.
-   `route()` makes the one SDK call and maps how it ended (an answer, a failed job, a
-   timeout).
-2. **Point the SDK at the emulator in tests.** The `emulator` fixture in
-   [`test_ticket_router_emulator.py`](test_ticket_router_emulator.py) starts the emulator
-   and calls `configure_sdk()`. The app itself has no test-only code.
-3. **Script what the endpoint returns,** with `control.set_default_behavior()`: an answer,
-   a failure, or a slow job. The emulator's clock moves only when a test advances it, so a
-   timeout test takes no real time.
-4. **Check the result and the request.** `control.jobs()` shows exactly what the app sent.
+Keep the decision separate from the call. `decide()` turns the model's answer into a routing
+and has no I/O, so most of the app's behavior is tested with plain pytest. `route()` makes the
+one SDK call and maps how it ended.
+
+An integration test then points the SDK at the emulator, scripts what the worker returns, runs
+the app's real code, and checks both the result and what the app sent:
+
+```python
+import pytest
+import runpod
+from testcontainers_runpod_serverless import RunpodServerlessEmulator
+from ticket_router import Routing, route
+
+TICKET = "The dashboard shows a 500 error when I open billing settings."
+
+
+@pytest.fixture(scope="session")
+def emulator():
+    with RunpodServerlessEmulator() as emulator:
+        emulator.configure_sdk()  # point the runpod SDK at the emulator
+        yield emulator
+
+
+def test_confident_answer_routes_to_queue(emulator):
+    # Create an endpoint, as you would on Runpod.
+    template = runpod.create_template(
+        name="router-template", image_name="example/router:1", is_serverless=True
+    )
+    endpoint = runpod.create_endpoint(
+        name="router", template_id=template["id"], gpu_ids="AMPERE_16"
+    )
+
+    # Script what the worker returns for the next job.
+    answer = {"type": "choice", "choice": "technical", "probabilities": {"technical": 0.93}}
+    emulator.control.set_default_behavior(
+        endpoint["id"], {"outcome": "COMPLETED", "output": {"answers": {"route": answer}}}
+    )
+
+    # Run the app's real code: the SDK makes real HTTP calls to the emulator.
+    assert route(TICKET, endpoint["id"]) == Routing("technical", "confident", 0.93)
+
+    # Check what the app sent.
+    (job,) = emulator.control.jobs(endpoint["id"])
+    assert job["request"]["input"]["state"] == TICKET
+```
+
+The app itself has no test-only code. Scripted behaviors can also fail a job or make it slow;
+the emulator's clock moves only when a test advances it, so a timeout test takes no real time.
+[`test_ticket_router_emulator.py`](test_ticket_router_emulator.py) has those cases, and a
+fixture that also restores the SDK's settings afterward.
 
 ## Optional: run it on Runpod
 
