@@ -376,7 +376,11 @@ def lb_health_url(target: Target, rec: Recorder, ctx: ScenarioContext) -> None:
         facts: dict[str, object] = {"ready": ready}
         if ready:
             health = _request_urls(endpoint).get("health")
-            path = urlsplit(health).path if isinstance(health, str) else ""
+            if isinstance(health, str):
+                base = target.lb_base(endpoint_id)
+                path = health[len(base) :] if health.startswith(base) else urlsplit(health).path
+            else:
+                path = ""
             status, body = run.lb(f"get health url {trial}", endpoint_id, "GET", path or "/")
             facts |= {"status": status, "healthAnsweredByWorker": body == {"status": "healthy"}}
         rec.observe(f"health {trial}", facts)

@@ -5,19 +5,37 @@ import re
 import socket
 import threading
 import time
+from typing import cast
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from starlette.types import ASGIApp
 from starlette.websockets import WebSocketDisconnect
 
-from conformance.lb_handler.__main__ import serve
+from conformance.lb_handler.__main__ import build_servers, serve
 from conformance.lb_handler.app import WORKER_MARKER, create_app
 
 
 @pytest.fixture
 def client() -> TestClient:
     return TestClient(create_app())
+
+
+def test_time_scale_scales_sleeps_and_init_seconds() -> None:
+    server = build_servers(
+        {"PORT": "8000", "TIME_SCALE": "0.01", "INIT_SECONDS": "20"},
+        host="127.0.0.1",
+    )[0]
+    with TestClient(cast(ASGIApp, server.config.app)) as scaled:
+        assert scaled.get("/ping").status_code == 204  # INIT_SECONDS 20 -> 0.2 s
+        started = time.monotonic()
+        response = scaled.get("/sleep?s=1")
+        assert response.status_code == 200
+        assert response.json() == {"slept": 1.0}
+        assert time.monotonic() - started < 0.5
+        time.sleep(0.25)
+        assert scaled.get("/ping").status_code == 200
 
 
 def test_ping_is_204_until_init_then_200() -> None:

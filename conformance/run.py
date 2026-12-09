@@ -295,7 +295,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     lb_selected = any(s.surface == "lb" for s in selected)
     if args.target == "emulator" and lb_selected:
-        print("error: load-balanced scenarios replay from Plan 7", file=sys.stderr)
+        print(
+            "error: load-balanced scenarios replay offline (tests/conformance/test_fixtures.py)",
+            file=sys.stderr,
+        )
         return 2
     lb_handler_image = os.environ.get("CONFORMANCE_LB_HANDLER_IMAGE")
     if args.target == "real" and lb_selected and not lb_handler_image:

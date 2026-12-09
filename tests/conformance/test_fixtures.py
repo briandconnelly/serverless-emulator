@@ -17,8 +17,16 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from conformance.compare import ClockedTarget, compare, compare_jobs, replay, replay_jobs
+from conformance.compare import (
+    ClockedTarget,
+    compare,
+    compare_jobs,
+    compare_lb,
+    replay,
+    replay_jobs,
+)
 from conformance.handler_behaviors import HandlerBehaviors
+from conformance.lb_replay import replay_lb
 from conformance.run import ALL_SCENARIOS, FIXTURES_DIR
 from conformance.targets import EmulatorTarget
 from serverless_emulator.app import EmulatorState, create_api_app
@@ -48,6 +56,24 @@ JOB_FIXTURES = {
 LB_FIXTURES = {
     name: fixture for name, fixture in ALL_FIXTURES.items() if ALL_SCENARIOS[name].surface == "lb"
 }
+LB_REPLAYED = (
+    "lb_crud",
+    "lb_paused",
+    "lb_requests",
+    "lb_health_url",
+    "lb_kind_mismatch",
+    "lb_cold_start",
+    "lb_bad_gateway",
+    "lb_stream",
+    "lb_payload",
+    "lb_no_workers",
+    "lb_processing_timeout",
+)
+# WebSockets and affinity replay in Plan 8.
+LB_PLAN_8 = frozenset({"lb_websocket", "lb_affinity", "lb_affinity_timeout"})
+# LB steps removed from both sides before comparing; each needs a reason and a gap in
+# docs/design-load-balanced.md, like JOB_STEP_EXEMPT. None so far.
+LB_STEP_EXEMPT: frozenset[str] = frozenset()
 
 # Job steps removed from both sides before comparing, each a known gap in docs/design.md.
 JOB_STEP_EXEMPT = frozenset(
@@ -73,13 +99,27 @@ JOB_STEP_EXEMPT = frozenset(
 
 
 def _without_exempt_steps(name: str, fixture: dict) -> dict:
-    exempt = {ref.partition(":")[2] for ref in JOB_STEP_EXEMPT if ref.startswith(f"{name}:")}
+    exempt = {
+        ref.partition(":")[2]
+        for ref in JOB_STEP_EXEMPT | LB_STEP_EXEMPT
+        if ref.startswith(f"{name}:")
+    }
     return {**fixture, "steps": [s for s in fixture["steps"] if s["label"] not in exempt]}
 
 
 @cache
 def _differences(name: str) -> tuple[str, ...]:
     """Replay scenario `name` on a fresh emulator and compare it with its fixture."""
+    if name in LB_FIXTURES:
+        result = replay_lb(name, _spec())
+        assert result.error is None, f"{name}: {result.error}"
+        assert result.fixture is not None
+        return tuple(
+            compare_lb(
+                _without_exempt_steps(name, LB_FIXTURES[name]),
+                _without_exempt_steps(name, result.fixture),
+            )
+        )
     if name in JOB_FIXTURES:
         result = replay_jobs(name, _spec())
         assert result.error is None, f"{name}: {result.error}"
@@ -146,28 +186,43 @@ def test_job_fixtures_match_emulator(name: str) -> None:
     assert list(_differences(name)) == []
 
 
+def test_lb_replay_covers_every_fixture_except_plan_8() -> None:
+    assert set(LB_REPLAYED).isdisjoint(LB_PLAN_8)
+    assert set(LB_FIXTURES) == set(LB_REPLAYED) | LB_PLAN_8
+
+
+@pytest.mark.parametrize("name", LB_REPLAYED)
+def test_lb_fixtures_match_emulator(name: str) -> None:
+    assert list(_differences(name)) == []
+
+
 def test_exemptions_are_live() -> None:
-    for ref in JOB_STEP_EXEMPT:
-        scenario, sep, label = ref.partition(":")
-        assert sep and scenario in JOB_FIXTURES, ref
-        assert label in [step["label"] for step in JOB_FIXTURES[scenario]["steps"]], ref
+    for exempt, fixtures in ((JOB_STEP_EXEMPT, JOB_FIXTURES), (LB_STEP_EXEMPT, LB_FIXTURES)):
+        for ref in exempt:
+            scenario, sep, label = ref.partition(":")
+            assert sep and scenario in fixtures, ref
+            assert label in [step["label"] for step in fixtures[scenario]["steps"]], ref
 
 
 def test_supported_features_have_fixture_steps() -> None:
     fixtures = {**MANAGEMENT_FIXTURES, **JOB_FIXTURES, **LB_FIXTURES}
     supported = [f for f in FEATURES if f.status is Status.SUPPORTED]
-    assert {f.surface for f in supported} == {"management", "jobs"}
+    surfaces = {f.surface for f in supported}
+    assert {"management", "jobs"} <= surfaces <= {"management", "jobs", "lb"}
     for feature in supported:
         assert feature.fixture_steps, f"{feature.id} has no fixture_steps"
         for ref in feature.fixture_steps:
             scenario, sep, label = ref.partition(":")
             assert sep and scenario in fixtures, f"{feature.id}: no fixture for {ref!r}"
-            assert ref not in JOB_STEP_EXEMPT, f"{feature.id}: {ref!r} is not compared"
+            assert ref not in JOB_STEP_EXEMPT | LB_STEP_EXEMPT, (
+                f"{feature.id}: {ref!r} is not compared"
+            )
             labels = [step["label"] for step in fixtures[scenario]["steps"]]
             assert label in labels, f"{feature.id}: {ref!r} is not a fixture step"
-            # Task 7 (LB replay) removes this skip; LB fixtures only prove step existence now.
-            if ALL_SCENARIOS[scenario].surface != "lb":
-                assert _differences(scenario) == (), f"{feature.id}: {scenario} does not replay"
+            assert scenario not in LB_PLAN_8, (
+                f"{feature.id}: supported feature cites unreplayable {ref!r}"
+            )
+            assert _differences(scenario) == (), f"{feature.id}: {scenario} does not replay"
 
 
 # --- timeout and ttl probes (Task 11) ---------------------------------------------------
