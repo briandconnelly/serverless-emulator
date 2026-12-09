@@ -33,6 +33,18 @@ _HOP_BY_HOP = frozenset(
 )
 
 
+def raw_path(scope: Scope) -> bytes:
+    """The request path as sent, percent-encoding preserved and without the query."""
+    path = scope.get("raw_path")
+    return path if isinstance(path, bytes) else scope["path"].encode()
+
+
+def worker_path(scope: Scope, endpoint_id: str) -> bytes:
+    """The request path a worker sees: the path after `/_lb/v1/<endpoint id>`, `/` if empty."""
+    prefix = f"{LB_PREFIX}/{endpoint_id}".encode()
+    return raw_path(scope)[len(prefix) :] or b"/"
+
+
 def render_ending(ending: Ending) -> Response:
     """Render a platform ending; processing timeouts use the probed HTML response."""
     if ending.status == 504:
@@ -129,11 +141,7 @@ class Relay:
             try:
                 try:
                     client = self._get_client()
-                    raw_path = scope.get("raw_path")
-                    if not isinstance(raw_path, bytes):
-                        raw_path = scope["path"].encode()
-                    prefix = f"{LB_PREFIX}/{worker.endpoint_id}".encode()
-                    target = raw_path[len(prefix) :] or b"/"
+                    target = worker_path(scope, worker.endpoint_id)
                     query = scope["query_string"]
                     if query:
                         target += b"?" + query

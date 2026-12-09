@@ -18,7 +18,7 @@ from serverless_emulator.lb import dispatch
 from serverless_emulator.lb.behaviors import LbBehavior
 from serverless_emulator.lb.dispatch import Ending, Lease
 from serverless_emulator.lb.log import RequestEntry, RequestOutcome, auth_scheme, ending_outcome
-from serverless_emulator.lb.relay import render_ending
+from serverless_emulator.lb.relay import raw_path, render_ending, worker_path
 
 if TYPE_CHECKING:
     from serverless_emulator.app import EmulatorState
@@ -43,13 +43,11 @@ def _scripted_response(behavior: LbBehavior) -> Response:
 
 
 def _endpoint_id(scope: Scope) -> str:
-    raw_path = scope.get("raw_path")
-    if not isinstance(raw_path, bytes):
-        raw_path = scope["path"].encode()
+    path = raw_path(scope)
     prefix = LB_PREFIX.encode() + b"/"
-    if not raw_path.startswith(prefix):
+    if not path.startswith(prefix):
         return ""
-    remainder = raw_path[len(prefix) :]
+    remainder = path[len(prefix) :]
     return remainder.split(b"/", 1)[0].split(b"?", 1)[0].decode("latin-1")
 
 
@@ -115,11 +113,7 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
             ),
             None,
         )
-        raw_path = scope.get("raw_path")
-        if not isinstance(raw_path, bytes):
-            raw_path = scope["path"].encode()
-        prefix = f"{LB_PREFIX}/{endpoint_id}".encode()
-        path = (raw_path[len(prefix) :] or b"/").decode("latin-1")
+        path = worker_path(scope, endpoint_id).decode("latin-1")
         query_names = [
             name
             for name, _ in parse_qsl(
