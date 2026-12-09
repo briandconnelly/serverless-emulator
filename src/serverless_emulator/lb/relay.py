@@ -171,7 +171,7 @@ class Relay:
                     response = await client.send(request, stream=True)
                     headers_arrived = True
                     if timer_id is not None:
-                        scheduler.cancel_call(timer_id)
+                        platform.disarm_deadline(timer_id)
                     response_headers = _without_hop_by_hop(list(response.headers.raw))
                     response_headers.append((b"x-runpod-worker-id", worker.worker_id.encode()))
                     await send(
@@ -221,7 +221,9 @@ class Relay:
             # Scheduler callbacks run under its lock on another thread: only schedule.
             cancel_from_thread(PROCESSING_TIMEOUT)
 
-        timer_id = scheduler.call_at(scheduler.now_ms() + timings.processing_timeout_ms, on_timeout)
+        timer_id = platform.arm_deadline(
+            worker.endpoint_id, scheduler.now_ms() + timings.processing_timeout_ms, on_timeout
+        )
         tracked = platform.track(lease, cancel_from_thread)
         try:
             if isinstance(tracked, Ending):
@@ -253,8 +255,7 @@ class Relay:
                 return ending_outcome(reason)
             return "completed"
         finally:
-            if timer_id is not None:
-                scheduler.cancel_call(timer_id)
+            platform.disarm_deadline(timer_id)
             if isinstance(tracked, int):
                 platform.untrack(tracked)
             if not upstream_task.done():

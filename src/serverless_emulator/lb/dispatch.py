@@ -82,6 +82,8 @@ class LbPlatform:
         self._scripted_waiters: dict[str, set[int]] = {}
         self._track_ids = itertools.count(1)
         self._tracked: dict[int, tuple[str, Callable[[Ending], None]]] = {}
+        # Armed processing deadlines of relayed requests, by scheduler timer id.
+        self._deadlines: dict[int, str] = {}
         self._shut_down = False
 
     # --- workers --------------------------------------------------------------------
@@ -257,9 +259,9 @@ class LbPlatform:
             self._dispatch(leased_worker.endpoint_id)
 
     def pending(self) -> int:
-        """Requests waiting for a worker or for a scripted delay to end."""
+        """Requests waiting for a worker or a scripted delay, or relayed and awaiting headers."""
         with self._scheduler.lock:
-            return len(self._waiters)
+            return len(self._waiters) + len(self._deadlines)
 
     def log_request(self, entry: RequestEntry) -> None:
         """Log a request only while its endpoint still exists."""
@@ -405,6 +407,32 @@ class LbPlatform:
         for _, cancel in selected:
             cancel(ending)
 
+    def arm_deadline(self, endpoint_id: str, due_ms: int, on_timeout: Callable[[int], None]) -> int:
+        """Arm a relayed request's processing deadline; it counts as pending until disarmed.
+
+        `on_timeout` runs under the scheduler lock, after the deadline is disarmed.
+        """
+        with self._scheduler.lock:
+
+            def fire(fired_ms: int) -> None:
+                self._deadlines.pop(timer_id, None)
+                on_timeout(fired_ms)
+
+            timer_id = self._scheduler.call_at(due_ms, fire)
+            self._deadlines[timer_id] = endpoint_id
+            return timer_id
+
+    def disarm_deadline(self, timer_id: int) -> None:
+        """Cancel a processing deadline. Idempotent: a fired or unknown id is ignored."""
+        with self._scheduler.lock:
+            self._deadlines.pop(timer_id, None)
+            self._scheduler.cancel_call(timer_id)
+
+    def _disarm_deadlines(self, endpoint_id: str | None = None) -> None:
+        for timer_id, armed_endpoint in list(self._deadlines.items()):
+            if endpoint_id is None or armed_endpoint == endpoint_id:
+                self.disarm_deadline(timer_id)
+
     # --- endpoint and emulator lifecycle --------------------------------------------
 
     def endpoint_changed(self, endpoint_id: str) -> None:
@@ -431,6 +459,7 @@ class LbPlatform:
                 if detached is not None:
                     self._send(detached.loop, detached.future, ENDPOINT_GONE)
         self._cancel_tracked(ENDPOINT_GONE, endpoint_id)
+        self._disarm_deadlines(endpoint_id)
         self.workers.pop(endpoint_id, None)
         self._behaviors.forget_endpoint(endpoint_id)
         self.request_log.forget(endpoint_id)
@@ -453,3 +482,4 @@ class LbPlatform:
             if waiter is not None:
                 self._send(waiter.loop, waiter.future, ending)
         self._cancel_tracked(ending)
+        self._disarm_deadlines()
