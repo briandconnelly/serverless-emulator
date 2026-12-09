@@ -33,10 +33,9 @@ POLL_S = 0.2
 EndpointType = Literal["QUEUE", "LOAD_BALANCER"]
 
 OLD_IMAGE_HINT = (
-    "This emulator image does not support deploy_endpoint (it has no "
-    "/_emulator/v1/endpoints/{id}/workers route). Build the image from this repository "
-    "(`docker build -t serverless-emulator:dev .`) and pass it as `image=` or set "
-    "SERVERLESS_EMULATOR_IMAGE."
+    "This emulator image is too old for deploy_endpoint. Build the image from this "
+    "repository (`docker build -t serverless-emulator:dev .`) and pass it as `image=` or "
+    "set SERVERLESS_EMULATOR_IMAGE."
 )
 
 
@@ -46,6 +45,7 @@ class ManagementError(Exception):
     def __init__(self, status: int, body: str) -> None:
         super().__init__(f"management API returned {status}: {body}")
         self.status = status
+        self.body = body
 
 
 @dataclass(frozen=True)
@@ -105,13 +105,13 @@ def lb_worker_env(
 
 
 def lb_urls(worker_id: str, env: Mapping[str, str]) -> tuple[str, str | None]:
-    """The worker URL and, when it isn't the emulator's default `<url>/ping`, the health
-    URL: `HEALTH_CHECK_PATH` on `PORT_HEALTH`."""
+    """The worker URL, and the health URL when `PORT_HEALTH` differs from `PORT` (else
+    `None`, leaving the emulator's default `<url>/ping`). Health is `/ping` whatever
+    `HEALTH_CHECK_PATH` says, as probed on Runpod."""
     url = f"http://{worker_id}:{env['PORT']}"
-    path = env.get("HEALTH_CHECK_PATH", "/ping")
-    path = path if path.startswith("/") else f"/{path}"
-    health = f"http://{worker_id}:{env['PORT_HEALTH']}{path}"
-    return url, None if health == f"{url}/ping" else health
+    if env["PORT_HEALTH"] == env["PORT"]:
+        return url, None
+    return url, f"http://{worker_id}:{env['PORT_HEALTH']}/ping"
 
 
 def gpu_kwargs(docker_info: Mapping[str, Any]) -> dict[str, Any]:
@@ -146,8 +146,17 @@ def cleanup(steps: Sequence[Callable[[], None]], original: BaseException | None)
                 original.add_note(f"Cleanup also failed: {exc!r}")
 
 
-def _new_container(image: str) -> DockerContainer:
-    return DockerContainer(image)
+def check_volumes(volumes: Sequence[tuple[str, str, str]]) -> None:
+    """Testcontainers keys mounts by source, so a repeated source would silently drop all
+    but its last target."""
+    sources = [source for source, _, _ in volumes]
+    repeated = sorted({source for source in sources if sources.count(source) > 1})
+    if repeated:
+        raise ValueError(f"Each volume source may be mounted once; repeated: {repeated}")
+
+
+def _new_container(image: str, docker_client_kw: dict[str, Any] | None) -> DockerContainer:
+    return DockerContainer(image, docker_client_kw=docker_client_kw)
 
 
 class Deployment:
@@ -165,17 +174,18 @@ class Deployment:
         ready_timeout: float,
     ) -> None:
         self._emulator = emulator
+        self._id: str = endpoint["id"]
         self._endpoint = endpoint
         self._settings = settings
         self._ready_timeout = ready_timeout
-        self._worker_ids = worker_ids(endpoint["id"], settings.workers)
+        self._worker_ids = worker_ids(self._id, settings.workers)
         self._containers: dict[str, DockerContainer] = {}
         self._done: set[str] = set()
         self._deleted = False
 
     @property
     def id(self) -> str:
-        return self._endpoint["id"]
+        return self._id
 
     @property
     def type(self) -> EndpointType:
@@ -183,8 +193,8 @@ class Deployment:
 
     @property
     def endpoint(self) -> dict[str, Any]:
-        """The endpoint resource the create call returned."""
-        return self._endpoint
+        """The endpoint resource the create call returned (a copy)."""
+        return dict(self._endpoint)
 
     @property
     def url(self) -> str:
@@ -228,7 +238,9 @@ class Deployment:
                 time.sleep(min(POLL_S, remaining))
 
     def _lb_ready(self, worker_id: str, deadline: float) -> bool:
-        remaining = max(0.1, deadline - time.monotonic())
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
         try:
             worker = self._emulator.control.check_lb_worker(self.id, worker_id, timeout=remaining)
         except httpx.TimeoutException:
@@ -310,7 +322,7 @@ class Deployment:
         volumes: Sequence[tuple[str, str, str]],
         device_kwargs: Mapping[str, Any],
     ) -> None:
-        container = _new_container(self._settings.image)
+        container = _new_container(self._settings.image, self._emulator.docker_client_kw)
         # Tracked before start(), which can create the container and then fail.
         self._containers[worker_id] = container
         container.with_network(self._emulator.network).with_network_aliases(worker_id)
@@ -377,6 +389,9 @@ def create_endpoint(emulator: "RunpodServerlessEmulator", body: Mapping[str, Any
         headers={"Authorization": f"Bearer {emulator.api_key}"},
         timeout=10.0,
     )
+    if response.status_code == 501 and body.get("type") == "LOAD_BALANCER":
+        # Images before load-balanced support answer 501 `emulator_unsupported`.
+        raise RuntimeError(OLD_IMAGE_HINT) from ManagementError(501, response.text)
     if response.status_code != 201:
         raise ManagementError(response.status_code, response.text)
     return cast(dict, response.json())

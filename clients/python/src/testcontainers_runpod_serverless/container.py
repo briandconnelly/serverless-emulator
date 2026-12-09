@@ -67,6 +67,7 @@ class RunpodServerlessEmulator(DockerContainer):
         if control_token == "":
             raise ValueError("control_token must not be empty; pass None to generate one")
         super().__init__(image or os.environ.get(IMAGE_ENV) or DEFAULT_IMAGE, **kwargs)
+        self.docker_client_kw: dict[str, Any] | None = kwargs.get("docker_client_kw")
         self._api_key = api_key
         self._control_token = control_token or secrets.token_urlsafe(16)
         self._control: EmulatorControl | None = None
@@ -150,6 +151,7 @@ class RunpodServerlessEmulator(DockerContainer):
         """
         from testcontainers_runpod_serverless.deploy import (
             Deployment,
+            check_volumes,
             cleanup,
             create_endpoint,
             delete_endpoint,
@@ -157,6 +159,7 @@ class RunpodServerlessEmulator(DockerContainer):
             launch_settings,
         )
 
+        check_volumes(volumes)
         device_kwargs = gpu_kwargs(self.get_docker_client().client.info()) if gpu else {}
         endpoint = create_endpoint(self, body)
         try:
@@ -175,7 +178,7 @@ class RunpodServerlessEmulator(DockerContainer):
 
     def start(self) -> "RunpodServerlessEmulator":
         if self._network is None:
-            self._owned_network = Network().create()
+            self._owned_network = Network(docker_client_kw=self.docker_client_kw).create()
             self._network = self._owned_network
         if not self._network_aliases:
             self._network_aliases = [EMULATOR_ALIAS]
@@ -193,7 +196,6 @@ class RunpodServerlessEmulator(DockerContainer):
                 deployment.delete()
             except Exception as exc:
                 logger.warning("Deleting deployment %s failed: %r", deployment.id, exc)
-        self._deployments.clear()
         self._release(None, force=force, delete_volume=delete_volume)
 
     def _release(

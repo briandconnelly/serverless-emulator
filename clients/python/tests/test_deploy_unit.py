@@ -69,9 +69,11 @@ def test_lb_env_and_urls() -> None:
     split = lb_worker_env({"PORT": "8000", "PORT_HEALTH": "8001"}, "ep1-w0", "ep1")
     assert lb_urls("ep1-w0", split) == ("http://ep1-w0:8000", "http://ep1-w0:8001/ping")
 
-    # The ports default independently, and a custom health path is honored.
+    # The ports default independently. Runpod polls /ping whatever HEALTH_CHECK_PATH says.
     only_port = lb_worker_env({"PORT": "8000", "HEALTH_CHECK_PATH": "health"}, "w", "ep1")
-    assert lb_urls("w", only_port) == ("http://w:8000", "http://w:80/health")
+    assert lb_urls("w", only_port) == ("http://w:8000", "http://w:80/ping")
+    custom = lb_worker_env({"HEALTH_CHECK_PATH": "/healthz"}, "w", "ep1")
+    assert lb_urls("w", custom) == ("http://w:80", None)
 
 
 def test_gpu_kwargs_with_and_without_nvidia() -> None:
@@ -190,6 +192,7 @@ class FakeEmulator:
     jobs_url = "http://emu.invalid/v2"
     internal_api_origin = "http://serverless-emulator:8000"
     network = object()
+    docker_client_kw = None
 
     def __init__(self, control: FakeControl) -> None:
         self.control = control
@@ -211,7 +214,7 @@ class FakeEmulator:
 def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {"built": [], "deleted": [], "fail_at": None, "resource": RESOURCE}
 
-    def new_container(image: str) -> FakeContainer:
+    def new_container(image: str, docker_client_kw: object) -> FakeContainer:
         container = FakeContainer(image, fail_start=len(state["built"]) == state["fail_at"])
         state["built"].append(container)
         return container
@@ -298,3 +301,33 @@ def test_wait_ready_with_no_workers_returns_at_once(fakes: dict[str, Any]) -> No
     deployment = run_deploy(FakeEmulator(FakeControl()), wait=True, ready_timeout=0)
     assert deployment.worker_ids == []
     deployment.wait_ready(timeout=0)
+
+
+def test_endpoint_id_survives_caller_edits(fakes: dict[str, Any]) -> None:
+    deployment = run_deploy(FakeEmulator(FakeControl()), wait=False)
+    deployment.endpoint["id"] = "other"
+    assert deployment.id == "ep1"
+    deployment.delete()
+    assert fakes["deleted"] == ["ep1"]
+
+
+def test_repeated_volume_source_rejected_before_create(fakes: dict[str, Any]) -> None:
+    volumes = [("models", "/models", "rw"), ("models", "/cache", "rw")]
+    with pytest.raises(ValueError, match="models"):
+        run_deploy(FakeEmulator(FakeControl()), volumes=volumes)
+    assert fakes["built"] == []
+    assert fakes["deleted"] == []
+
+
+def test_old_image_lb_create_gets_the_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    unsupported = {"title": "Not Implemented", "status": 501, "code": "emulator_unsupported"}
+    monkeypatch.setattr(
+        httpx, "post", lambda *args, **kwargs: httpx.Response(501, json=unsupported)
+    )
+    emulator = cast(Any, FakeEmulator(FakeControl()))
+    with pytest.raises(RuntimeError, match="SERVERLESS_EMULATOR_IMAGE"):
+        deploy.create_endpoint(emulator, {**RESOURCE, "type": "LOAD_BALANCER"})
+    with pytest.raises(deploy.ManagementError):
+        deploy.create_endpoint(emulator, RESOURCE)
