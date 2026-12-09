@@ -1,5 +1,6 @@
 """`RunpodServerlessEmulator`: the emulator image as a Testcontainers container."""
 
+import logging
 import os
 import secrets
 import time
@@ -8,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 from testcontainers.core.container import DockerContainer
+from testcontainers.core.network import Network
 
 from testcontainers_runpod_serverless.control import TOKEN_HEADER, V1, EmulatorControl
 
@@ -17,6 +19,10 @@ IMAGE_ENV = "SERVERLESS_EMULATOR_IMAGE"
 API_PORT = 8000
 CONTROL_PORT = 8001
 READY_TIMEOUT_S = 30.0
+EMULATOR_ALIAS = "serverless-emulator"
+"""The emulator's alias on its Docker network, unless the caller sets their own."""
+
+logger = logging.getLogger(__name__)
 
 
 def worker_env(api_origin: str, endpoint_id: str, api_key: str) -> dict[str, str]:
@@ -60,6 +66,7 @@ class RunpodServerlessEmulator(DockerContainer):
         self._api_key = api_key
         self._control_token = control_token or secrets.token_urlsafe(16)
         self._control: EmulatorControl | None = None
+        self._owned_network: Network | None = None
         loopback_only: dict[str, Any] = {f"{CONTROL_PORT}/tcp": ("127.0.0.1", None)}
         self.ports[f"{API_PORT}/tcp"] = None
         self.ports.update(loopback_only)
@@ -94,6 +101,19 @@ class RunpodServerlessEmulator(DockerContainer):
             self._control = EmulatorControl(self.control_url, self._control_token)
         return self._control
 
+    @property
+    def network(self) -> Network:
+        """The Docker network the emulator is on: the caller's, or one it created."""
+        if self._network is None:
+            raise RuntimeError("The emulator has no network until start()")
+        return self._network
+
+    @property
+    def internal_api_origin(self) -> str:
+        """The API origin as seen from another container on `network`."""
+        aliases = self._network_aliases or [EMULATOR_ALIAS]
+        return f"http://{aliases[0]}:{API_PORT}"
+
     def worker_env(self, endpoint_id: str, api_origin: str | None = None) -> dict[str, str]:
         """Return the environment variables for a Runpod SDK worker on this endpoint.
 
@@ -106,15 +126,54 @@ class RunpodServerlessEmulator(DockerContainer):
         return worker_env(origin, endpoint_id, self.api_key)
 
     def start(self) -> "RunpodServerlessEmulator":
-        super().start()
-        self._wait_until_ready()
+        if self._network is None:
+            self._owned_network = Network().create()
+            self._network = self._owned_network
+        if not self._network_aliases:
+            self._network_aliases = [EMULATOR_ALIAS]
+        try:
+            super().start()
+            self._wait_until_ready()
+        except BaseException as exc:
+            self._release(exc)
+            raise
         return self
 
     def stop(self, force: bool = True, delete_volume: bool = True) -> None:
+        self._release(None, force=force, delete_volume=delete_volume)
+
+    def _release(
+        self,
+        original: BaseException | None,
+        *,
+        force: bool = True,
+        delete_volume: bool = True,
+    ) -> None:
+        """Remove the container, then an owned network. Every step runs; with `original`,
+        a cleanup error is logged and attached to it as a note instead of raised."""
         if self._control is not None:
             self._control.close()
             self._control = None
-        super().stop(force=force, delete_volume=delete_volume)
+        errors: list[BaseException] = []
+        try:
+            super().stop(force=force, delete_volume=delete_volume)
+        except Exception as exc:
+            errors.append(exc)
+        self._container = None
+        if self._owned_network is not None:
+            network, self._owned_network = self._owned_network, None
+            self._network = None
+            try:
+                network.remove()
+            except Exception as exc:
+                errors.append(exc)
+        if not errors:
+            return
+        if original is None:
+            raise errors[0]
+        for error in errors:
+            logger.warning("Cleanup after a failed start failed: %r", error)
+            original.add_note(f"Cleanup also failed: {error!r}")
 
     def _wait_until_ready(self) -> None:
         url = f"{self.control_url}{V1}/health"
