@@ -71,6 +71,9 @@ class EmulatorControl:
     def jobs(self, endpoint_id: str) -> list[dict]:
         return self._call("GET", f"/endpoints/{endpoint_id}/jobs").json()["jobs"]
 
+    def workers(self, endpoint_id: str) -> list[dict]:
+        return self._call("GET", f"/endpoints/{endpoint_id}/workers").json()["workers"]
+
     def register_lb_worker(
         self,
         endpoint_id: str,
