@@ -17,7 +17,8 @@ class LbBehavior(BaseModel):
 
     worker: Literal["scripted", "external"] = "scripted"
     delayMs: StrictNonNegativeInt = 0
-    status: Annotated[StrictInt, Field(ge=100, le=599)] = 200
+    # A 1xx is interim and cannot be the only response, so only final statuses are allowed.
+    status: Annotated[StrictInt, Field(ge=200, le=599)] = 200
     headers: dict[str, str] = {}
     body: JsonValue = None
     workerId: str = "scripted"

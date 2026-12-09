@@ -44,12 +44,12 @@ def test_external_behavior_rejects_scripted_fields(rig: Rig, field: str, value: 
     assert_problem(response, 422)
 
 
-@pytest.mark.parametrize("status", [99, 600, True, 200.0])
+@pytest.mark.parametrize("status", [99, 100, 101, 199, 600, True, 200.0])
 def test_status_range_and_type(rig: Rig, status: object) -> None:
     assert_problem(rig.control.put(behavior_url(rig), json={"status": status}), 422)
 
 
-@pytest.mark.parametrize("status", [100, 599])
+@pytest.mark.parametrize("status", [200, 599])
 def test_status_bounds_are_accepted(rig: Rig, status: int) -> None:
     response = rig.control.put(behavior_url(rig), json={"status": status})
     assert response.status_code == 200, response.text

@@ -270,6 +270,7 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
  "headers": {"content-type": "application/json"}, "body": {"ok": true}, "workerId": "scripted"}
 ```
 
+- `status` is a final status, 200–599 (a 1xx cannot be the only response).
 - `body` is JSON (sent as JSON) or a string (sent as is); `workerId` is what the response's
   `X-Runpod-Worker-Id` reports. `{"worker": "external"}` routes to registered workers.
   Validation is the QB behaviors' (422 for unknown fields or conflicts).
