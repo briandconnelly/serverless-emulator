@@ -21,10 +21,10 @@ from serverless_emulator.lb.dispatch import (
 from serverless_emulator.lb.log import RequestOutcome, ending_outcome
 from serverless_emulator.lb.relay import (
     _without_hop_by_hop,
+    forwarded_request,
     html_error,
     render_ending,
     stop_task,
-    worker_path,
 )
 
 if TYPE_CHECKING:
@@ -61,42 +61,27 @@ async def deny(scope: Scope, send: Send, response: Response) -> tuple[int, int]:
     return 403, 0
 
 
-def _upstream_uri(scope: Scope, worker_url: str, endpoint_id: str) -> str:
-    """The worker origin with a WebSocket scheme, plus the raw worker path and query."""
+def _upstream_request(
+    scope: Scope, worker_url: str, endpoint_id: str
+) -> tuple[str, list[tuple[str, str]]]:
+    """The worker URI (origin with a WebSocket scheme, raw path and query) and the headers
+    to forward. Every client `sec-websocket-*` header is dropped: the upstream client
+    writes its own."""
     scheme, _, rest = worker_url.partition("://")
-    target = worker_path(scope, endpoint_id).decode("latin-1")
-    query = scope["query_string"].decode("latin-1")
-    if query:
-        target += f"?{query}"
-    return f"{'wss' if scheme == 'https' else 'ws'}://{rest}{target}"
-
-
-def _upstream_headers(scope: Scope) -> list[tuple[str, str]]:
-    """The client's handshake headers for the worker: hop-by-hop, `authorization`, `host`
-    and every `sec-websocket-*` removed (the upstream client writes its own), plus the
-    three `x-forwarded-*`."""
-    original = list(scope["headers"])
-    pairs = [
-        (key.decode("latin-1"), value.decode("latin-1"))
-        for key, value in _without_hop_by_hop(original)
-        if key.lower() not in (b"authorization", b"host")
-        and not key.lower().startswith(b"sec-websocket-")
-    ]
-    client_address = scope.get("client")
-    if client_address:
-        pairs.append(("x-forwarded-for", client_address[0]))
-    host = next((value for key, value in original if key.lower() == b"host"), None)
-    if host is not None:
-        pairs.append(("x-forwarded-host", host.decode("latin-1")))
     # Assumed: the HTTP scheme the upgrade arrived on, as the HTTP relay sends.
-    pairs.append(("x-forwarded-proto", "https" if scope["scheme"] == "wss" else "http"))
-    return pairs
+    proto = "https" if scope["scheme"] == "wss" else "http"
+    target, pairs = forwarded_request(
+        scope, endpoint_id, proto, drop=lambda name: name.startswith(b"sec-websocket-")
+    )
+    uri = f"{'wss' if scheme == 'https' else 'ws'}://{rest}{target.decode('latin-1')}"
+    return uri, [(key.decode("latin-1"), value.decode("latin-1")) for key, value in pairs]
 
 
 async def _open_upstream(scope: Scope, worker_url: str, endpoint_id: str) -> ClientConnection:
+    uri, headers = _upstream_request(scope, worker_url, endpoint_id)
     opening = connect(
-        _upstream_uri(scope, worker_url, endpoint_id),
-        additional_headers=_upstream_headers(scope),
+        uri,
+        additional_headers=headers,
         subprotocols=scope.get("subprotocols") or None,
         proxy=None,
         open_timeout=None,
