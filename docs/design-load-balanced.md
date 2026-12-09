@@ -1,8 +1,7 @@
 # Runpod Serverless emulator: load-balanced endpoints
 
-Date: 2026-12-08. Status: Plan 7 (management, HTTP ingress and relay, the request log)
-and Plan 8's WebSocket relay and worker affinity shipped; the Testcontainers helpers and
-the LB example (the rest of Plan 8) are not built. Extends `docs/design.md`; where the two disagree about load-balanced (LB)
+Date: 2026-12-08. Status: Plans 7 and 8 shipped (management, HTTP ingress and relay, the request log, the
+WebSocket relay, worker affinity, the Testcontainers helpers and the LB example). Extends `docs/design.md`; where the two disagree about load-balanced (LB)
 endpoints, this document wins until its content is folded into `design.md` (Plan 7 and
 Plan 8 do that for what each ships).
 
@@ -132,8 +131,8 @@ reviewed this document; its findings are folded in.
    on the clock, registry rows, replay, and the `design.md`/README updates for what it
    ships. WebSocket and affinity rows stayed visibly unsupported.
 3. **Plan 8, WebSockets, affinity, client.** The WebSocket relay, worker affinity,
-   replay of their fixtures, their registry rows and docs shipped; the Testcontainers
-   additions and an LB example follow.
+   replay of their fixtures, their registry rows and docs, the Testcontainers additions
+   and an LB example shipped.
 
 Each plan's rules cite fixtures (**probed**) or are marked **assumed**/**inferred**, as in
 plans 2–5.
@@ -451,10 +450,10 @@ with the surface.
   max_concurrency=None) -> worker_id`, `remove_lb_worker`, `check_lb_worker`,
   `wait_lb_worker_ready(endpoint_id, worker_id, timeout)`, `set_lb_default_behavior`,
   `clear_lb_default_behavior`, `queue_lb_behaviors`, `lb_requests(endpoint_id)`.
-- The example suite gains an LB test: a sibling worker container on a shared Docker
-  network (registered by alias), a no-worker case under the manual clock, and an SSE case
-  (Plan 7), plus a WebSocket case (Plan 8). The client README documents the URL
-  construction, shared-origin limits and the token.
+- The example suite gained an LB test: a sibling worker container on a shared Docker
+  network (registered by alias), a no-worker case under the manual clock, an SSE case and
+  a WebSocket case. The client README documents the URL construction, shared-origin
+  limits and the token.
 
 ## Probed rules: load-balanced endpoints
 
