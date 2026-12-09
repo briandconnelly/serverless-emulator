@@ -291,3 +291,10 @@ def test_queue_deploy_wires_workers_and_deletes_once(fakes: dict[str, Any]) -> N
     deployment.delete()
     assert fakes["deleted"] == ["ep1"]
     assert emulator._deployments == []
+
+
+def test_wait_ready_with_no_workers_returns_at_once(fakes: dict[str, Any]) -> None:
+    fakes["resource"] = {**RESOURCE, "workers": {"max": 0}}
+    deployment = run_deploy(FakeEmulator(FakeControl()), wait=True, ready_timeout=0)
+    assert deployment.worker_ids == []
+    deployment.wait_ready(timeout=0)

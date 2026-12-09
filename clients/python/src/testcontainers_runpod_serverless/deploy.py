@@ -221,13 +221,11 @@ class Deployment:
             else:
                 seen = {worker["workerId"] for worker in control.workers(self.id)}
                 pending = [w for w in pending if w not in seen]
-            if not pending:
-                return
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(POLL_S, remaining))
-        raise TimeoutError(self._not_ready_message(pending, budget))
+            if pending and remaining <= 0:
+                raise TimeoutError(self._not_ready_message(pending, budget))
+            if pending:
+                time.sleep(min(POLL_S, remaining))
 
     def _lb_ready(self, worker_id: str, deadline: float) -> bool:
         remaining = max(0.1, deadline - time.monotonic())
