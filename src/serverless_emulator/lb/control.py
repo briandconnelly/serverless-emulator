@@ -18,9 +18,8 @@ from pydantic import (
 from serverless_emulator.bodies import json_body
 from serverless_emulator.errors import ProblemError
 from serverless_emulator.lb.dispatch import LbPlatform
-from serverless_emulator.lb.health import LbTimings, check_health
+from serverless_emulator.lb.health import LbTimings, probe_health
 from serverless_emulator.lb.workers import (
-    Health,
     LbWorker,
     default_health_url,
     validate_health_url,
@@ -107,15 +106,15 @@ def _worker_body(worker: LbWorker) -> dict[str, object]:
     }
 
 
-def _probe(platform: LbPlatform, worker: LbWorker, timeout_s: float) -> Health:
+def _probe(platform: LbPlatform, worker: LbWorker, timeout_s: float) -> int | None:
     with platform.client_factory() as client:
-        return check_health(client, worker, timeout_s)
+        return probe_health(client, worker, timeout_s)
 
 
 async def _check_worker(request: Request, endpoint_id: str, worker: LbWorker) -> LbWorker:
     platform = _platform(request)
-    health = await asyncio.to_thread(_probe, platform, worker, _timings(request).health_timeout_s)
-    platform.apply_health(endpoint_id, worker.worker_id, worker.generation, health)
+    status = await asyncio.to_thread(_probe, platform, worker, _timings(request).health_timeout_s)
+    platform.apply_health(endpoint_id, worker.worker_id, worker.generation, status)
     current = platform.get(endpoint_id, worker.worker_id)
     if current is None:
         raise ProblemError(404, "Not Found", "Worker not found.")

@@ -4,8 +4,8 @@ import httpx
 import pytest
 
 from serverless_emulator.app import EmulatorState
-from serverless_emulator.lb.health import HealthPoller, LbTimings, check_health
-from serverless_emulator.lb.workers import Health, LbWorker
+from serverless_emulator.lb.health import HealthPoller, LbTimings, probe_health
+from serverless_emulator.lb.workers import Health, LbWorker, health_from_status
 from tests.jobs.test_routes import wait_until
 
 
@@ -42,41 +42,65 @@ def client_for(
         (200, False, "ready"),
         (204, False, "initializing"),
         (503, False, "unhealthy"),
+        (200, True, "ready"),
+        (204, True, "ready"),
         (503, True, "ready"),
+        (None, False, "unhealthy"),
+        (None, True, "unhealthy"),
     ],
 )
-def test_check_health_status(status: int, ever_ready: bool, expected: Health) -> None:
+def test_health_from_status(status: int | None, ever_ready: bool, expected: Health) -> None:
+    assert health_from_status(status, ever_ready) == expected
+
+
+@pytest.mark.parametrize("status", [200, 204, 503])
+def test_probe_health_returns_status(status: int) -> None:
     with client_for(status) as client:
-        assert check_health(client, worker(ever_ready=ever_ready), 0.1) == expected
+        assert probe_health(client, worker(), 0.1) == status
 
 
 @pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout])
-def test_check_health_transport_failure(
+def test_probe_health_transport_failure(
     error: type[httpx.ConnectError] | type[httpx.ReadTimeout],
 ) -> None:
     with client_for(error=error) as client:
-        assert check_health(client, worker(), 0.1) == "unhealthy"
+        assert probe_health(client, worker(), 0.1) is None
 
 
 def test_apply_health_ignores_stale_generation_and_unknown_worker() -> None:
     state = EmulatorState()
     registered = state.lb.register("endpoint", "worker", "http://worker", None, None)
-    state.lb.apply_health("endpoint", "worker", registered.generation, "ready")
+    state.lb.apply_health("endpoint", "worker", registered.generation, 200)
     assert registered.health == "ready"
     assert registered.ever_ready is True
 
-    state.lb.apply_health("endpoint", "worker", registered.generation - 1, "unhealthy")
-    state.lb.apply_health("endpoint", "missing", registered.generation, "unhealthy")
-    state.lb.apply_health("missing", "worker", registered.generation, "unhealthy")
+    state.lb.apply_health("endpoint", "worker", registered.generation - 1, None)
+    state.lb.apply_health("endpoint", "missing", registered.generation, None)
+    state.lb.apply_health("missing", "worker", registered.generation, None)
     assert registered.health == "ready"
 
     replacement = state.lb.register("endpoint", "worker", "http://new", None, None)
-    state.lb.apply_health("endpoint", "worker", registered.generation, "unhealthy")
+    state.lb.apply_health("endpoint", "worker", registered.generation, None)
     assert replacement.health == "unhealthy"
     assert replacement.ever_ready is False
-    state.lb.apply_health("endpoint", "worker", replacement.generation, "ready")
+    state.lb.apply_health("endpoint", "worker", replacement.generation, 200)
     assert replacement.health == "ready"
     assert replacement.ever_ready is True
+
+
+def test_late_non_200_after_a_200_in_the_same_generation_stays_ready() -> None:
+    """Probe A starts before probe B's 200; A's 503 arrives after it."""
+    state = EmulatorState()
+    registered = state.lb.register("endpoint", "worker", "http://worker", None, None)
+    generation = registered.generation
+    assert registered.ever_ready is False  # what probe A saw when it started
+    state.lb.apply_health("endpoint", "worker", generation, 200)  # probe B
+    state.lb.apply_health("endpoint", "worker", generation, 503)  # probe A, late
+    assert registered.health == "ready"
+    state.lb.apply_health("endpoint", "worker", generation, 204)
+    assert registered.health == "ready"
+    state.lb.apply_health("endpoint", "worker", generation, None)
+    assert registered.health == "unhealthy"
 
 
 def test_register_remove_list_and_snapshot() -> None:
@@ -120,3 +144,37 @@ def test_poller_marks_worker_ready_and_stops() -> None:
     assert thread is not None
     assert not thread.is_alive()
     poller.stop()  # shutdown is idempotent
+
+
+@pytest.mark.parametrize("failing", ["snapshot", "apply"])
+def test_poller_logs_an_error_and_keeps_polling(
+    failing: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    state = EmulatorState()
+    state.lb.register("endpoint", "worker", "http://worker", None, None)
+    state.lb.client_factory = lambda: client_for(200)
+    real = getattr(state.lb, "snapshot" if failing == "snapshot" else "apply_health")
+    raised: list[bool] = []
+
+    def flaky(*args: object, **kwargs: object) -> object:
+        if not raised:
+            raised.append(True)
+            raise RuntimeError("boom")
+        return real(*args, **kwargs)
+
+    setattr(state.lb, "snapshot" if failing == "snapshot" else "apply_health", flaky)
+    poller = HealthPoller(state.lb, LbTimings(health_interval_s=0.05, health_timeout_s=0.1))
+    with caplog.at_level("ERROR", logger="serverless_emulator.lb.health"):
+        poller.start()
+        try:
+            wait_until(
+                lambda: (
+                    (current := state.lb.get("endpoint", "worker")) is not None
+                    and current.health == "ready"
+                ),
+                timeout_s=2.0,
+            )
+        finally:
+            poller.stop()
+    assert raised
+    assert any(record.exc_info for record in caplog.records)

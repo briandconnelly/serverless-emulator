@@ -70,3 +70,16 @@ def validate_health_url(url: str) -> str:
 
 def default_health_url(url: str) -> str:
     return url.rstrip("/") + "/ping"
+
+
+def health_from_status(status: int | None, ever_ready: bool) -> Health:
+    """Map a probe outcome (HTTP status, or None for a connection error or timeout) to health.
+
+    Probed: once a worker has been ready in its generation, any HTTP answer keeps it ready;
+    only a connection error or timeout makes it unhealthy.
+    """
+    if status is None:
+        return "unhealthy"
+    if ever_ready or status == 200:
+        return "ready"
+    return "initializing" if status == 204 else "unhealthy"

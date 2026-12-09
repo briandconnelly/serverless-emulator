@@ -1,5 +1,6 @@
 """Synchronous worker probes and the real-clock health polling thread."""
 
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -7,29 +8,28 @@ from dataclasses import dataclass
 import httpx
 
 from serverless_emulator.lb.dispatch import LbPlatform
-from serverless_emulator.lb.workers import Health, LbWorker
+from serverless_emulator.lb.workers import LbWorker
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class LbTimings:
+    # The 1 s poll interval and the 5 s check timeout are assumed, not probed.
     processing_timeout_ms: int = 330_000
     health_interval_s: float = 1.0
     health_timeout_s: float = 5.0
 
 
-def check_health(client: httpx.Client, worker: LbWorker, timeout_s: float) -> Health:
+def probe_health(client: httpx.Client, worker: LbWorker, timeout_s: float) -> int | None:
+    """The HTTP status of a health probe, or None for a connection error or timeout.
+
+    `LbPlatform.apply_health` maps it to a `Health` under the registry lock.
+    """
     try:
-        response = client.get(worker.health_url, timeout=timeout_s)
+        return client.get(worker.health_url, timeout=timeout_s).status_code
     except httpx.HTTPError:
-        return "unhealthy"
-    if response.status_code == 200:
-        return "ready"
-    if response.status_code == 204:
-        return "initializing"
-    if worker.ever_ready:
-        # Probed: a worker that answered 200 once stays routable on later non-200 HTTP answers.
-        return "ready"
-    return "unhealthy"
+        return None
 
 
 class HealthPoller:
@@ -78,40 +78,42 @@ class HealthPoller:
         client = self._client
         executor = self._executor
         assert client is not None and executor is not None
-        try:
-            while not self._stop_event.wait(self._timings.health_interval_s):
-                try:
-                    workers = self._platform.snapshot()
-                except Exception:
+        while not self._stop_event.wait(self._timings.health_interval_s):
+            try:
+                self._poll_once(client, executor)
+            except Exception:
+                # Keep polling: one bad interval must not end health checks.
+                logger.exception("load-balancer health poll failed")
+
+    def _poll_once(self, client: httpx.Client, executor: ThreadPoolExecutor) -> None:
+        for worker in self._platform.snapshot():
+            if self._stop_event.is_set():
+                return
+            key = (worker.endpoint_id, worker.worker_id, worker.generation)
+            with self._checks_lock:
+                if key in self._in_flight:
                     continue
-                for worker in workers:
-                    if self._stop_event.is_set():
-                        return
-                    key = (worker.endpoint_id, worker.worker_id, worker.generation)
-                    with self._checks_lock:
-                        if key in self._in_flight:
-                            continue
-                        self._in_flight.add(key)
-                    try:
-                        executor.submit(self._check, client, worker)
-                    except RuntimeError:
-                        with self._checks_lock:
-                            self._in_flight.discard(key)
-                        return
-        except Exception:
-            # A bad client, snapshot or executor must never escape the polling thread.
-            return
+                self._in_flight.add(key)
+            try:
+                executor.submit(self._check, client, worker)
+            except BaseException:
+                with self._checks_lock:
+                    self._in_flight.discard(key)
+                if self._stop_event.is_set():  # the executor shut down under us
+                    return
+                raise
 
     def _check(self, client: httpx.Client, worker: LbWorker) -> None:
         key = (worker.endpoint_id, worker.worker_id, worker.generation)
         try:
-            health = check_health(client, worker, self._timings.health_timeout_s)
+            status = probe_health(client, worker, self._timings.health_timeout_s)
             self._platform.apply_health(
-                worker.endpoint_id, worker.worker_id, worker.generation, health
+                worker.endpoint_id, worker.worker_id, worker.generation, status
             )
         except Exception:
-            # Probe and platform failures are local to this check; later intervals retry.
-            pass
+            logger.exception(
+                "load-balancer health check failed for %s/%s", worker.endpoint_id, worker.worker_id
+            )
         finally:
             with self._checks_lock:
                 self._in_flight.discard(key)

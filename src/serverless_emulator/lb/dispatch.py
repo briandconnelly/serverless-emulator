@@ -8,7 +8,7 @@ from collections.abc import Callable
 import httpx
 
 from serverless_emulator.jobs.scheduler import Scheduler
-from serverless_emulator.lb.workers import Health, LbWorker, default_health_url
+from serverless_emulator.lb.workers import LbWorker, default_health_url, health_from_status
 
 
 def _default_client() -> httpx.Client:
@@ -80,12 +80,18 @@ class LbPlatform:
             )
 
     def apply_health(
-        self, endpoint_id: str, worker_id: str, generation: int, health: Health
+        self, endpoint_id: str, worker_id: str, generation: int, status: int | None
     ) -> None:
+        """Apply a probe outcome (HTTP status, or None for a connection error or timeout).
+
+        The status maps to health here, under the lock, so a probe that started before the
+        worker's first ready answer cannot demote it.
+        """
         with self._scheduler.lock:
             worker = self.workers.get(endpoint_id, {}).get(worker_id)
             if worker is None or worker.generation != generation:
                 return
+            health = health_from_status(status, worker.ever_ready)
             worker.health = health
             if health == "ready":
                 worker.ever_ready = True
