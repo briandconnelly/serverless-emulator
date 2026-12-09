@@ -127,6 +127,9 @@ def test_auth_scheme_bearer_bare_and_absent(lb_auth: Lb) -> None:
         ("bearer", "completed"),
     ]
     assert auth_scheme(None) is None
+    assert auth_scheme("bearer key") == "bearer"
+    assert auth_scheme("BEARER key") == "bearer"
+    assert auth_scheme("key") == "bare"
 
 
 def test_completed_scripted(lb_manual: Lb) -> None:

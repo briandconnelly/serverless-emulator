@@ -91,7 +91,7 @@ def ending_outcome(ending: Ending) -> Literal["timeout", "rejected", "no_workers
 def auth_scheme(header_value: str | None) -> Literal["bearer", "bare"] | None:
     if header_value is None:
         return None
-    return "bearer" if header_value.startswith("Bearer ") else "bare"
+    return "bearer" if header_value[:7].lower() == "bearer " else "bare"
 
 
 class LbAccessFilter(logging.Filter):
