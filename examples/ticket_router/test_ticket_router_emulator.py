@@ -11,9 +11,9 @@ Runs only with `SERVERLESS_EMULATOR_IMAGE` set to a built image (for example
 
 import json
 import os
+import threading
 import time
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -125,15 +125,19 @@ def test_execution_timeout_routes_to_review(
     run_rest_request("PATCH", f"/v2/serverless/{endpoint_id}", json={"timeout": 5_000})
 
     # route() blocks on /runsync, which waits on the emulator's clock: run it on a thread and
-    # move the clock once the emulator reports the request is waiting.
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        result = pool.submit(route, TICKET, endpoint_id)
-        deadline = time.monotonic() + WAIT_S
-        while emulator.control.pending_runsync() != 1:
-            assert time.monotonic() < deadline, "the /runsync request never arrived"
-            time.sleep(0.02)
-        emulator.control.advance(5_000)
-        assert result.result(timeout=WAIT_S) == Routing("review", "inference_failed", None)
+    # move the clock once the emulator reports the request is waiting. The thread is a daemon
+    # so a test that fails here doesn't also wait out the SDK's own timeout.
+    results: list[Routing] = []
+    call = threading.Thread(target=lambda: results.append(route(TICKET, endpoint_id)), daemon=True)
+    call.start()
+    deadline = time.monotonic() + WAIT_S
+    while emulator.control.pending_runsync() != 1:
+        assert time.monotonic() < deadline, "the /runsync request never arrived"
+        time.sleep(0.02)
+    emulator.control.advance(5_000)
+    call.join(WAIT_S)
+    assert not call.is_alive(), f"route() did not return within {WAIT_S} s"
+    assert results == [Routing("review", "inference_failed", None)]
 
     # It failed because of the execution timeout, exactly at the deadline.
     (job,) = emulator.control.jobs(endpoint_id)
