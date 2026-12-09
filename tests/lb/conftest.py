@@ -124,6 +124,7 @@ async def _echo(request: Request) -> JSONResponse:
 
 
 def _upstream_app(
+    name: str,
     seen: list[str],
     sse_gate: threading.Event,
     slow_started: threading.Event,
@@ -185,6 +186,9 @@ def _upstream_app(
     async def status(request: Request) -> Response:
         return Response(status_code=int(request.path_params["n"]))
 
+    async def whoami(request: Request) -> Response:
+        return Response(name)
+
     routes = [
         Route("/cookies", cookies),
         Route("/gzip", compressed),
@@ -193,24 +197,32 @@ def _upstream_app(
         Route("/slow-body", slow_body),
         Route("/break", broken),
         Route("/status/{n:int}", status),
+        Route("/whoami", whoami),
         Route("/{path:path}", echo, methods=["GET", "POST", "PUT", "DELETE"]),
     ]
     return Starlette(routes=routes)
 
 
-@pytest.fixture
-def upstream() -> Iterator[Upstream]:
+@contextlib.contextmanager
+def _running_upstream(name: str) -> Generator[Upstream]:
+    """A loopback upstream; its `/whoami` answers `name`."""
     seen: list[str] = []
     gate = threading.Event()
     started = threading.Event()
     cancelled = threading.Event()
-    running = _serve(_upstream_app(seen, gate, started, cancelled))
+    running = _serve(_upstream_app(name, seen, gate, started, cancelled))
     value = Upstream(running, seen, gate, started, cancelled)
     try:
         yield value
     finally:
         gate.set()
         running.stop()
+
+
+@pytest.fixture
+def upstream() -> Iterator[Upstream]:
+    with _running_upstream("upstream-1") as value:
+        yield value
 
 
 @contextlib.contextmanager
@@ -221,6 +233,7 @@ def _running_lb(
     config: EmulatorConfig | None = None,
     timings: LbTimings | None = None,
     manual: bool = False,
+    workers_max: int = 1,
 ) -> Generator[Lb]:
     """A served emulator with one LB endpoint; with `upstream`, one ready worker for it.
 
@@ -236,7 +249,8 @@ def _running_lb(
     running = _serve(create_api_app(config or EmulatorConfig(), state), state.relay.aclose)
     try:
         with httpx.Client(base_url=running.base_url, trust_env=False) as client:
-            created = client.post("/v2/serverless", json=LB_ENDPOINT_BODY, headers=AUTH)
+            body = {**LB_ENDPOINT_BODY, "workers": {"max": workers_max}}
+            created = client.post("/v2/serverless", json=body, headers=AUTH)
             assert created.status_code == 201, created.text
         resource = created.json()
         value = Lb(
@@ -259,6 +273,17 @@ def _running_lb(
 @pytest.fixture
 def lb(spec: Spec, upstream: Upstream) -> Iterator[Lb]:
     with _running_lb(spec, upstream) as value:
+        yield value
+
+
+@pytest.fixture
+def lb_two_workers(spec: Spec, upstream: Upstream) -> Iterator[Lb]:
+    """Two ready, active workers: `worker-1` on `upstream`, `worker-2` on a second server."""
+    with (
+        _running_upstream("upstream-2") as second,
+        _running_lb(spec, upstream, workers_max=2) as value,
+    ):
+        value.register(second.base_url, "worker-2")
         yield value
 
 

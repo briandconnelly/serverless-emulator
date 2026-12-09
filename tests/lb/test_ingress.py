@@ -495,3 +495,22 @@ def test_unfinished_upload_ends_on_shutdown(lb: Lb) -> None:
     wait_until(lambda: len(lb.state.lb.requests(lb.endpoint_id)) == 1)
     [entry] = lb.state.lb.requests(lb.endpoint_id)
     assert (entry.status, entry.outcome) == (503, "no_workers")
+
+
+def test_affinity_header_routes_http(lb_two_workers: Lb) -> None:
+    lb = lb_two_workers
+    with _client(lb) as client:
+        pinned = client.get(
+            lb.url("/whoami"), headers={**AUTH, "X-Runpod-Worker-Id": "strict worker-2"}
+        )
+        unknown = client.get(
+            lb.url("/whoami"), headers={**AUTH, "X-Runpod-Worker-Id": "strict nobody"}
+        )
+    assert pinned.status_code == 200, pinned.text
+    assert pinned.text == "upstream-2"
+    assert pinned.headers["x-runpod-worker-id"] == "worker-2"
+    _problem(unknown, 404, "Not Found")
+    assert "x-runpod-worker-id" not in unknown.headers
+    wait_until(lambda: len(lb.state.lb.requests(lb.endpoint_id)) == 2)
+    outcomes = [(entry.status, entry.outcome) for entry in lb.state.lb.requests(lb.endpoint_id)]
+    assert outcomes == [(200, "completed"), (404, "rejected")]

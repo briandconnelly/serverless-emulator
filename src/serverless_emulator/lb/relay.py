@@ -12,8 +12,9 @@ from starlette.types import Message, Receive, Scope, Send
 
 from serverless_emulator.errors import problem_response
 from serverless_emulator.kinds import LB_PREFIX
+from serverless_emulator.lb.affinity import WORKER_ID_HEADER
 from serverless_emulator.lb.dispatch import PROCESSING_TIMEOUT, Ending, LbPlatform, Lease
-from serverless_emulator.lb.log import ending_outcome
+from serverless_emulator.lb.log import RequestOutcome, ending_outcome
 
 if TYPE_CHECKING:
     from serverless_emulator.jobs.scheduler import Scheduler
@@ -122,9 +123,7 @@ class Relay:
         scheduler: Scheduler,
         timings: LbTimings,
         platform: LbPlatform,
-    ) -> Literal[
-        "completed", "timeout", "bad_gateway", "client_disconnect", "no_workers", "rejected"
-    ]:
+    ) -> RequestOutcome:
         """Relay one leased request, bounded until headers by the processing deadline."""
         worker = lease.worker
         assert worker is not None
@@ -173,7 +172,7 @@ class Relay:
                     if timer_id is not None:
                         platform.disarm_deadline(timer_id)
                     response_headers = _without_hop_by_hop(list(response.headers.raw))
-                    response_headers.append((b"x-runpod-worker-id", worker.worker_id.encode()))
+                    response_headers.append((WORKER_ID_HEADER.encode(), worker.worker_id.encode()))
                     await send(
                         {
                             "type": "http.response.start",

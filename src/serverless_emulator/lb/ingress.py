@@ -15,6 +15,7 @@ from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.errors import problem_response
 from serverless_emulator.kinds import LB_PREFIX
 from serverless_emulator.lb import dispatch
+from serverless_emulator.lb.affinity import WORKER_ID_HEADER, parse_affinity
 from serverless_emulator.lb.behaviors import LbBehavior
 from serverless_emulator.lb.dispatch import Ending, LbPlatform, Lease
 from serverless_emulator.lb.log import RequestEntry, RequestOutcome, auth_scheme, ending_outcome
@@ -39,7 +40,7 @@ def _scripted_response(behavior: LbBehavior) -> Response:
     response = Response(content, status_code=behavior.status, headers=behavior.headers)
     if content_type is not None and "content-type" not in response.headers:
         response.headers["content-type"] = content_type
-    response.headers["x-runpod-worker-id"] = behavior.workerId
+    response.headers[WORKER_ID_HEADER] = behavior.workerId
     return response
 
 
@@ -159,6 +160,17 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
             )
         ]
         header_names = [key.decode("latin-1").lower() for key, _ in scope["headers"]]
+        # Assumed: only the first header counts. It is still forwarded to the worker.
+        affinity = parse_affinity(
+            next(
+                (
+                    value.decode("latin-1")
+                    for key, value in scope["headers"]
+                    if key.lower() == WORKER_ID_HEADER.encode()
+                ),
+                None,
+            )
+        )
         recorder = _ResponseRecorder(send)
         body = b""
         request_outcome: RequestOutcome = "client_disconnect"
@@ -203,7 +215,7 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
                 await render_ending(read_body)(scope, receive, recorder)
                 return
             body = read_body
-            future = state.lb.acquire(endpoint_id, asyncio.get_running_loop())
+            future = state.lb.acquire(endpoint_id, asyncio.get_running_loop(), affinity)
             watcher = asyncio.create_task(_watch_disconnect(receive))
             try:
                 done, _ = await asyncio.wait({future, watcher}, return_when=asyncio.FIRST_COMPLETED)

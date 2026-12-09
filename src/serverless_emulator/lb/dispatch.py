@@ -14,8 +14,9 @@ import httpx
 
 from serverless_emulator.errors import ProblemError
 from serverless_emulator.jobs.scheduler import Scheduler
+from serverless_emulator.lb.affinity import Affinity
 from serverless_emulator.lb.behaviors import LbBehavior, LbBehaviors
-from serverless_emulator.lb.log import RequestEntry, RequestLog
+from serverless_emulator.lb.log import RequestEntry, RequestLog, RequestOutcome
 from serverless_emulator.lb.workers import LbWorker, default_health_url, health_from_status
 from serverless_emulator.store import Store
 
@@ -45,13 +46,27 @@ class Ending:
     title: str
     detail: str
     code: str | None = None
+    # How the request log records it; metadata, so equality is about the response alone.
+    outcome: RequestOutcome = field(default="no_workers", compare=False)
 
 
 ENDPOINT_GONE = Ending(404, "Not Found", "endpoint not found")
-PAUSED = Ending(409, "Conflict", "The endpoint is paused: its workers.max is 0.", "ENDPOINT_PAUSED")
+PAUSED = Ending(
+    409,
+    "Conflict",
+    "The endpoint is paused: its workers.max is 0.",
+    "ENDPOINT_PAUSED",
+    outcome="rejected",
+)
 RESET = Ending(503, "Service Unavailable", "The emulator was reset.")
 SHUTDOWN = Ending(503, "Service Unavailable", "The emulator is shutting down.")
-PROCESSING_TIMEOUT = Ending(504, "Gateway Timeout", "The worker did not respond in time.")
+PROCESSING_TIMEOUT = Ending(
+    504, "Gateway Timeout", "The worker did not respond in time.", outcome="timeout"
+)
+# Statuses and titles are probed; the probe redacts `detail`, so these use the public docs'
+# reasons (assumed wording).
+AFFINITY_WORKER_GONE = Ending(404, "Not Found", "affinity_worker_gone", outcome="rejected")
+AFFINITY_TIMEOUT = Ending(400, "Bad Request", "timed out waiting for worker", outcome="timeout")
 
 
 @dataclass
@@ -60,7 +75,8 @@ class _Waiter:
     loop: asyncio.AbstractEventLoop
     future: asyncio.Future[Lease | Ending]
     value: Lease | Ending | None = None  # set for a pending scripted response
-    timer_id: int | None = None
+    timer_id: int | None = None  # a scripted delay or a strict-affinity deadline
+    affinity: Affinity | None = None
 
 
 class LbPlatform:
@@ -78,7 +94,10 @@ class LbPlatform:
         self.request_log = RequestLog()
         self._waiter_ids = itertools.count(1)
         self._waiters: dict[int, _Waiter] = {}
+        # Unpinned and soft-affinity waiters, FIFO per endpoint.
         self._external_waiters: dict[str, deque[int]] = {}
+        # Strict-affinity waiters, FIFO per (endpoint, worker id).
+        self._strict_waiters: dict[tuple[str, str], deque[int]] = {}
         self._scripted_waiters: dict[str, set[int]] = {}
         self._track_ids = itertools.count(1)
         self._tracked: dict[int, tuple[str, Callable[[Ending], None]]] = {}
@@ -135,6 +154,11 @@ class LbPlatform:
                 return False
             if not registered:
                 self.workers.pop(endpoint_id, None)
+            # Assumed: waiters pinned to a removed worker end at once, as an unknown id does.
+            for waiter_id in list(self._strict_waiters.get((endpoint_id, worker_id), ())):
+                waiter = self._detach(waiter_id)
+                if waiter is not None:
+                    self._send(waiter.loop, waiter.future, AFFINITY_WORKER_GONE)
             self._workers_changed(endpoint_id)
             return True
 
@@ -205,8 +229,12 @@ class LbPlatform:
     # --- dispatch -------------------------------------------------------------------
 
     def acquire(
-        self, endpoint_id: str, loop: asyncio.AbstractEventLoop
+        self,
+        endpoint_id: str,
+        loop: asyncio.AbstractEventLoop,
+        affinity: Affinity | None = None,
     ) -> asyncio.Future[Lease | Ending]:
+        """Wait for a scripted response or a worker lease; `affinity` steers only the latter."""
         with self._scheduler.lock:
             future: asyncio.Future[Lease | Ending] = loop.create_future()
             if self._shut_down:
@@ -241,8 +269,20 @@ class LbPlatform:
                 )
                 return future
 
-            waiter_id = self._add_waiter(_Waiter(endpoint_id, loop, future))
-            self._external_waiters.setdefault(endpoint_id, deque()).append(waiter_id)
+            if affinity is not None and affinity.mode == "strict":
+                key = (endpoint_id, affinity.worker_id)
+                if affinity.worker_id not in self.workers.get(endpoint_id, {}):
+                    self._send(loop, future, AFFINITY_WORKER_GONE)
+                    return future
+                waiter_id = self._add_waiter(_Waiter(endpoint_id, loop, future, affinity=affinity))
+                self._strict_waiters.setdefault(key, deque()).append(waiter_id)
+                self._waiters[waiter_id].timer_id = self._scheduler.call_at(
+                    self._scheduler.now_ms() + self._timings.affinity_timeout_ms,
+                    lambda _due_ms: self._affinity_expired(waiter_id),
+                )
+            else:
+                waiter_id = self._add_waiter(_Waiter(endpoint_id, loop, future, affinity=affinity))
+                self._external_waiters.setdefault(endpoint_id, deque()).append(waiter_id)
             self._dispatch(endpoint_id)
             return future
 
@@ -291,16 +331,12 @@ class LbPlatform:
         waiter = self._waiters.pop(waiter_id, None)
         if waiter is None:
             return None
-        queued = self._external_waiters.get(waiter.endpoint_id)
-        if queued is not None:
-            # Dispatch detaches the head of the queue: drop it in O(1), so that draining a
-            # backlog is linear. Any other waiter (a client that left) needs the scan.
-            if queued and queued[0] == waiter_id:
-                queued.popleft()
-            elif waiter_id in queued:
-                queued.remove(waiter_id)
-            if not queued:
-                self._external_waiters.pop(waiter.endpoint_id, None)
+        if waiter.affinity is not None and waiter.affinity.mode == "strict":
+            _dequeue(
+                self._strict_waiters, (waiter.endpoint_id, waiter.affinity.worker_id), waiter_id
+            )
+        else:
+            _dequeue(self._external_waiters, waiter.endpoint_id, waiter_id)
         scripted = self._scripted_waiters.get(waiter.endpoint_id)
         if scripted is not None:
             scripted.discard(waiter_id)
@@ -318,6 +354,31 @@ class LbPlatform:
             assert waiter.value is not None
             self._send(waiter.loop, waiter.future, waiter.value)
 
+    def _affinity_expired(self, waiter_id: int) -> None:
+        # Every change that frees a worker dispatches under this lock, so a waiter still
+        # attached here is one its worker could not serve in time.
+        with self._scheduler.lock:
+            waiter = self._detach(waiter_id)
+            if waiter is not None:
+                self._send(waiter.loop, waiter.future, AFFINITY_TIMEOUT)
+
+    def _queue_head(self, queued: deque[int] | None) -> int | None:
+        """The id of the first live waiter in `queued`, dropping stale or done ones first.
+
+        The head stays in place for `_detach`, which pops it in O(1).
+        """
+        while queued:
+            waiter_id = queued[0]
+            waiter = self._waiters.get(waiter_id)
+            if waiter is None:
+                queued.popleft()
+            elif waiter.future.done():
+                # Cancelled by a client that left; its done-callback has not run yet.
+                self._detach(waiter_id)
+            else:
+                return waiter_id
+        return None
+
     def _dispatch(self, endpoint_id: str) -> None:
         if self._shut_down:
             return
@@ -329,8 +390,7 @@ class LbPlatform:
             (worker for worker in registered.values() if worker.health == "ready"),
             key=lambda worker: worker.order,
         )[: record["workers"]["max"]]
-        queued = self._external_waiters.get(endpoint_id)
-        while queued:
+        while True:
             available = [
                 worker
                 for worker in active
@@ -338,21 +398,28 @@ class LbPlatform:
             ]
             if not available:
                 return
-            # Assumed (not probed): fewest in flight, ties to the earliest-registered worker.
-            worker = min(available, key=lambda item: (item.in_flight, item.order))
-            # Leave the head in place for `_detach`, which pops it; only a stale id is
-            # popped here.
-            waiter_id = queued[0]
-            waiter = self._waiters.get(waiter_id)
-            if waiter is None:
-                queued.popleft()
-                continue
-            if waiter.future.done():
-                # Cancelled by a client that left; its done-callback has not run yet.
-                self._detach(waiter_id)
-                continue
-            worker.in_flight += 1
-            lease = Lease(worker=replace(worker), generation=worker.generation)
+            # The oldest servable waiter goes first: the plain queue's head, or the head of
+            # a strict queue whose worker is available.
+            candidates: list[tuple[int, LbWorker | None]] = []
+            plain = self._queue_head(self._external_waiters.get(endpoint_id))
+            if plain is not None:
+                candidates.append((plain, None))
+            for worker in available:
+                strict = self._queue_head(self._strict_waiters.get((endpoint_id, worker.worker_id)))
+                if strict is not None:
+                    candidates.append((strict, worker))
+            if not candidates:
+                return
+            waiter_id, target = min(candidates, key=lambda item: item[0])
+            waiter = self._waiters[waiter_id]
+            if target is None:
+                soft = waiter.affinity.worker_id if waiter.affinity is not None else None
+                target = next((worker for worker in available if worker.worker_id == soft), None)
+            if target is None:
+                # Assumed (not probed): fewest in flight, ties to the earliest-registered.
+                target = min(available, key=lambda item: (item.in_flight, item.order))
+            target.in_flight += 1
+            lease = Lease(worker=replace(target), generation=target.generation)
             self._detach(waiter_id)
             self._send(waiter.loop, waiter.future, lease)
 
@@ -448,7 +515,17 @@ class LbPlatform:
             if record is None or record["type"] != "LOAD_BALANCER":
                 self._forget_endpoint(endpoint_id)
             elif record["workers"]["max"] == 0:
-                for waiter_id in list(self._external_waiters.get(endpoint_id, ())):
+                # Every waiter for a worker ends, in arrival order; scripted delays run on.
+                waiting = [
+                    *self._external_waiters.get(endpoint_id, ()),
+                    *(
+                        waiter_id
+                        for (queued_endpoint, _), queued in self._strict_waiters.items()
+                        if queued_endpoint == endpoint_id
+                        for waiter_id in queued
+                    ),
+                ]
+                for waiter_id in sorted(waiting):
                     waiter = self._detach(waiter_id)
                     if waiter is not None:
                         self._send(waiter.loop, waiter.future, PAUSED)
@@ -490,3 +567,18 @@ class LbPlatform:
                 self._send(waiter.loop, waiter.future, ending)
         self._cancel_tracked(ending)
         self._disarm_deadlines()
+
+
+def _dequeue[K](queues: dict[K, deque[int]], key: K, waiter_id: int) -> None:
+    """Remove `waiter_id` from `queues[key]`, dropping the queue once it is empty."""
+    queued = queues.get(key)
+    if queued is None:
+        return
+    # Dispatch detaches the head of a queue: drop it in O(1), so that draining a backlog is
+    # linear. Any other waiter (a client that left) needs the scan.
+    if queued and queued[0] == waiter_id:
+        queued.popleft()
+    elif waiter_id in queued:
+        queued.remove(waiter_id)
+    if not queued:
+        queues.pop(key, None)

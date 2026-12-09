@@ -75,17 +75,9 @@ class RequestLog:
         self._entries.clear()
 
 
-def ending_outcome(ending: Ending) -> Literal["timeout", "rejected", "no_workers"]:
-    """Map a platform ending to its request outcome.
-
-    504 is only the processing timeout and 409 only a paused endpoint; every other ending
-    (the 503 reset/shutdown, the 404 for an endpoint deleted mid-wait) is `no_workers`.
-    """
-    if ending.status == 504:
-        return "timeout"
-    if ending.status == 409:
-        return "rejected"
-    return "no_workers"
+def ending_outcome(ending: Ending) -> RequestOutcome:
+    """The request outcome a platform ending is logged with."""
+    return ending.outcome
 
 
 def auth_scheme(header_value: str | None) -> Literal["bearer", "bare"] | None:
