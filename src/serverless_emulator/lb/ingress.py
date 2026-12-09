@@ -16,7 +16,7 @@ from serverless_emulator.errors import problem_response
 from serverless_emulator.kinds import LB_PREFIX
 from serverless_emulator.lb import dispatch
 from serverless_emulator.lb.behaviors import LbBehavior
-from serverless_emulator.lb.dispatch import Ending, Lease
+from serverless_emulator.lb.dispatch import Ending, LbPlatform, Lease
 from serverless_emulator.lb.log import RequestEntry, RequestOutcome, auth_scheme, ending_outcome
 from serverless_emulator.lb.relay import raw_path, render_ending, worker_path
 
@@ -83,14 +83,51 @@ class _ResponseRecorder:
         await self._send(message)
 
 
-async def _stop_watcher(watcher: asyncio.Task[Message]) -> None:
-    watcher.cancel()
+async def _stop_task[T](task: asyncio.Task[T]) -> None:
+    """Cancel and await an inner task without hiding cancellation of the awaiting task."""
+    task.cancel()
     try:
-        await watcher
+        await task
     except asyncio.CancelledError:
         current = asyncio.current_task()
         if current is not None and current.cancelling():
             raise
+
+
+async def _read_body_unless_ended(
+    receive: Receive, platform: LbPlatform, endpoint_id: str
+) -> bytes | Ending | None:
+    """Buffer the request body, or None if the client left first.
+
+    The upload is tracked for lifecycle cancellation while it is read, so an unfinished
+    body cannot outlive endpoint deletion, reset or shutdown: those return their ending.
+    """
+    loop = asyncio.get_running_loop()
+    ended: asyncio.Future[Ending] = loop.create_future()
+
+    def resolve(ending: Ending) -> None:
+        if not ended.done():
+            ended.set_result(ending)
+
+    def end(ending: Ending) -> None:
+        # Called under the platform lock, possibly on another thread: only schedule.
+        try:
+            loop.call_soon_threadsafe(resolve, ending)
+        except RuntimeError:
+            pass  # the serving loop closed; its own teardown cancels the request
+
+    tracked = platform.track(endpoint_id, end)
+    if isinstance(tracked, Ending):
+        return tracked
+    reader = asyncio.create_task(_read_body(receive))
+    try:
+        await asyncio.wait({reader, ended}, return_when=asyncio.FIRST_COMPLETED)
+        if ended.done():
+            return ended.result()
+        return reader.result()
+    finally:
+        platform.untrack(tracked)
+        await _stop_task(reader)
 
 
 def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
@@ -158,8 +195,12 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
                 await render_ending(dispatch.PAUSED)(scope, receive, recorder)
                 return
 
-            read_body = await _read_body(receive)
+            read_body = await _read_body_unless_ended(receive, state.lb, endpoint_id)
             if read_body is None:
+                return
+            if isinstance(read_body, Ending):
+                request_outcome = ending_outcome(read_body)
+                await render_ending(read_body)(scope, receive, recorder)
                 return
             body = read_body
             future = state.lb.acquire(endpoint_id, asyncio.get_running_loop())
@@ -203,7 +244,7 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
                     dispatch_outcome = future.result()
                     if isinstance(dispatch_outcome, Lease):
                         state.lb.release(dispatch_outcome)
-                await _stop_watcher(watcher)
+                await _stop_task(watcher)
         finally:
             if record is not None:
                 state.lb.log_request(

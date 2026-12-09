@@ -412,3 +412,83 @@ def test_client_disconnect_mid_stream_cancels_upstream(lb: Lb) -> None:
             next(chunks)  # the gate stays shut; the client gives up and closes
     assert lb.worker.cancelled.wait(5)
     wait_until(lambda: lb.in_flight() == 0)
+
+
+def _start_unfinished_upload(lb: Lb) -> socket.socket:
+    """Open a chunked POST that sends one chunk and never finishes its body."""
+    host, port = lb.base_url.removeprefix("http://").split(":")
+    sock = socket.create_connection((host, int(port)), timeout=5)
+    sock.sendall(
+        (
+            f"POST /_lb/v1/{lb.endpoint_id}/echo HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            "Authorization: Bearer test\r\n"
+            "Transfer-Encoding: chunked\r\n\r\n"
+            "5\r\nfirst\r\n"
+        ).encode()
+    )
+    # The upload is registered for lifecycle cancellation before its body is read.
+    wait_until(lambda: len(lb.state.lb._tracked) == 1)
+    return sock
+
+
+def _read_response(sock: socket.socket) -> tuple[int, dict]:
+    """Read one response with a Content-Length body; return its status and JSON body."""
+    received = b""
+    while b"\r\n\r\n" not in received:
+        chunk = sock.recv(65536)
+        assert chunk, received
+        received += chunk
+    head, _, body = received.partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    headers = dict(line.lower().split(": ", 1) for line in lines[1:])
+    while len(body) < int(headers["content-length"]):
+        chunk = sock.recv(65536)
+        assert chunk, received
+        body += chunk
+    assert headers["content-type"] == PROBLEM
+    return int(lines[0].split(" ")[1]), json.loads(body)
+
+
+def _assert_nothing_leaked(lb: Lb) -> None:
+    wait_until(lambda: not lb.state.lb._tracked)
+    assert lb.state.lb.pending() == 0
+    for worker in lb.state.lb.snapshot():
+        assert worker.in_flight == 0
+
+
+def test_unfinished_upload_ends_on_endpoint_delete(lb: Lb) -> None:
+    with _start_unfinished_upload(lb) as sock:
+        with _client(lb) as client:
+            deleted = client.delete(f"{lb.base_url}/v2/serverless/{lb.endpoint_id}", headers=AUTH)
+            assert deleted.status_code == 204, deleted.text
+        status, body = _read_response(sock)
+    assert status == 404
+    assert body["detail"] == "endpoint not found"
+    _assert_nothing_leaked(lb)
+
+
+def test_unfinished_upload_ends_on_reset(lb: Lb) -> None:
+    with _start_unfinished_upload(lb) as sock:
+        lb.state.lb.reset()
+        status, body = _read_response(sock)
+    assert status == 503
+    assert body["detail"] == "The emulator was reset."
+    _assert_nothing_leaked(lb)
+    # The reset cleared the log; the upload it ended is logged after it, once.
+    wait_until(lambda: len(lb.state.lb.requests(lb.endpoint_id)) == 1)
+    [entry] = lb.state.lb.requests(lb.endpoint_id)
+    assert (entry.method, entry.status, entry.outcome) == ("POST", 503, "no_workers")
+    assert entry.behavior is None and entry.worker_id is None
+
+
+def test_unfinished_upload_ends_on_shutdown(lb: Lb) -> None:
+    with _start_unfinished_upload(lb) as sock:
+        lb.state.lb.shutdown()
+        status, body = _read_response(sock)
+    assert status == 503
+    assert body["detail"] == "The emulator is shutting down."
+    _assert_nothing_leaked(lb)
+    wait_until(lambda: len(lb.state.lb.requests(lb.endpoint_id)) == 1)
+    [entry] = lb.state.lb.requests(lb.endpoint_id)
+    assert (entry.status, entry.outcome) == (503, "no_workers")

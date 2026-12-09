@@ -378,24 +378,24 @@ class LbPlatform:
             if lease is not None:
                 self.release(lease)
 
-    # --- in-flight worker requests ---------------------------------------------------
+    # --- in-flight requests ---------------------------------------------------------
 
-    def track(self, lease: Lease, cancel: Callable[[Ending], None]) -> int | Ending:
-        """Register an in-flight request for lifecycle cancellation.
+    def track(self, endpoint_id: str, cancel: Callable[[Ending], None]) -> int | Ending:
+        """Register an in-flight request (uploading its body, or relayed to a worker) for
+        lifecycle cancellation: endpoint deletion, reset and shutdown call `cancel` once.
 
-        `cancel` is called under the platform lock, so it must only schedule work on the
-        request's event loop and must never raise.
+        Returns the ending instead when the request is already over. `cancel` is called
+        under the platform lock, so it must only schedule work on the request's event loop
+        and must never raise.
         """
         with self._scheduler.lock:
             if self._shut_down:
                 return SHUTDOWN
-            worker = lease.worker
-            assert worker is not None  # only external worker leases are tracked
-            record = self._store.endpoints.get(worker.endpoint_id)
+            record = self._store.endpoints.get(endpoint_id)
             if record is None or record["type"] != "LOAD_BALANCER":
                 return ENDPOINT_GONE
             track_id = next(self._track_ids)
-            self._tracked[track_id] = (worker.endpoint_id, cancel)
+            self._tracked[track_id] = (endpoint_id, cancel)
             return track_id
 
     def untrack(self, track_id: int) -> None:

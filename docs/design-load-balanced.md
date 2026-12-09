@@ -322,7 +322,8 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
   once. Defined endings: client disconnect (cancel upstream, release), worker removal or
   replacement (in-flight requests finish; waiting ones re-select), endpoint pause
   (waiting requests get the paused response), endpoint deletion, `reset` and shutdown
-  (waiting and in-flight requests end, sockets closed, health checks cancelled).
+  (waiting and in-flight requests end, including those still uploading their body,
+  sockets closed, health checks cancelled).
 - The control API's clock response gains `pendingLb`, the number of LB requests waiting
   for a worker or a scripted delay, plus relayed requests whose processing deadline is
   armed and have no response headers yet, beside `pendingRunsync`, so a test can wait for its

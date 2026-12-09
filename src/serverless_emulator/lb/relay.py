@@ -224,7 +224,7 @@ class Relay:
         timer_id = platform.arm_deadline(
             worker.endpoint_id, scheduler.now_ms() + timings.processing_timeout_ms, on_timeout
         )
-        tracked = platform.track(lease, cancel_from_thread)
+        tracked = platform.track(worker.endpoint_id, cancel_from_thread)
         try:
             if isinstance(tracked, Ending):
                 upstream_task.cancel()
