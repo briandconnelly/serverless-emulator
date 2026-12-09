@@ -63,8 +63,9 @@ def _entries(lb: Lb, count: int) -> list:
     return lb.state.lb.requests(lb.endpoint_id)
 
 
-def _raw_upgrade(lb: Lb, path: str) -> socket.socket:
-    """Send an upgrade request over a bare socket, which the test can drop at will."""
+def _raw_upgrade(lb: Lb, path: str, extra_headers: str = "") -> socket.socket:
+    """Send an upgrade request over a bare socket, which the test can drop at will.
+    `extra_headers` is raw header lines, each ending in CRLF."""
     host, port = lb.base_url.removeprefix("http://").split(":")
     sock = socket.create_connection((host, int(port)), timeout=WAIT_S)
     sock.sendall(
@@ -75,7 +76,8 @@ def _raw_upgrade(lb: Lb, path: str) -> socket.socket:
             "Connection: Upgrade\r\n"
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
             "Sec-WebSocket-Version: 13\r\n"
-            "Authorization: Bearer test\r\n\r\n"
+            "Authorization: Bearer test\r\n"
+            f"{extra_headers}\r\n"
         ).encode()
     )
     return sock
@@ -130,6 +132,15 @@ def test_ws_subprotocol_carried(lb_ws: Lb) -> None:
         assert ws.subprotocol == "conformance.v1"
     with _connect(lb_ws, "/ws") as ws:
         assert ws.subprotocol is None
+
+
+def test_ws_empty_subprotocol_offer_is_ignored(lb_ws: Lb) -> None:
+    # The handshake parser accepts a trailing comma; uvicorn passes the empty item on.
+    offer = "Sec-WebSocket-Protocol: conformance.v1,\r\n"
+    with _raw_upgrade(lb_ws, "/ws", offer) as sock:
+        head = _read_head(sock).decode()
+    assert head.split("\r\n")[0].endswith(" 101 Switching Protocols"), head
+    assert "sec-websocket-protocol: conformance.v1" in head.lower(), head
 
 
 def test_ws_refused_is_403(lb_ws: Lb) -> None:

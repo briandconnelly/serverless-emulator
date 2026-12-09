@@ -9,6 +9,7 @@ from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidURI
+from websockets.typing import Subprotocol
 
 from serverless_emulator.lb.affinity import WORKER_ID_HEADER
 from serverless_emulator.lb.dispatch import (
@@ -79,10 +80,13 @@ def _upstream_request(
 
 async def _open_upstream(scope: Scope, worker_url: str, endpoint_id: str) -> ClientConnection:
     uri, headers = _upstream_request(scope, worker_url, endpoint_id)
+    # The handshake parser skips empty list items (`a, b,`) but uvicorn's scope keeps
+    # them, and the upstream client rejects an empty subprotocol.
+    subprotocols = [Subprotocol(name) for name in scope.get("subprotocols", []) if name]
     opening = connect(
         uri,
         additional_headers=headers,
-        subprotocols=scope.get("subprotocols") or None,
+        subprotocols=subprotocols or None,
         proxy=None,
         open_timeout=None,
         # Assumed: no upstream keepalive; uvicorn still pings the client.
