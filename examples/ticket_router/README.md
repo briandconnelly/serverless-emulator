@@ -75,11 +75,12 @@ def emulator():
 
 def test_confident_answer_routes_to_queue(emulator):
     # Create an endpoint, as you would on Runpod.
-    template = runpod.create_template(
-        name="router-template", image_name="example/router:1", is_serverless=True
-    )
     endpoint = runpod.create_endpoint(
-        name="router", template_id=template["id"], gpu_ids="AMPERE_16"
+        name="router",
+        template_id=runpod.create_template(
+            name="router-template", image_name="example/router:1", is_serverless=True
+        )["id"],
+        gpu_ids="AMPERE_16",
     )
 
     # Script what the worker returns for the next job.

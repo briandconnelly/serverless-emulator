@@ -70,10 +70,13 @@ def emulator() -> Iterator[RunpodServerlessEmulator]:
 def endpoint_id(request: pytest.FixtureRequest, emulator: RunpodServerlessEmulator) -> str:
     """A fresh endpoint per test, named after the test; the session reset removes them."""
     name = request.node.name.replace("_", "-")
-    template = runpod.create_template(
-        name=f"{name}-template", image_name="example/ticket-router:1", is_serverless=True
-    )
-    return runpod.create_endpoint(name=name, template_id=template["id"], gpu_ids="AMPERE_16")["id"]
+    return runpod.create_endpoint(
+        name=name,
+        template_id=runpod.create_template(
+            name=f"{name}-template", image_name="example/ticket-router:1", is_serverless=True
+        )["id"],
+        gpu_ids="AMPERE_16",
+    )["id"]
 
 
 def test_confident_answer_routes_to_queue(
