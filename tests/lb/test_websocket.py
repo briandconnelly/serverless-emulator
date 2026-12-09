@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import socket
 from typing import Any
 
@@ -355,6 +356,27 @@ def _assert_session_ended_with_1001(lb: Lb, ws: ClientConnection) -> None:
     _assert_nothing_leaked(lb)
 
 
+def test_ws_client_leaving_frees_a_stalled_worker(lb_ws: Lb) -> None:
+    # The worker stops reading, so the relay's writes to it block; the client's leaving
+    # must still end the session and free the worker slot.
+    lb = lb_ws
+    # 48 MiB, incompressible (the relay's leg negotiates permessage-deflate): more than
+    # socket buffers and the worker's queue hold, while what is left over fits the outbox.
+    chunk = os.urandom(8 * 1024 * 1024)
+
+    def flood_then_leave() -> None:
+        with _connect(lb, "/stall", compression=None) as ws:
+            for _ in range(6):
+                ws.send(chunk)
+
+    Background(flood_then_leave).join(WAIT_S)
+    _assert_nothing_leaked(lb)  # while the worker is still not reading
+    [entry] = _entries(lb, 1)
+    assert (entry.status, entry.outcome) == (101, "completed")
+    lb.ws_worker.gate.set()
+    assert lb.ws_worker.only_connection().closed.wait(WAIT_S)
+
+
 def test_ws_session_ends_on_endpoint_delete(lb_ws: Lb) -> None:
     with _connect(lb_ws, "/ws") as ws:
         _echo(ws, "x")
@@ -441,3 +463,5 @@ def test_ws_cleanup_survives_failing_pump(lb_ws: Lb, monkeypatch: pytest.MonkeyP
         ws.recv(timeout=WAIT_S)
     assert lb_ws.ws_worker.only_connection().closed.wait(WAIT_S)
     _assert_nothing_leaked(lb_ws)
+    [entry] = _entries(lb_ws, 1)  # the 101 was sent before the relay failed
+    assert (entry.status, entry.outcome) == (101, "bad_gateway")

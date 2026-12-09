@@ -29,12 +29,14 @@ from serverless_emulator.lb.relay import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from serverless_emulator.jobs.scheduler import Scheduler
     from serverless_emulator.lb.health import LbTimings
 
 # The builder's limits ("Left to the builder"): uvicorn's default `ws_max_size`, applied to
-# the upstream leg (uvicorn applies its own to the client leg), and the upstream client's
-# frame high-water mark.
+# the upstream leg (uvicorn applies its own to the client leg), and the message bound in
+# each direction: the upstream client's frame high-water mark and the client pump's outbox.
 WS_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 WS_MAX_QUEUE = 16
 _UPSTREAM_CLOSE_TIMEOUT_S = 1.0
@@ -121,7 +123,20 @@ async def _finish_handshake(handshake: asyncio.Task[ClientConnection]) -> None:
     handshake.cancel()  # a no-op once it is done
     await asyncio.wait({handshake})  # never raises the handshake's own exception
     if not handshake.cancelled() and handshake.exception() is None:
-        await handshake.result().close()
+        await _close_upstream(handshake.result())
+
+
+async def _close_upstream(upstream: ClientConnection, code: int = 1000, reason: str = "") -> None:
+    """Close the worker connection; abort it if the close cannot finish in time.
+
+    `close()` first waits for the send buffer to drain, which never happens while the
+    worker has stopped reading, so the whole close is bounded.
+    """
+    try:
+        async with asyncio.timeout(_UPSTREAM_CLOSE_TIMEOUT_S):
+            await upstream.close(code, reason)
+    except TimeoutError:
+        upstream.transport.abort()
 
 
 async def _stop_pumps(pumps: list[asyncio.Task[None]]) -> None:
@@ -138,28 +153,48 @@ async def _client_to_upstream(
 ) -> None:
     """Relay client messages until the client disconnects, then close upstream with its code.
 
-    The first message is the ingress watcher's; later ones come from `receive`. If the
-    worker side is already closed, messages are dropped: the upstream pump closes the
-    client with the worker's code.
+    The first message is the ingress watcher's; later ones come from `receive`. A writer
+    task sends them on, so a worker that stops reading does not hide the client's leaving:
+    up to `WS_MAX_QUEUE` messages wait for the worker (as many as the other direction
+    buffers), then reading from the client pauses. Messages still waiting when the client
+    leaves get the close timeout to reach the worker.
     """
-    message = await disconnect
+    outbox: asyncio.Queue[str | bytes] = asyncio.Queue(WS_MAX_QUEUE)
+    writer = asyncio.create_task(_write_upstream(outbox, upstream))
+    try:
+        message = await disconnect
+        while message["type"] != "websocket.disconnect":
+            if message["type"] == "websocket.receive":
+                data = message.get("text")
+                if data is None:
+                    data = message.get("bytes")
+                if data is not None:
+                    await outbox.put(data)
+            message = await receive()
+        try:
+            async with asyncio.timeout(_UPSTREAM_CLOSE_TIMEOUT_S):
+                await outbox.join()
+        except TimeoutError:
+            pass  # the worker is not reading: drop the rest
+    finally:
+        await stop_task(writer)
+    code = message.get("code", 1000)
+    await _close_upstream(
+        upstream, 1000 if code in _UNSENDABLE_CLOSE_CODES else code, message.get("reason") or ""
+    )
+
+
+async def _write_upstream(outbox: asyncio.Queue[str | bytes], upstream: ClientConnection) -> None:
+    """Send queued client messages to the worker. Once the worker side is closed they are
+    dropped: the upstream pump closes the client with the worker's code."""
     while True:
-        if message["type"] == "websocket.disconnect":
-            code = message.get("code", 1000)
-            await upstream.close(
-                1000 if code in _UNSENDABLE_CLOSE_CODES else code, message.get("reason") or ""
-            )
-            return
-        if message["type"] == "websocket.receive":
-            data = message.get("text")
-            if data is None:
-                data = message.get("bytes")
-            if data is not None:
-                try:
-                    await upstream.send(data)
-                except ConnectionClosed:
-                    pass
-        message = await receive()
+        data = await outbox.get()
+        try:
+            await upstream.send(data)
+        except ConnectionClosed:
+            pass
+        finally:
+            outbox.task_done()
 
 
 async def _upstream_to_client(upstream: ClientConnection, send: Send) -> None:
@@ -188,7 +223,7 @@ async def _upstream_to_client(upstream: ClientConnection, send: Send) -> None:
         except OSError:
             pass
     except OSError:
-        await upstream.close()
+        await _close_upstream(upstream)
 
 
 async def relay_websocket(
@@ -200,11 +235,13 @@ async def relay_websocket(
     platform: LbPlatform,
     scheduler: Scheduler,
     timings: LbTimings,
+    on_accept: Callable[[], None],
 ) -> tuple[int | None, int, RequestOutcome]:
     """Relay one leased upgrade; return the status sent (None: nothing), body length, outcome.
 
     `disconnect` is the ingress's watcher, the only `receive()` caller so far; the client
-    pump takes over by consuming its result.
+    pump takes over by consuming its result. `on_accept` runs once the 101 is sent, so a
+    session that then fails with an error is still logged with it.
     """
     worker = lease.worker
     assert worker is not None
@@ -274,6 +311,7 @@ async def relay_websocket(
             )
         except OSError:
             return None, 0, "client_disconnect"
+        on_accept()
         # After 101 no deadline applies (probed: a 90 s idle session survived); the
         # emulator sets no idle limit either (local).
         pumps = [
@@ -294,7 +332,7 @@ async def relay_websocket(
             await send({"type": "websocket.close", "code": 1001})
         except OSError:
             pass
-        await upstream.close(1001)
+        await _close_upstream(upstream, 1001)
         return 101, 0, ending_outcome(ended.result())
     finally:
         # Each step runs even if an earlier one raises (a pump re-raising its own error).

@@ -285,6 +285,12 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
                     behavior = "external"
                     assert dispatch_outcome.worker is not None
                     worker_id = dispatch_outcome.worker.worker_id
+
+                    def accepted() -> None:
+                        # Overwritten when the relay returns; kept if it raises after the 101.
+                        nonlocal status, request_outcome
+                        status, request_outcome = 101, "bad_gateway"
+
                     # Assumed: the session holds its worker slot (the lease) until it ends.
                     status, length, request_outcome = await relay_websocket(
                         scope,
@@ -295,6 +301,7 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
                         state.lb,
                         state.scheduler,
                         state.lb_timings,
+                        accepted,
                     )
             finally:
                 _release_delivered(state.lb, future)

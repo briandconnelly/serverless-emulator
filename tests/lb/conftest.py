@@ -79,6 +79,7 @@ class WsUpstream:
     base_url: str
     connections: list[WsConnection]
     # `/gate` handshakes wait for `gate`; `gate_reached` is set when one starts waiting.
+    # `/stall` sessions read nothing until `gate`.
     gate: threading.Event
     gate_reached: threading.Event
     # Handshakes the `/redirect` target received; a relay that follows no redirect leaves 0.
@@ -346,6 +347,11 @@ def _running_ws_upstream() -> Generator[WsUpstream]:
                     async for message in connection:
                         await connection.send(message)
                     return
+                if path == "/stall":  # reads nothing until `gate`: the relay's writes back up
+                    assert await asyncio.to_thread(gate.wait, 30)
+                    async for _ in connection:
+                        pass
+                    return
                 await connection.send(await connection.recv())
                 if path == "/close":
                     await connection.close(int(parse_qs(query)["code"][0]))
@@ -364,6 +370,10 @@ def _running_ws_upstream() -> Generator[WsUpstream]:
                 0,
                 process_request=process_request,
                 select_subprotocol=_select_subprotocol,
+                # Pause reading after one unread message, so `/stall` backs up the relay
+                # quickly; messages up to 16 MiB, as the relay allows.
+                max_queue=1,
+                max_size=16 * 1024 * 1024,
             ) as server,
             serve(ignore, "127.0.0.1", 0, process_request=record_redirect) as target,
         ):
