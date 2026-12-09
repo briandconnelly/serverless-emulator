@@ -317,13 +317,16 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
     HTML page (**assumed**).
   - Close codes pass both ways. A client close with no code (1005 or 1006) goes upstream
     as 1000; an upstream close with no code reaches the client as 1000, and a lost
-    upstream connection as 1011. Whichever side ends first closes the other.
-  - A session holds a worker slot (`maxConcurrency`) until it closes.
+    upstream connection as 1011 (all three **assumed**). Whichever side ends first
+    closes the other.
+  - A session holds a worker slot (`maxConcurrency`) until it closes (**assumed**).
   - Deleting or resetting the endpoint closes both sides with 1001. Pausing does not end
     open sessions, and process shutdown leaves them to uvicorn, which closes them with
     1012; the relay ignores the platform's shutdown once the session is open.
   - `x-forwarded-proto` on the upstream request is `http` or `https`; no keepalive pings
-    go upstream; the `101` carries `X-Runpod-Worker-Id` (all **assumed**).
+    go upstream; the `101` carries `X-Runpod-Worker-Id` (all **assumed**). The worker's
+    other `101` headers (`Set-Cookie`, for example) are not relayed: the client's `101`
+    has only the subprotocol and `X-Runpod-Worker-Id` (**assumed**).
   - The request log records a `GET`, status `101` once accepted, and `null` when the
     client left before anything was sent. The `websockets` package is a runtime
     dependency; its `websockets.client` logger at DEBUG would show upstream request
@@ -340,7 +343,8 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
 - Every in-flight LB request is a record with a generation; each transition (dispatched,
   headers sent, done, failed) happens once, and in-flight counts are released exactly
   once. Defined endings: client disconnect (cancel upstream, release), worker removal or
-  replacement (in-flight requests finish; waiting ones re-select), endpoint pause
+  replacement (in-flight requests finish; waiting ones re-select, except strict waiters
+  for a removed worker, which end with the 404 `affinity_worker_gone`), endpoint pause
   (waiting requests get the paused response), endpoint deletion, `reset` and shutdown
   (waiting and in-flight requests end, including those still uploading their body,
   sockets closed, health checks cancelled).

@@ -292,7 +292,8 @@ curl -s "${API[@]}" "localhost:8000/_lb/v1/$lb/hello?x=1"
 - **Worker affinity.** The `X-Runpod-Worker-Id` request header (the first one, if several
   are sent) picks the worker. `<id>` is soft: that worker if it can serve, else any ready
   worker. `strict <id>` and `strict-resume <id>` serve only that worker. A strict request
-  waits while it is busy or not ready, then gets `400` after 300 s (emulator clock); an id
+  waits while it is busy, not ready or not active (beyond `workers.max`), then gets `400`
+  after 300 s (emulator clock); an id
   no worker is registered under gets `404` at once, and so does a strict waiter whose
   worker is removed. `strict-resume` behaves as `strict`: registered workers never scale
   down, so it is partial. Scripted behaviors ignore the header. The worker's id is
@@ -304,7 +305,9 @@ curl -s "${API[@]}" "localhost:8000/_lb/v1/$lb/hello?x=1"
   (`403` for a refusal; a redirect is relayed, never followed) and the client sees no
   `101`. Text and binary messages, the worker's subprotocol and close codes are relayed
   both ways, up to 16 MiB per message. A session holds one of the worker's
-  `maxConcurrency` slots until it closes and has no idle limit. Deleting or resetting
+  `maxConcurrency` slots until it closes and has no idle limit. The `101` carries the
+  worker's subprotocol and `X-Runpod-Worker-Id` only; the worker's other `101` headers
+  (`Set-Cookie`, for example) are not relayed. Deleting or resetting
   the endpoint closes sessions with `1001`; process shutdown leaves them to uvicorn,
   which closes them with `1012`.
 - **Manual clock.** The 330 s timeout, the 300 s strict wait and scripted `delayMs` run on the emulator's clock:
@@ -355,7 +358,10 @@ gap row "`requestUrls` host vs. path prefix" there covers the path prefix.
 - WebSockets: `x-forwarded-proto` is `http` or `https` on the upstream request; no
   keepalive pings go upstream; the `101` carries `X-Runpod-Worker-Id`; a worker's
   redirect or other non-101 status is relayed as the probed `403` is; an unreachable
-  worker gets the `502`; a client close without a code goes upstream as `1000`.
+  worker gets the `502`; a client close without a code goes upstream as `1000`; an
+  upstream close without a code reaches the client as `1000` and a lost upstream
+  connection as `1011`; a session holds a worker slot until it closes; the worker's other
+  `101` headers are not relayed.
 
 **Not emulated** (gaps, with no live observation to follow):
 

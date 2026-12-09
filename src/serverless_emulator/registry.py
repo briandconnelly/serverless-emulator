@@ -386,7 +386,8 @@ FEATURES: tuple[Feature, ...] = (
         ),
         assumed=True,
     ),
-    # Assumed: the strict-waiter timeout error and the removed-worker cases.
+    # Assumed: the removed-worker cases and the 404 and 400 detail texts (the emulator's
+    # wording). The strict-waiter timeout's 400 status and title are probed.
     Feature(
         "lb.affinity",
         "lb",

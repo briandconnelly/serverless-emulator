@@ -172,6 +172,7 @@ async def _upstream_to_client(upstream: ClientConnection, send: Send) -> None:
                 await send({"type": "websocket.send", "bytes": data})
     except ConnectionClosed as exc:
         received = exc.rcvd
+        # Assumed: a lost connection maps to 1011 and an empty close frame to 1000.
         if received is None:  # the connection dropped without a close frame
             code, reason = 1011, ""
         elif received.code == 1005:  # an empty close frame
@@ -262,7 +263,8 @@ async def relay_websocket(
                 {
                     "type": "websocket.accept",
                     "subprotocol": upstream.subprotocol,
-                    # Assumed: the probe recorded no 101 headers.
+                    # Assumed: the probe recorded no 101 headers. The worker's own 101
+                    # headers (e.g. Set-Cookie) are not relayed.
                     "headers": [(WORKER_ID_HEADER.encode(), worker.worker_id.encode())],
                 }
             )

@@ -285,6 +285,7 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
                     behavior = "external"
                     assert dispatch_outcome.worker is not None
                     worker_id = dispatch_outcome.worker.worker_id
+                    # Assumed: the session holds its worker slot (the lease) until it ends.
                     status, length, request_outcome = await relay_websocket(
                         scope,
                         receive,
