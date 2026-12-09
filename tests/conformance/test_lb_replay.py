@@ -105,3 +105,33 @@ def test_hold_barrier_raises_when_the_hold_never_arrives(monkeypatch: pytest.Mon
         with pytest.raises(TimeoutError, match="worker-1"):
             target.lb_hold_started("ep1", "worker-1")
     control.close()
+
+
+def test_hold_barrier_bounds_each_poll_by_its_budget() -> None:
+    timeouts: list[dict[str, float | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, json={"workers": [{"workerId": "worker-1", "inFlight": 1}]})
+
+    control = httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="http://control", timeout=150
+    )
+    with httpx.Client() as client:
+        LbReplayTarget(client, control).lb_hold_started("ep1", "worker-1")
+    [timeout] = timeouts
+    bound = lb_replay.HOLD_BARRIER_TIMEOUT_S
+    assert all(value is not None and 0 < value <= bound for value in timeout.values()), timeout
+    control.close()
+
+
+def test_hold_barrier_stalled_poll_is_a_timeout() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("stalled", request=request)
+
+    control = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://control")
+    with httpx.Client() as client:
+        target = LbReplayTarget(client, control)
+        with pytest.raises(TimeoutError, match="worker-1"):
+            target.lb_hold_started("ep1", "worker-1")
+    control.close()

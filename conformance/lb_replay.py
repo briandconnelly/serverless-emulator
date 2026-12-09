@@ -377,14 +377,22 @@ class LbReplayTarget(EmulatorTarget):
         """Wait until `worker_id` has a request in flight, as the hold's head start ensures
         live. Raises `TimeoutError` after `HOLD_BARRIER_TIMEOUT_S` of wall time."""
         deadline = time.monotonic() + HOLD_BARRIER_TIMEOUT_S
+        expired = TimeoutError(f"no request reached {worker_id} on {endpoint_id}")
         while True:
-            response = self._control_client.get(f"/_emulator/v1/endpoints/{endpoint_id}/lb/workers")
+            # Each poll gets only the budget left, not the control client's long timeout.
+            remaining = max(deadline - time.monotonic(), _HOLD_BARRIER_INTERVAL_S)
+            try:
+                response = self._control_client.get(
+                    f"/_emulator/v1/endpoints/{endpoint_id}/lb/workers", timeout=remaining
+                )
+            except httpx.TimeoutException as exc:
+                raise expired from exc
             response.raise_for_status()
             for worker in response.json()["workers"]:
                 if worker["workerId"] == worker_id and worker["inFlight"] >= 1:
                     return
             if time.monotonic() >= deadline:
-                raise TimeoutError(f"no request reached {worker_id} on {endpoint_id}")
+                raise expired
             time.sleep(_HOLD_BARRIER_INTERVAL_S)
 
 
