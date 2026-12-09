@@ -45,17 +45,30 @@ def _split_http_url(url: str) -> SplitResult:
             or parsed.fragment
         ):
             raise _invalid("Worker URLs must be HTTP(S) URLs without userinfo or a fragment.")
-        try:
-            # Check the host the HTTP client will connect to: httpx applies IDNA, which folds
-            # case and Unicode dots (U+3002, U+FF0E, U+FF61) that `urlsplit` keeps.
-            normalized_host = httpx.URL(url).host.rstrip(".").lower()
-        except (httpx.InvalidURL, UnicodeError):
-            raise _invalid("Worker URL host is not a valid hostname.") from None
-        if any(
-            normalized_host == domain or normalized_host.endswith(f".{domain}")
-            for domain in _RUNPOD_HOSTS
-        ):
-            raise _invalid("Worker URLs must not target Runpod hosts.")
+        # Check every host the URL can reach: the `urlsplit` host, and the host httpx
+        # connects to for both the URL as given and the form `urlsplit` normalizes it to
+        # (an origin is stored that way). httpx applies IDNA, which folds case and Unicode
+        # dots (U+3002, U+FF0E, U+FF61) that `urlsplit` keeps, while `urlsplit` strips
+        # leading whitespace that leaves httpx with no host at all.
+        hosts = [host]
+        for form in (url, urlunsplit(parsed)):
+            try:
+                client_host = httpx.URL(form).host
+            except (httpx.InvalidURL, UnicodeError):
+                raise _invalid("Worker URL host is not a valid hostname.") from None
+            if not client_host:
+                raise _invalid("Worker URL host is not a valid hostname.")
+            hosts.append(client_host)
+        # A percent sign (including httpx's escape of a space) never makes a valid host.
+        if any("%" in candidate for candidate in hosts):
+            raise _invalid("Worker URL host is not a valid hostname.")
+        for candidate in hosts:
+            normalized_host = candidate.rstrip(".").lower()
+            if any(
+                normalized_host == domain or normalized_host.endswith(f".{domain}")
+                for domain in _RUNPOD_HOSTS
+            ):
+                raise _invalid("Worker URLs must not target Runpod hosts.")
         return parsed
     except ValueError:
         raise _invalid("Worker URL is not a valid HTTP(S) URL.") from None

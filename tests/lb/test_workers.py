@@ -137,6 +137,35 @@ def test_unicode_runpod_health_url_is_rejected_on_register(rig: Rig) -> None:
     assert_problem(response, 422)
 
 
+# Whitespace that `urlsplit` strips (or keeps in the host) must not hide a Runpod host, and
+# a percent-encoded host can never be valid.
+@pytest.mark.parametrize(
+    "url",
+    [
+        " https://api.runpod.io",
+        "\thttps://api.runpod.io",
+        "https://api.runpod.io ",
+        "https://api%2Erunpod.io",
+        "https://worker%2Eexample",
+    ],
+)
+def test_whitespace_and_percent_hosts_are_rejected(url: str) -> None:
+    for validate in (validate_origin, validate_health_url):
+        with pytest.raises(ProblemError) as caught:
+            validate(url)
+        assert caught.value.status == 422
+
+
+@pytest.mark.parametrize(
+    "url", [" https://api.runpod.io", "\thttps://api.runpod.io", "https://api.runpod.io "]
+)
+def test_whitespace_runpod_url_is_rejected_on_register(rig: Rig, url: str) -> None:
+    assert_problem(rig.control.put(rig.worker_url(), json={"url": url}), 422)
+    response = rig.control.put(rig.worker_url(), json={"url": "http://worker", "healthUrl": url})
+    assert_problem(response, 422)
+    assert rig.state.lb.get(rig.endpoint_id, "worker-1") is None
+
+
 def test_control_token_must_be_configured(spec: Spec) -> None:
     rig = make_rig(spec, token=None)
     body = assert_problem(rig.control.put(rig.worker_url(), json={"url": "http://worker"}), 403)
