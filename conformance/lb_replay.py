@@ -6,6 +6,7 @@ conformance LB handler (`conformance/lb_handler/`, `TIME_SCALE` set) for each wo
 endpoint may run and registers it through the control API. Scenario waits, client timeouts
 and handler sleeps all shrink by the same factor; client timeouts are floored at
 `LB_REPLAY_MIN_CLIENT_TIMEOUT_S` so loopback requests are never cut short by the scale.
+Stream capture times are scaled back, so scenarios read them in scenario time.
 tests/conformance/test_fixtures.py compares the result with the live fixture (`compare_lb`).
 """
 
@@ -16,7 +17,7 @@ import socket
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 import httpx
@@ -152,6 +153,11 @@ def _serve_app(
 
 def _scaled_timeout(seconds: float) -> float:
     return max(seconds * LB_REPLAY_TIME_SCALE, LB_REPLAY_MIN_CLIENT_TIMEOUT_S)
+
+
+def _unscaled_ms(wall_ms: int) -> int:
+    """Wall-clock milliseconds on the scaled replay, as milliseconds of scenario time."""
+    return round(wall_ms / LB_REPLAY_TIME_SCALE)
 
 
 class LbReplayTarget(EmulatorTarget):
@@ -306,13 +312,23 @@ class LbReplayTarget(EmulatorTarget):
         max_s: float,
         max_bytes: int,
     ) -> Capture | TransportFailure:
-        return super().lb_stream(
+        capture = super().lb_stream(
             endpoint_id,
             method,
             path,
             headers=headers,
             max_s=_scaled_timeout(max_s),
             max_bytes=max_bytes,
+        )
+        if isinstance(capture, TransportFailure):
+            return capture
+        # The capture timed wall-clock milliseconds; scenarios compare them with
+        # scenario-time thresholds, so report them in scenario time.
+        return replace(
+            capture,
+            headers_ms=_unscaled_ms(capture.headers_ms),
+            lines=[(_unscaled_ms(ms), line) for ms, line in capture.lines],
+            elapsed_ms=_unscaled_ms(capture.elapsed_ms),
         )
 
 
