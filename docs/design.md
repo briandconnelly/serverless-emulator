@@ -128,7 +128,7 @@ seam:
 | Seam | v1 implementation | Later |
 |---|---|---|
 | **Surface modules**: each API group is its own router + models package (`management`, `jobs`, `control`, and `worker` for the SDK's worker protocol) | the four groups | GraphQL, pods, volumes as new modules |
-| **Endpoint kind**: per `type`, a strategy that validates creation, builds `requestUrls`, and mounts job routes | `QUEUE` | `LOAD_BALANCER` |
+| **Endpoint kind**: per `type`, a strategy that validates creation, builds `requestUrls`, and mounts job routes | `QUEUE`; `LOAD_BALANCER` (HTTP relay; see [design-load-balanced.md](design-load-balanced.md)) | — |
 | **Worker**: turns a claimed job into an outcome over time | `ScriptedWorker` or a developer-started SDK worker through `/_worker/v1/...` | container-backed worker running the developer's image (approach A) |
 | **Behavior selection**: picks the behavior for a job | FIFO queue per endpoint, plus per-job-id retry behaviors | input matching for concurrent tests |
 | **Clock**: monotonic time + timers | `RealClock`, `ManualClock` | — |

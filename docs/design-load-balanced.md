@@ -348,7 +348,7 @@ New surface `lb`. Rows, each supported only with fixture steps (or `assumed=True
 partly evidenced): `management.endpoints.type.LOAD_BALANCER`,
 `management.rule.lb-scaling-request-count`, `lb.http` (methods, paths, query, headers,
 status passthrough), `lb.auth`, `lb.kind-mismatch`, `lb.health-url`, `lb.stream` (SSE),
-`lb.no-workers`, `lb.cold-start`, `lb.processing-timeout`, `lb.payload-limit`,
+`lb.no-workers`, `lb.cold-start`, `lb.processing-timeout`, `lb.payload`,
 `lb.bad-gateway`, and in Plan 8 `lb.websocket`, `lb.affinity`. Control routes have no rows
 (Plan 5's reasoning). The fixture gate, the generated matrix and the old 501 tests change
 with the surface.
@@ -479,9 +479,9 @@ Design changes these verdicts make (Plan 7 builds to them):
 - Ingress: Bearer or bare key; `PATCH`, `OPTIONS` and `HEAD` are rejected with 403 before
   behavior selection; `Authorization` is stripped before forwarding.
 - No 30 MB payload limit at the probed size: the emulator enforces none until the real
-  limit is probed (`lb.payload-limit` stays unsupported).
+  limit is probed (`lb.payload` is supported: 31 MiB probed).
 - No worker: the request waits until a worker is ready or the client disconnects; no
-  2 min answer is emulated (`lb.no-workers` partial, documented).
+  2 min answer is emulated (`lb.no-workers` supported and **assumed**).
 - Processing timeout: 504 at 5.5 min before headers only; endpoint `timeout` is ignored
   for LB requests.
 

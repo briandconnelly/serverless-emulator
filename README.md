@@ -127,9 +127,9 @@ Control API, under `http://localhost:8001/_emulator/v1`:
 | `POST /endpoints/{id}/behaviors` | Queue behaviors (a non-empty list); each attempt, a new job or a retry, takes the next one. |
 | `POST /jobs/{job_id}/retry-behavior` | The behavior for that job's next retry. |
 | `GET /endpoints/{id}/jobs` | `{"jobs": [...]}` with each job's request, history, error and `workerId`. |
-| `GET /clock` | `{"mode", "nowMs", "pendingRunsync"}`. |
+| `GET /clock` | `{"mode", "nowMs", "pendingRunsync", "pendingLb"}`; `pendingLb` counts load-balanced requests waiting for a worker or a scripted delay. |
 | `POST /clock/advance` | Body `{"ms": n}`; manual clock only (409 otherwise). |
-| `POST /reset` | Delete all templates, endpoints, jobs and behaviors (204). The clock keeps its time. |
+| `POST /reset` | Delete all templates, endpoints, jobs and behaviors, plus load-balanced workers, scripted responses and request logs (204). The clock keeps its time. |
 
 **`runsync` under the manual clock.** `/runsync` returns when the job finishes or its
 `wait` expires (default 90 s); on expiry it returns the current status and the job keeps
@@ -247,7 +247,8 @@ emulator does not start workers: register the address of a server you started, t
 requests to the endpoint.
 
 ```sh
-# $lb is the endpoint's id. Register a worker. The control API needs EMULATOR_CONTROL_TOKEN set (otherwise 403).
+# $lb is the endpoint's id. Register a worker (the LB control routes need
+# EMULATOR_CONTROL_TOKEN set).
 curl -sf "${CTL[@]}" -X PUT "localhost:8001/_emulator/v1/endpoints/$lb/lb/workers/w1" \
   -d '{"url":"http://host.docker.internal:8080"}'
 
@@ -269,19 +270,26 @@ curl -s "${API[@]}" "localhost:8000/_lb/v1/$lb/hello?x=1"
   cookies with `Path=/` are shared by all endpoints.
 - **Auth and methods.** `Authorization: Bearer <key>` or a bare key (checked against
   `EMULATOR_API_KEY` if set); otherwise `401`. `PATCH`, `OPTIONS` and `HEAD` return `403`
-  without reaching the worker. Queue routes on an LB endpoint, and the LB path of a queue
-  endpoint, return `400`. An endpoint with `workers.max` 0 returns `409`
+  without reaching the worker. `run`, `runsync` and the OpenAI routes on an LB endpoint, and
+  the LB path of a queue endpoint, return `400` (the other queue routes are **assumed** to
+  as well); `/v2/<id>/health` on an LB endpoint is served (`200`, queue-style body). An endpoint with `workers.max` 0 returns `409`
   (`ENDPOINT_PAUSED`).
 - **Waiting.** With no ready worker, a request waits until one is ready or the client gives
   up; the emulator sends no "no workers" answer. If the worker's data port refuses
   connections, the request gets a `502` HTML page. Without response headers after
-  330 s the request gets a `504`; once headers are out, there is no time limit. Bodies
-  and responses are streamed with no size limit. A worker whose health later fails keeps
+  330 s the request gets a `504`; once headers are out, there is no time limit. Request
+  bodies are buffered and responses streamed; there is no size limit. A worker whose health later fails keeps
   receiving requests unless the connection fails.
 - **Scripted responses.** Instead of a worker, script what an endpoint answers:
-  `PUT default-behavior` or `POST behaviors` (one-shot, in order) with
-  `{"status": 200, "headers": {}, "body": ..., "delayMs": 0, "workerId": "scripted"}`.
-  With nothing scripted, requests go to a registered worker.
+  `PUT default-behavior` with one behavior, or `POST behaviors` with a non-empty list of
+  them (one-shot, in order). A behavior is
+  `{"worker": "scripted", "status": 200, "headers": {}, "body": ..., "delayMs": 0,
+  "workerId": "scripted"}`, or `{"worker": "external"}` to use a registered worker for that
+  request. With nothing scripted, requests go to a registered worker.
+- **Manual clock.** The 330 s timeout and scripted `delayMs` run on the emulator's clock:
+  under `EMULATOR_CLOCK=manual` they fire only on `POST /clock/advance`. Wait (bounded)
+  until `GET /clock` shows `pendingLb` > 0, then advance. Worker health polling stays on
+  wall time.
 - **Request log.** `GET /_emulator/v1/endpoints/{id}/lb/requests` lists up to 1000 recent
   requests: method, path (as the worker sees it, without the query), query parameter
   names, header names, `Authorization` scheme, body length, behavior, worker id, status,
@@ -292,12 +300,17 @@ curl -s "${API[@]}" "localhost:8000/_lb/v1/$lb/hello?x=1"
   cut off and uvicorn logs `ASGI callable returned without completing response` at error
   level. This is expected.
 
+Each rule and its fixture evidence is in [docs/design-load-balanced.md](docs/design-load-balanced.md#probed-rules-load-balanced-endpoints); the
+gap row "`requestUrls` host vs. path prefix" there covers the path prefix.
+
 **Assumed** (the live probe did not settle these):
 
 - An unknown endpoint id on `/_lb/v1/<id>` returns `404` `endpoint not found`.
 - The endpoint's `ports` read `<port>/http` for each distinct `PORT` and `PORT_HEALTH`.
   Only the count was probed; the emulator reads the endpoint's own `env`, not the
   template's.
+- Queue routes other than `run`, `runsync` and the OpenAI routes on an LB endpoint return
+  `400`.
 - Among ready workers, the one with the fewest requests in flight serves the request; ties
   go to the earliest registered.
 - What happens after 200 s with no ready worker. The emulator keeps waiting.
@@ -311,7 +324,7 @@ Environment variables, all optional:
 | --- | --- | --- |
 | `EMULATOR_CLOCK` | `real` | `manual`: time moves only through `POST /clock/advance`. `real`: queue delays, execution and timeouts take wall-clock time. |
 | `EMULATOR_API_KEY` | unset | Require this key. Management accepts `Authorization: Bearer <key>`; jobs also accept a bare `Authorization: <key>`. |
-| `EMULATOR_CONTROL_TOKEN` | unset | Require this value in the control API's `X-Emulator-Control-Token` header. |
+| `EMULATOR_CONTROL_TOKEN` | unset | Require this value in the control API's `X-Emulator-Control-Token` header. The load-balancer control routes answer `403` until it is set. |
 | `EMULATOR_STRICT` | on | `0` or `false`: unsupported request features are ignored with an `X-Emulator-Warning` header instead of returning `501`. `/status-sync` and other OpenAI paths return `501` regardless. |
 | `EMULATOR_PUBLIC_URL` | unset | Base of the URLs the emulator returns. Unset: taken from the request's `Host`. |
 | `EMULATOR_SPEC_PATH` | set in the image | Read the OpenAPI document from this file; its digest is still checked. |
@@ -325,7 +338,8 @@ what the live API does: a [conformance harness](conformance/README.md) runs scen
 against real Runpod, records normalized responses as fixtures, and CI checks the emulator
 against them. Where the live API and the docs disagree, the emulator follows the live
 API. For example, in the scenarios probed, a job past its execution timeout ended `FAILED`,
-not the documented `TIMED_OUT`. [docs/design.md](docs/design.md) lists every rule and its
+not the documented `TIMED_OUT`. [docs/design.md](docs/design.md) and
+[docs/design-load-balanced.md](docs/design-load-balanced.md) list every rule and its
 evidence.
 
 **Not supported:**
@@ -374,7 +388,7 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `lb.cold-start` | lb | supported |
 | `lb.health-url` | lb | supported |
 | `lb.http` | lb | supported (assumed) |
-| `lb.kind-mismatch` | lb | supported |
+| `lb.kind-mismatch` | lb | supported (assumed) |
 | `lb.methods` | lb | supported |
 | `lb.no-workers` | lb | supported (assumed) |
 | `lb.paused` | lb | supported |
@@ -412,7 +426,7 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `management.templates.list` | management | supported |
 | `management.templates.update` | management | supported |
 
-*(assumed)*: supported by a rule the live probe did not settle; see [Probed rules](docs/design.md#probed-rules).
+*(assumed)*: supported by a rule the live probe did not settle; see [Probed rules](docs/design.md#probed-rules) and, for load-balanced endpoints, [Probed rules: load-balanced endpoints](docs/design-load-balanced.md#probed-rules-load-balanced-endpoints).
 <!-- matrix:end -->
 
 </details>

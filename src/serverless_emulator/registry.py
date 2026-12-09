@@ -270,8 +270,8 @@ FEATURES: tuple[Feature, ...] = (
     ),
     # Load-balanced HTTP (docs/design-load-balanced.md, "Probed rules: load-balanced
     # endpoints"). Assumed, on `lb.http`: an unknown endpoint id on `/_lb/v1/<id>` answers 404
-    # `endpoint not found`, and the worker chosen among ready workers (fewest in flight, then
-    # the earliest registered).
+    # `endpoint not found`, and which ready worker is chosen (fewest in flight, then
+    # earliest registered).
     Feature(
         "lb.http",
         "lb",
@@ -299,12 +299,15 @@ FEATURES: tuple[Feature, ...] = (
         Status.SUPPORTED,
         ("lb_requests:echo patch", "lb_requests:echo options", "lb_requests:echo head"),
     ),
+    # Probed: /run, /runsync and the OpenAI routes answer 400, /health is served, and the LB
+    # host of a queue endpoint answers 400. Assumed: the other queue routes answer 400.
     Feature(
         "lb.kind-mismatch",
         "lb",
         "queue routes on a load-balanced endpoint and the LB host of a queue endpoint",
         Status.SUPPORTED,
         ("lb_kind_mismatch:run on lb endpoint", "lb_kind_mismatch:lb host of queue endpoint"),
+        assumed=True,
     ),
     Feature(
         "lb.paused",
@@ -515,6 +518,8 @@ def render_matrix() -> str:
     lines += [
         "",
         "*(assumed)*: supported by a rule the live probe did not settle; see "
-        "[Probed rules](docs/design.md#probed-rules).",
+        "[Probed rules](docs/design.md#probed-rules) and, for load-balanced endpoints, "
+        "[Probed rules: load-balanced endpoints]"
+        "(docs/design-load-balanced.md#probed-rules-load-balanced-endpoints).",
     ]
     return "\n".join(lines)
