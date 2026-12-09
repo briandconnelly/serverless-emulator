@@ -117,13 +117,14 @@ def test_auth_scheme_bearer_bare_and_absent(lb_auth: Lb) -> None:
     with httpx.Client(trust_env=False) as client:
         assert client.get(lb_auth.url()).status_code == 401
     wait_until(lambda: len(_requests(lb_auth)) == 4)
-    entries = _requests(lb_auth)
-    assert [entry["authScheme"] for entry in entries] == ["bearer", "bare", "bare", None]
-    assert [entry["outcome"] for entry in entries] == [
-        "completed",
-        "completed",
-        "rejected",
-        "rejected",
+    # Entries are appended as requests end, and a relayed request can end after the client
+    # has its response, so the order is not the send order.
+    seen = sorted((str(entry["authScheme"]), entry["outcome"]) for entry in _requests(lb_auth))
+    assert seen == [
+        ("None", "rejected"),
+        ("bare", "completed"),
+        ("bare", "rejected"),
+        ("bearer", "completed"),
     ]
     assert auth_scheme(None) is None
 
