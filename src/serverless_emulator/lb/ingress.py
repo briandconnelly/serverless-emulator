@@ -27,8 +27,8 @@ if TYPE_CHECKING:
 def _scripted_response(behavior: LbBehavior) -> Response:
     body = behavior.body
     content_type: str | None = None
-    # 204 and 304 responses cannot carry a body; Starlette then omits Content-Length too.
-    if body is None or behavior.status in (204, 304):
+    # 204, 205 and 304 responses cannot carry a body (RFC 9110).
+    if body is None or behavior.status in (204, 205, 304):
         content = b""
     elif isinstance(body, str):
         content = body.encode()

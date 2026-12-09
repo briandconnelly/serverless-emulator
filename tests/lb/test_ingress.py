@@ -317,7 +317,7 @@ def test_scripted_response_and_delay(lb_manual: Lb) -> None:
     assert response.headers["content-type"].startswith("text/html")
 
 
-@pytest.mark.parametrize("status", [204, 304])
+@pytest.mark.parametrize("status", [204, 205, 304])
 def test_scripted_no_body_status_sends_no_body(lb_manual: Lb, status: int) -> None:
     lb = lb_manual
     lb.state.lb.queue_behaviors(
@@ -329,7 +329,10 @@ def test_scripted_no_body_status_sends_no_body(lb_manual: Lb, status: int) -> No
         assert head.startswith(f"HTTP/1.1 {status}".encode()), head
         assert body == b""
         lines = head.lower().split(b"\r\n")
-        assert not [line for line in lines if line.startswith(b"content-length:")], head
+        # RFC 9110: a 205 states its empty body as Content-Length 0; 204 and 304 send none.
+        expected_length = [b"content-length: 0"] if status == 205 else []
+        content_length = [line for line in lines if line.startswith(b"content-length:")]
+        assert content_length == expected_length, head
         assert not [line for line in lines if line.startswith(b"content-type:")], head
 
 
