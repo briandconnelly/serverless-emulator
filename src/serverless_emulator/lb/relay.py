@@ -13,6 +13,7 @@ from starlette.types import Message, Receive, Scope, Send
 from serverless_emulator.errors import problem_response
 from serverless_emulator.kinds import LB_PREFIX
 from serverless_emulator.lb.dispatch import PROCESSING_TIMEOUT, Ending, LbPlatform, Lease
+from serverless_emulator.lb.log import ending_outcome
 
 if TYPE_CHECKING:
     from serverless_emulator.jobs.scheduler import Scheduler
@@ -109,18 +110,21 @@ class Relay:
         scheduler: Scheduler,
         timings: LbTimings,
         platform: LbPlatform,
-    ) -> None:
+    ) -> Literal[
+        "completed", "timeout", "bad_gateway", "client_disconnect", "no_workers", "rejected"
+    ]:
         """Relay one leased request, bounded until headers by the processing deadline."""
         worker = lease.worker
         assert worker is not None
         loop = asyncio.get_running_loop()
         headers_arrived = False  # the worker answered: the processing deadline is over
         response_started = False  # the client has our response headers
+        transport_error = False
         reason: Ending | Literal["disconnect"] | None = None
         timer_id: int | None = None
 
         async def upstream() -> None:
-            nonlocal headers_arrived, response_started
+            nonlocal headers_arrived, response_started, transport_error
             response: httpx.Response | None = None
             try:
                 try:
@@ -183,6 +187,7 @@ class Relay:
                     if response is not None:
                         await response.aclose()
             except httpx.TransportError:
+                transport_error = True
                 # Once headers went out, only closing the client connection can report an
                 # upstream failure; a second response (such as a 502) is impossible.
                 if not response_started:
@@ -215,7 +220,7 @@ class Relay:
                 upstream_task.cancel()
                 await _wait_for_inner(upstream_task)
                 await render_ending(tracked)(scope, receive, send)
-                return
+                return ending_outcome(tracked)
 
             done, _ = await asyncio.wait(
                 {upstream_task, disconnect}, return_when=asyncio.FIRST_COMPLETED
@@ -230,9 +235,15 @@ class Relay:
                     raise
                 if reason is None:
                     raise
-            if reason is None or reason == "disconnect" or response_started:
-                return
-            await render_ending(reason)(scope, receive, send)
+            if reason is not None and reason != "disconnect" and not response_started:
+                await render_ending(reason)(scope, receive, send)
+            if transport_error:
+                return "bad_gateway"
+            if reason == "disconnect":
+                return "client_disconnect"
+            if isinstance(reason, Ending):
+                return ending_outcome(reason)
+            return "completed"
         finally:
             if timer_id is not None:
                 scheduler.cancel_call(timer_id)

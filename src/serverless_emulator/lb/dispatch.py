@@ -15,6 +15,7 @@ import httpx
 from serverless_emulator.errors import ProblemError
 from serverless_emulator.jobs.scheduler import Scheduler
 from serverless_emulator.lb.behaviors import LbBehavior, LbBehaviors
+from serverless_emulator.lb.log import RequestEntry, RequestLog
 from serverless_emulator.lb.workers import LbWorker, default_health_url, health_from_status
 from serverless_emulator.store import Store
 
@@ -74,6 +75,7 @@ class LbPlatform:
         self._next_order = 1
         self._next_generation = 1
         self._behaviors = LbBehaviors()
+        self.request_log = RequestLog()
         self._waiter_ids = itertools.count(1)
         self._waiters: dict[int, _Waiter] = {}
         self._external_waiters: dict[str, deque[int]] = {}
@@ -259,6 +261,16 @@ class LbPlatform:
         with self._scheduler.lock:
             return len(self._waiters)
 
+    def log_request(self, entry: RequestEntry) -> None:
+        """Log a request only while its endpoint still exists."""
+        with self._scheduler.lock:
+            if entry.endpoint_id in self._store.endpoints:
+                self.request_log.record(entry.endpoint_id, entry)
+
+    def requests(self, endpoint_id: str) -> builtins.list[RequestEntry]:
+        with self._scheduler.lock:
+            return self.request_log.entries(endpoint_id)
+
     def _add_waiter(self, waiter: _Waiter, *, scripted: bool = False) -> int:
         waiter_id = next(self._waiter_ids)
         self._waiters[waiter_id] = waiter
@@ -421,12 +433,14 @@ class LbPlatform:
         self._cancel_tracked(ENDPOINT_GONE, endpoint_id)
         self.workers.pop(endpoint_id, None)
         self._behaviors.forget_endpoint(endpoint_id)
+        self.request_log.forget(endpoint_id)
 
     def reset(self) -> None:
         with self._scheduler.lock:
             self._end_all(RESET)
             self.workers.clear()
             self._behaviors.reset()
+            self.request_log.clear()
 
     def shutdown(self) -> None:
         with self._scheduler.lock:

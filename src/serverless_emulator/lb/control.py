@@ -169,6 +169,12 @@ async def list_workers(endpoint_id: str, request: Request) -> dict[str, object]:
     return {"workers": [_worker_body(worker) for worker in _platform(request).list(endpoint_id)]}
 
 
+@router.get("/endpoints/{endpoint_id}/lb/requests")
+async def list_requests(endpoint_id: str, request: Request) -> dict[str, object]:
+    _require_lb_endpoint(request, endpoint_id)
+    return {"requests": [entry.to_json() for entry in _platform(request).requests(endpoint_id)]}
+
+
 @router.put("/endpoints/{endpoint_id}/lb/default-behavior")
 async def set_default_behavior(endpoint_id: str, request: Request) -> dict[str, object]:
     body = await json_body(request)  # read outside the lock: never hold it across an await

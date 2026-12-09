@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import parse_qsl
 
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -16,6 +17,7 @@ from serverless_emulator.kinds import LB_PREFIX
 from serverless_emulator.lb import dispatch
 from serverless_emulator.lb.behaviors import LbBehavior
 from serverless_emulator.lb.dispatch import Ending, Lease
+from serverless_emulator.lb.log import RequestEntry, RequestOutcome, auth_scheme, ending_outcome
 from serverless_emulator.lb.relay import render_ending
 
 if TYPE_CHECKING:
@@ -68,6 +70,20 @@ async def _watch_disconnect(receive: Receive) -> Message:
     return await receive()
 
 
+class _ResponseRecorder:
+    def __init__(self, send: Send) -> None:
+        self._send = send
+        self.status: int | None = None
+        self.response_length = 0
+
+    async def __call__(self, message: Message) -> None:
+        if message["type"] == "http.response.start" and self.status is None:
+            self.status = message["status"]
+        elif message["type"] == "http.response.body":
+            self.response_length += len(message.get("body", b""))
+        await self._send(message)
+
+
 async def _stop_watcher(watcher: asyncio.Task[Message]) -> None:
     watcher.cancel()
     try:
@@ -89,79 +105,131 @@ def create_lb_ingress(config: EmulatorConfig, state: EmulatorState) -> ASGIApp:
         if scope["type"] != "http":
             return
 
+        at = state.scheduler.now_ms()
+        endpoint_id = _endpoint_id(scope)
         authorization = next(
             (
                 value.decode("latin-1")
                 for key, value in scope["headers"]
                 if key.lower() == b"authorization"
             ),
-            "",
+            None,
         )
-        if not job_key_ok(authorization, config):
-            response = problem_response(401, "Unauthorized", "Missing or malformed API key.")
-            await response(scope, receive, send)
-            return
-        if scope["method"] in ("PATCH", "OPTIONS", "HEAD"):
-            response = problem_response(
-                403, "Forbidden", "This method is not allowed for load-balanced endpoints."
+        raw_path = scope.get("raw_path")
+        if not isinstance(raw_path, bytes):
+            raw_path = scope["path"].encode()
+        prefix = f"{LB_PREFIX}/{endpoint_id}".encode()
+        path = (raw_path[len(prefix) :] or b"/").decode("latin-1")
+        query_names = [
+            name
+            for name, _ in parse_qsl(
+                scope["query_string"].decode("latin-1"), keep_blank_values=True
             )
-            await response(scope, receive, send)
-            return
-
-        endpoint_id = _endpoint_id(scope)
+        ]
+        header_names = [key.decode("latin-1").lower() for key, _ in scope["headers"]]
+        recorder = _ResponseRecorder(send)
+        body = b""
+        request_outcome: RequestOutcome = "client_disconnect"
+        behavior: Literal["scripted", "external"] | None = None
+        worker_id: str | None = None
         with state.store.lock:
             record = state.store.endpoints.get(endpoint_id)
             endpoint_type = record["type"] if record is not None else None
             paused = record is not None and record["workers"]["max"] == 0
-        if record is None:
-            # Assumed: live uses a per-endpoint host, so an unknown id is a DNS failure.
-            await render_ending(dispatch.ENDPOINT_GONE)(scope, receive, send)
-            return
-        if endpoint_type == "QUEUE":
-            response = problem_response(400, "Bad Request", "not allowed for QB API")
-            await response(scope, receive, send)
-            return
-        if paused:
-            await render_ending(dispatch.PAUSED)(scope, receive, send)
-            return
-
-        body = await _read_body(receive)
-        if body is None:
-            return
-        future = state.lb.acquire(endpoint_id, asyncio.get_running_loop())
-        watcher = asyncio.create_task(_watch_disconnect(receive))
         try:
-            done, _ = await asyncio.wait({future, watcher}, return_when=asyncio.FIRST_COMPLETED)
-            if future not in done:  # the client left while waiting
+            if not job_key_ok(authorization or "", config):
+                request_outcome = "rejected"
+                response = problem_response(401, "Unauthorized", "Missing or malformed API key.")
+                await response(scope, receive, recorder)
                 return
-            outcome = future.result()
-            if isinstance(outcome, Ending):
-                await render_ending(outcome)(scope, receive, send)
-            elif watcher in done:
-                return  # a lease and a disconnect at once: nobody to answer
-            elif outcome.behavior is not None:
-                await _scripted_response(outcome.behavior)(scope, receive, send)
-            else:
-                await state.relay.forward(
-                    scope,
-                    receive,
-                    body,
-                    outcome,
-                    watcher,
-                    send,
-                    state.scheduler,
-                    state.lb_timings,
-                    state.lb,
+            if scope["method"] in ("PATCH", "OPTIONS", "HEAD"):
+                request_outcome = "rejected"
+                response = problem_response(
+                    403, "Forbidden", "This method is not allowed for load-balanced endpoints."
                 )
+                await response(scope, receive, recorder)
+                return
+            if record is None:
+                # Assumed: live uses a per-endpoint host, so an unknown id is a DNS failure.
+                await render_ending(dispatch.ENDPOINT_GONE)(scope, receive, recorder)
+                return
+            if endpoint_type == "QUEUE":
+                request_outcome = "rejected"
+                response = problem_response(400, "Bad Request", "not allowed for QB API")
+                await response(scope, receive, recorder)
+                return
+            if paused:
+                request_outcome = "rejected"
+                await render_ending(dispatch.PAUSED)(scope, receive, recorder)
+                return
+
+            read_body = await _read_body(receive)
+            if read_body is None:
+                return
+            body = read_body
+            future = state.lb.acquire(endpoint_id, asyncio.get_running_loop())
+            watcher = asyncio.create_task(_watch_disconnect(receive))
+            try:
+                done, _ = await asyncio.wait({future, watcher}, return_when=asyncio.FIRST_COMPLETED)
+                if future not in done:  # the client left while waiting
+                    return
+                dispatch_outcome = future.result()
+                if isinstance(dispatch_outcome, Ending):
+                    request_outcome = ending_outcome(dispatch_outcome)
+                    await render_ending(dispatch_outcome)(scope, receive, recorder)
+                elif watcher in done:
+                    return  # a lease and a disconnect at once: nobody to answer
+                elif dispatch_outcome.behavior is not None:
+                    behavior = "scripted"
+                    worker_id = dispatch_outcome.behavior.workerId
+                    await _scripted_response(dispatch_outcome.behavior)(scope, receive, recorder)
+                    request_outcome = "completed"
+                else:
+                    behavior = "external"
+                    assert dispatch_outcome.worker is not None
+                    worker_id = dispatch_outcome.worker.worker_id
+                    request_outcome = await state.relay.forward(
+                        scope,
+                        receive,
+                        body,
+                        dispatch_outcome,
+                        watcher,
+                        recorder,
+                        state.scheduler,
+                        state.lb_timings,
+                        state.lb,
+                    )
+            finally:
+                # Whatever the exit (served, client gone, this task cancelled): stop waiting for
+                # a lease, and release one already granted. Both are idempotent; a lease that
+                # resolves after the cancel is released by the dispatcher.
+                future.cancel()
+                if future.done() and not future.cancelled():
+                    dispatch_outcome = future.result()
+                    if isinstance(dispatch_outcome, Lease):
+                        state.lb.release(dispatch_outcome)
+                await _stop_watcher(watcher)
         finally:
-            # Whatever the exit (served, client gone, this task cancelled): stop waiting for
-            # a lease, and release one already granted. Both are idempotent; a lease that
-            # resolves after the cancel is released by the dispatcher.
-            future.cancel()
-            if future.done() and not future.cancelled():
-                outcome = future.result()
-                if isinstance(outcome, Lease):
-                    state.lb.release(outcome)
-            await _stop_watcher(watcher)
+            if record is not None:
+                state.lb.log_request(
+                    RequestEntry(
+                        endpoint_id=endpoint_id,
+                        at=at,
+                        method=scope["method"],
+                        path=path,
+                        query_names=query_names,
+                        header_names=header_names,
+                        auth_scheme=auth_scheme(authorization),
+                        body_length=len(body),
+                        behavior=behavior,
+                        worker_id=worker_id,
+                        status=recorder.status,
+                        response_length=(
+                            recorder.response_length if recorder.status is not None else None
+                        ),
+                        outcome=request_outcome,
+                        duration_ms=state.scheduler.now_ms() - at,
+                    )
+                )
 
     return app
