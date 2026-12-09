@@ -1,5 +1,6 @@
 """`RunpodServerlessEmulator`: the emulator image as a Testcontainers container."""
 
+import copy
 import logging
 import os
 import secrets
@@ -67,7 +68,9 @@ class RunpodServerlessEmulator(DockerContainer):
         if control_token == "":
             raise ValueError("control_token must not be empty; pass None to generate one")
         super().__init__(image or os.environ.get(IMAGE_ENV) or DEFAULT_IMAGE, **kwargs)
-        self.docker_client_kw: dict[str, Any] | None = kwargs.get("docker_client_kw")
+        # A snapshot, so the network and workers use the daemon the emulator resolved.
+        client_kw = kwargs.get("docker_client_kw")
+        self.docker_client_kw: dict[str, Any] | None = copy.deepcopy(client_kw)
         self._api_key = api_key
         self._control_token = control_token or secrets.token_urlsafe(16)
         self._control: EmulatorControl | None = None
@@ -197,6 +200,8 @@ class RunpodServerlessEmulator(DockerContainer):
             except Exception as exc:
                 logger.warning("Deleting deployment %s failed: %r", deployment.id, exc)
         self._release(None, force=force, delete_volume=delete_volume)
+        for deployment in list(self._deployments):
+            deployment._emulator_removed()
 
     def _release(
         self,

@@ -1,5 +1,6 @@
 """`deploy_endpoint` helpers and rollback, without Docker."""
 
+import copy
 from typing import Any, cast
 
 import pytest
@@ -122,6 +123,10 @@ class FakeControl:
     def set_default_behavior(self, endpoint_id: str, behavior: dict) -> None:
         self.calls.append(("default", endpoint_id, behavior))
 
+    def check_lb_worker(self, endpoint_id: str, worker_id: str, timeout: float) -> dict:
+        self.calls.append(("check", worker_id))
+        return {"health": "initializing"}
+
     def register_lb_worker(self, endpoint_id: str, url: str, **kwargs: Any) -> str:
         self.calls.append(("register", endpoint_id, url, kwargs))
         return kwargs["worker_id"]
@@ -220,7 +225,13 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return container
 
     monkeypatch.setattr(deploy, "_new_container", new_container)
-    monkeypatch.setattr(deploy, "create_endpoint", lambda emulator, body: dict(state["resource"]))
+
+    def create(emulator: object, body: object) -> dict:
+        state["created"] += 1
+        return copy.deepcopy(state["resource"])
+
+    state["created"] = 0
+    monkeypatch.setattr(deploy, "create_endpoint", create)
     monkeypatch.setattr(
         deploy,
         "delete_endpoint",
@@ -306,7 +317,9 @@ def test_wait_ready_with_no_workers_returns_at_once(fakes: dict[str, Any]) -> No
 def test_endpoint_id_survives_caller_edits(fakes: dict[str, Any]) -> None:
     deployment = run_deploy(FakeEmulator(FakeControl()), wait=False)
     deployment.endpoint["id"] = "other"
+    deployment.endpoint["workers"]["max"] = 5
     assert deployment.id == "ep1"
+    assert deployment.endpoint["workers"]["max"] == 3
     deployment.delete()
     assert fakes["deleted"] == ["ep1"]
 
@@ -315,8 +328,8 @@ def test_repeated_volume_source_rejected_before_create(fakes: dict[str, Any]) ->
     volumes = [("models", "/models", "rw"), ("models", "/cache", "rw")]
     with pytest.raises(ValueError, match="models"):
         run_deploy(FakeEmulator(FakeControl()), volumes=volumes)
+    assert fakes["created"] == 0
     assert fakes["built"] == []
-    assert fakes["deleted"] == []
 
 
 def test_old_image_lb_create_gets_the_hint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -331,3 +344,32 @@ def test_old_image_lb_create_gets_the_hint(monkeypatch: pytest.MonkeyPatch) -> N
         deploy.create_endpoint(emulator, {**RESOURCE, "type": "LOAD_BALANCER"})
     with pytest.raises(deploy.ManagementError):
         deploy.create_endpoint(emulator, RESOURCE)
+    # Any other 501 (a gateway's, say) is not an old image.
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: httpx.Response(501, text="no"))
+    with pytest.raises(deploy.ManagementError):
+        deploy.create_endpoint(emulator, {**RESOURCE, "type": "LOAD_BALANCER"})
+
+
+def test_lb_wait_ready_checks_nothing_after_the_deadline(fakes: dict[str, Any]) -> None:
+    fakes["resource"] = {**RESOURCE, "type": "LOAD_BALANCER"}
+    control = FakeControl()
+    deployment = run_deploy(FakeEmulator(control), wait=False)
+    with pytest.raises(TimeoutError, match="ep1-w0, ep1-w1, ep1-w2"):
+        deployment.wait_ready(timeout=0)
+    assert [call for call in control.calls if call[0] == "check"] == []
+
+
+def test_emulator_removal_settles_a_failed_endpoint_delete(
+    fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    emulator = FakeEmulator(FakeControl())
+    deployment = run_deploy(emulator, wait=False)
+
+    def timed_out(emulator: object, endpoint_id: str) -> None:
+        raise TimeoutError("DELETE timed out")
+
+    monkeypatch.setattr(deploy, "delete_endpoint", timed_out)
+    deployment.delete()
+    assert emulator._deployments == [deployment]  # kept, so the delete can be retried
+    deployment._emulator_removed()
+    assert emulator._deployments == []

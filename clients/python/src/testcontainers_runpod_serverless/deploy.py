@@ -5,6 +5,7 @@ command come from the created endpoint resource, as on Runpod; this module turns
 resource into containers on the emulator's network and wires them to it.
 """
 
+import copy
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -194,7 +195,7 @@ class Deployment:
     @property
     def endpoint(self) -> dict[str, Any]:
         """The endpoint resource the create call returned (a copy)."""
-        return dict(self._endpoint)
+        return copy.deepcopy(self._endpoint)
 
     @property
     def url(self) -> str:
@@ -354,6 +355,13 @@ class Deployment:
         if self._done >= {name for name, _ in steps}:
             self._emulator._forget(self)
 
+    def _emulator_removed(self) -> None:
+        """The emulator container is gone, and its endpoints with it: stop retrying the
+        endpoint delete. Docker cleanup steps still pending stay pending."""
+        self._done.add("endpoint")
+        if all(f"stop:{w}" in self._done for w in self._containers) and "sweep" in self._done:
+            self._emulator._forget(self)
+
     def _once(self, name: str, step: Callable[[], None]) -> Callable[[], None]:
         def run() -> None:
             try:
@@ -389,12 +397,22 @@ def create_endpoint(emulator: "RunpodServerlessEmulator", body: Mapping[str, Any
         headers={"Authorization": f"Bearer {emulator.api_key}"},
         timeout=10.0,
     )
-    if response.status_code == 501 and body.get("type") == "LOAD_BALANCER":
+    if _unsupported(response) and body.get("type") == "LOAD_BALANCER":
         # Images before load-balanced support answer 501 `emulator_unsupported`.
         raise RuntimeError(OLD_IMAGE_HINT) from ManagementError(501, response.text)
     if response.status_code != 201:
         raise ManagementError(response.status_code, response.text)
     return cast(dict, response.json())
+
+
+def _unsupported(response: httpx.Response) -> bool:
+    if response.status_code != 501:
+        return False
+    try:
+        problem = response.json()
+    except ValueError:
+        return False
+    return isinstance(problem, dict) and problem.get("code") == "emulator_unsupported"
 
 
 def delete_endpoint(emulator: "RunpodServerlessEmulator", endpoint_id: str) -> None:
