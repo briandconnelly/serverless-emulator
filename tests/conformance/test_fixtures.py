@@ -211,7 +211,7 @@ def test_supported_features_have_fixture_steps() -> None:
     fixtures = {**MANAGEMENT_FIXTURES, **JOB_FIXTURES, **LB_FIXTURES}
     supported = [f for f in FEATURES if f.status is Status.SUPPORTED]
     surfaces = {f.surface for f in supported}
-    assert {"management", "jobs"} <= surfaces <= {"management", "jobs", "lb"}
+    assert surfaces == {"management", "jobs", "lb"}
     for feature in supported:
         assert feature.fixture_steps, f"{feature.id} has no fixture_steps"
         for ref in feature.fixture_steps:

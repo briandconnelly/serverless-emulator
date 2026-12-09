@@ -1,7 +1,7 @@
 # Runpod Serverless emulator: load-balanced endpoints
 
-Date: 2026-12-08. Status: revised after builder check and Codex review; draft for
-approval. Extends `docs/design.md`; where the two disagree about load-balanced (LB)
+Date: 2026-12-08. Status: Plan 7 (management, HTTP ingress and relay, the request log)
+shipped; WebSockets and worker affinity (Plan 8) are not built. Extends `docs/design.md`; where the two disagree about load-balanced (LB)
 endpoints, this document wins until its content is folded into `design.md` (Plan 7 and
 Plan 8 do that for what each ships).
 

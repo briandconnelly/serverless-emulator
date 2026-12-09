@@ -237,12 +237,16 @@ _MANAGEMENT_RULES: tuple[tuple[str, str, Status, tuple[str, ...]], ...] = (
 FEATURES: tuple[Feature, ...] = (
     *_crud("templates", "templates", Status.SUPPORTED, _TEMPLATE_STEPS),
     *_crud("endpoints", "endpoints", Status.SUPPORTED, _ENDPOINT_STEPS),
+    # Assumed: the `ports` projection `<port>/http` (the probe saw only one entry per
+    # distinct `PORT`/`PORT_HEALTH`, values masked). It reads the endpoint's own `env`, not
+    # the template's.
     Feature(
         "management.endpoints.type.LOAD_BALANCER",
         "management",
         "load-balanced endpoints",
         Status.SUPPORTED,
         ("lb_crud:create endpoint",),
+        assumed=True,
     ),
     Feature(
         "management.endpoints.list.filters",
@@ -263,6 +267,117 @@ FEATURES: tuple[Feature, ...] = (
     *(
         Feature(f"jobs.{op}", "jobs", description, Status.SUPPORTED, steps, assumed=assumed)
         for op, (description, steps, assumed) in _JOB_OPERATIONS.items()
+    ),
+    # Load-balanced HTTP (docs/design-load-balanced.md, "Probed rules: load-balanced
+    # endpoints"). Assumed, on `lb.http`: an unknown endpoint id on `/_lb/v1/<id>` answers 404
+    # `endpoint not found`, and the worker chosen among ready workers (fewest in flight, then
+    # the earliest registered).
+    Feature(
+        "lb.http",
+        "lb",
+        "HTTP requests relayed to a load-balanced endpoint's worker",
+        Status.SUPPORTED,
+        (
+            "lb_requests:echo bearer",
+            "lb_requests:echo escaped path",
+            "lb_requests:echo repeated query and headers",
+            "lb_requests:status 418",
+        ),
+        assumed=True,
+    ),
+    Feature(
+        "lb.auth",
+        "lb",
+        "API key forms on a load-balanced endpoint (Bearer, bare, none)",
+        Status.SUPPORTED,
+        ("lb_requests:echo bare key", "lb_requests:echo no auth"),
+    ),
+    Feature(
+        "lb.methods",
+        "lb",
+        "PATCH, OPTIONS and HEAD refused with 403 on a load-balanced endpoint",
+        Status.SUPPORTED,
+        ("lb_requests:echo patch", "lb_requests:echo options", "lb_requests:echo head"),
+    ),
+    Feature(
+        "lb.kind-mismatch",
+        "lb",
+        "queue routes on a load-balanced endpoint and the LB host of a queue endpoint",
+        Status.SUPPORTED,
+        ("lb_kind_mismatch:run on lb endpoint", "lb_kind_mismatch:lb host of queue endpoint"),
+    ),
+    Feature(
+        "lb.paused",
+        "lb",
+        "a load-balanced endpoint with workers.max 0",
+        Status.SUPPORTED,
+        ("lb_paused:echo on paused endpoint",),
+    ),
+    Feature(
+        "lb.health-url",
+        "lb",
+        "requestUrls.health reaching the worker",
+        Status.SUPPORTED,
+        ("lb_health_url:get health url split port default path",),
+    ),
+    Feature(
+        "lb.cold-start",
+        "lb",
+        "holding the first request until a worker is ready, and serving a worker whose "
+        "health regresses",
+        Status.SUPPORTED,
+        ("lb_cold_start:first request", "lb_cold_start:after ping failure"),
+    ),
+    Feature(
+        "lb.stream",
+        "lb",
+        "streamed responses (SSE and slow bodies) relayed as they arrive",
+        Status.SUPPORTED,
+        ("lb_stream:sse", "lb_stream:slow body"),
+    ),
+    Feature(
+        "lb.payload",
+        "lb",
+        "request and response bodies of 31 MiB, known-length and chunked",
+        Status.SUPPORTED,
+        ("lb_payload:upload 31 MiB chunked", "lb_payload:download 31 MiB"),
+    ),
+    Feature(
+        "lb.bad-gateway",
+        "lb",
+        "502 when the worker's data port refuses connections",
+        Status.SUPPORTED,
+        ("lb_bad_gateway:echo with dead data port",),
+    ),
+    # Probed: the client got no answer in 200 s. Assumed: what happens after that (the
+    # emulator holds the request until a worker is ready or the client leaves).
+    Feature(
+        "lb.no-workers",
+        "lb",
+        "requests held while no worker is ready",
+        Status.SUPPORTED,
+        ("lb_no_workers:request with no ready worker",),
+        assumed=True,
+    ),
+    Feature(
+        "lb.processing-timeout",
+        "lb",
+        "504 after 330 s without response headers, no limit after",
+        Status.SUPPORTED,
+        ("lb_processing_timeout:sleep 400 default timeout", "lb_processing_timeout:slow body 400"),
+    ),
+    Feature(
+        "lb.websocket",
+        "lb",
+        "WebSocket upgrades on a load-balanced endpoint",
+        Status.UNSUPPORTED,
+        blocking=True,
+    ),
+    Feature(
+        "lb.affinity",
+        "lb",
+        "worker affinity through the X-Runpod-Worker-Id request header",
+        Status.UNSUPPORTED,
     ),
     # Enforced and winning over the endpoint `timeout` either way; a timeout ends FAILED.
     # Assumed: the 600 000 ms default (neither limit set) is not probed.
