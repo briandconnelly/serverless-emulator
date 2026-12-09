@@ -5,9 +5,11 @@ worker returns an answer the app can use. It checks the fields the app reads, ne
 queue the model picks. It costs money (it runs a GPU worker) and only sends jobs to the
 endpoint you name; it never creates, changes or deletes Runpod resources.
 
-Run it on its own, never in the same pytest session as the emulator tests:
+It runs only with `TICKET_ROUTER_LIVE=1` as well as the key and endpoint, so a broad pytest
+run stays offline even when you have those set for trying the app. Run it on its own, never in
+the same pytest session as the emulator tests:
 
-    RUNPOD_API_KEY=... TICKET_ROUTER_ENDPOINT_ID=... \\
+    TICKET_ROUTER_LIVE=1 RUNPOD_API_KEY=... TICKET_ROUTER_ENDPOINT_ID=... \\
         uv run pytest examples/ticket_router/test_ticket_router_live.py -v
 """
 
@@ -15,9 +17,14 @@ import os
 
 import pytest
 
-if not (os.environ.get("RUNPOD_API_KEY") and os.environ.get("TICKET_ROUTER_ENDPOINT_ID")):
+if not (
+    os.environ.get("TICKET_ROUTER_LIVE") == "1"
+    and os.environ.get("RUNPOD_API_KEY")
+    and os.environ.get("TICKET_ROUTER_ENDPOINT_ID")
+):
     pytest.skip(
-        "set RUNPOD_API_KEY and TICKET_ROUTER_ENDPOINT_ID to run the live smoke test",
+        "set TICKET_ROUTER_LIVE=1, RUNPOD_API_KEY and TICKET_ROUTER_ENDPOINT_ID to run the live "
+        "smoke test (it runs a paid job)",
         allow_module_level=True,
     )
 
@@ -32,10 +39,13 @@ TICKET = "Every time I click Export, the page shows 'Error 500: internal server 
 def test_live_endpoint_returns_usable_answer() -> None:
     # The SDK sends the API key to whatever URL it is configured with. Anything but Runpod
     # (for example, an emulator configured earlier in this process) gets nothing.
-    assert runpod.endpoint_url_base == LIVE_JOBS_URL, (
-        f"refusing to send the API key to {runpod.endpoint_url_base}; "
-        "run this file on its own, without RUNPOD_ENDPOINT_BASE_URL set"
-    )
+    # The message names the setting, not its value, which could carry a token.
+    if runpod.endpoint_url_base != LIVE_JOBS_URL:
+        pytest.fail(
+            f"refusing to send the API key: the SDK is not pointed at {LIVE_JOBS_URL}. Run this "
+            "file on its own, without RUNPOD_ENDPOINT_BASE_URL set.",
+            pytrace=False,
+        )
 
     routing = route(TICKET, os.environ["TICKET_ROUTER_ENDPOINT_ID"], timeout=TIMEOUT_S)
 
