@@ -114,7 +114,7 @@ class FakeControl:
         self.calls: list[tuple] = []
         self.workers_error = workers_error
 
-    def workers(self, endpoint_id: str) -> list[dict]:
+    def workers(self, endpoint_id: str, timeout: float | None = None) -> list[dict]:
         self.calls.append(("workers", endpoint_id))
         if self.workers_error is not None:
             raise self.workers_error
@@ -171,22 +171,26 @@ class FakeContainer:
 
 
 class FakeDocker:
-    """Answers the by-label sweep; records which label it removed."""
+    """Answers the by-label sweep with `listed` containers (one by default); records each
+    removal, and fails the ones named in `failing`."""
 
-    def __init__(self) -> None:
+    def __init__(self, listed: int = 1, failing: frozenset[int] = frozenset()) -> None:
         self.removed: list[str] = []
         outer = self
 
         class Listed:
-            def __init__(self, label: str) -> None:
+            def __init__(self, label: str, index: int) -> None:
                 self.label = label
+                self.index = index
 
             def remove(self, force: bool) -> None:
+                if self.index in failing:
+                    raise RuntimeError(f"remove {self.index} failed")
                 outer.removed.append(self.label)
 
         class Containers:
             def list(self, all: bool, filters: dict) -> list[Listed]:
-                return [Listed(filters["label"])]
+                return [Listed(filters["label"], index) for index in range(listed)]
 
         self.client = type("Client", (), {"containers": Containers()})()
 
@@ -372,4 +376,30 @@ def test_emulator_removal_settles_a_failed_endpoint_delete(
     deployment.delete()
     assert emulator._deployments == [deployment]  # kept, so the delete can be retried
     deployment._emulator_removed()
+    assert emulator._deployments == []
+
+
+def test_queue_roster_timeout_waits_for_the_deadline(fakes: dict[str, Any]) -> None:
+    import httpx
+
+    control = FakeControl(workers_error=httpx.ReadTimeout("stalled"))
+    emulator = FakeEmulator(control)
+    control.workers_error = None
+    deployment = run_deploy(emulator, wait=False)
+    control.workers_error = httpx.ReadTimeout("stalled")
+    with pytest.raises(TimeoutError, match="ep1-w0, ep1-w1, ep1-w2"):
+        deployment.wait_ready(timeout=0.3)
+    assert len([call for call in control.calls if call[0] == "workers"]) > 2  # retried
+
+
+def test_sweep_attempts_every_removal_and_stays_retryable(fakes: dict[str, Any]) -> None:
+    emulator = FakeEmulator(FakeControl())
+    deployment = run_deploy(emulator, wait=False)
+    emulator.docker = FakeDocker(listed=3, failing=frozenset({0}))
+    deployment.delete()
+    assert len(emulator.docker.removed) == 2  # the two after the failure
+    assert emulator._deployments == [deployment]  # the sweep is still pending
+    emulator.docker = FakeDocker(listed=1)
+    deployment.delete()
+    assert emulator.docker.removed == [f"{LABEL_ENDPOINT}=ep1"]
     assert emulator._deployments == []

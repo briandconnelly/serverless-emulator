@@ -225,18 +225,26 @@ class Deployment:
         budget = self._ready_timeout if timeout is None else timeout
         deadline = time.monotonic() + budget
         pending = list(self._worker_ids)
-        control = self._emulator.control
         while pending:
             if self.type == "LOAD_BALANCER":
                 pending = [w for w in pending if not self._lb_ready(w, deadline)]
             else:
-                seen = {worker["workerId"] for worker in control.workers(self.id)}
-                pending = [w for w in pending if w not in seen]
+                pending = [w for w in pending if w not in self._queue_pollers(deadline)]
             remaining = deadline - time.monotonic()
             if pending and remaining <= 0:
                 raise TimeoutError(self._not_ready_message(pending, budget))
             if pending:
                 time.sleep(min(POLL_S, remaining))
+
+    def _queue_pollers(self, deadline: float) -> set[str]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return set()
+        try:
+            roster = self._emulator.control.workers(self.id, timeout=remaining)
+        except httpx.TimeoutException:
+            return set()  # the request used up the budget; the deadline check raises
+        return {worker["workerId"] for worker in roster}
 
     def _lb_ready(self, worker_id: str, deadline: float) -> bool:
         remaining = deadline - time.monotonic()
@@ -379,11 +387,18 @@ class Deployment:
         labelled = client.containers.list(
             all=True, filters={"label": f"{LABEL_ENDPOINT}={self.id}"}
         )
+        # Every removal is attempted; the first failure is raised after, so the sweep is
+        # retried by a later delete().
+        errors: list[Exception] = []
         for container in labelled:
             try:
                 container.remove(force=True)
             except NotFound:
                 pass
+            except Exception as exc:
+                errors.append(exc)
+        if errors:
+            raise errors[0]
 
     def _delete_endpoint(self) -> None:
         # Deleting the endpoint also drops its load-balanced worker registrations.

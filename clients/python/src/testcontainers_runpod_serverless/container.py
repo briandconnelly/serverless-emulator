@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 import httpx
+from docker.errors import NotFound
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 
@@ -215,17 +216,21 @@ class RunpodServerlessEmulator(DockerContainer):
         if self._control is not None:
             self._control.close()
             self._control = None
+        # A handle is cleared only once its resource is gone, so a later stop() retries.
         errors: list[BaseException] = []
         try:
             super().stop(force=force, delete_volume=delete_volume)
+            self._container = None
+        except NotFound:
+            self._container = None
         except Exception as exc:
             errors.append(exc)
-        self._container = None
         if self._owned_network is not None:
-            network, self._owned_network = self._owned_network, None
-            self._network = None
             try:
-                network.remove()
+                self._owned_network.remove()
+                self._owned_network = self._network = None
+            except NotFound:
+                self._owned_network = self._network = None
             except Exception as exc:
                 errors.append(exc)
         if not errors:
