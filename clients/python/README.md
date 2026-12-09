@@ -37,6 +37,9 @@ call paths under it with `Authorization: Bearer <api_key>`. For a WebSocket, use
 URL with the `ws://` scheme and send the `Authorization` header in the handshake.
 
 ```python
+import httpx
+
+auth = {"Authorization": f"Bearer {emulator.api_key}"}
 control = emulator.control
 worker_id = control.register_lb_worker(endpoint_id, "http://worker:80")
 control.wait_lb_worker_ready(endpoint_id, worker_id)

@@ -105,7 +105,10 @@ class EmulatorControl:
         deadline = time.monotonic() + timeout
         health = "not checked"
         while (remaining := deadline - time.monotonic()) > 0:
-            worker = self.check_lb_worker(endpoint_id, worker_id, timeout=remaining)
+            try:
+                worker = self.check_lb_worker(endpoint_id, worker_id, timeout=remaining)
+            except httpx.TimeoutException:
+                break  # the check was given the remaining budget and used it up
             health = worker["health"]
             if health == "ready":
                 return worker
