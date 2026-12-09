@@ -51,8 +51,10 @@ filterwarnings = [
 
 [tool.ty.src]
 # The conformance handler runs in its own image with the pinned runpod SDK
-# (conformance/handler/Dockerfile), which is not a dependency of this project.
-exclude = ["conformance/handler"]
+# (conformance/handler/Dockerfile), which is not a dependency of this project. The ticket
+# router's worker is its own uv project (CUDA PyTorch, karpo-decision), installed only in its
+# image.
+exclude = ["conformance/handler", "examples/ticket_router/worker"]
 
 [tool.ty.analysis]
 # The dev group installs runpod, which depends on httpx2, so Starlette's TestClient switches
