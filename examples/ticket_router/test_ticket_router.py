@@ -17,6 +17,9 @@ import requests
 import ticket_router
 from runpod.error import JobError
 from ticket_router import OPTIONS, Routing, build_request, decide, main, route
+from urllib3.connection import HTTPConnection
+from urllib3.connectionpool import HTTPConnectionPool
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ReadTimeoutError
 
 
 def answer(choice: Any, p: Any, *, confidence: float | None = None) -> dict:
@@ -74,6 +77,7 @@ INVALID = Routing("review", "invalid_result", None)
         (with_route(probabilities={"billing": float("nan")}), INVALID),
         (with_route(probabilities={"billing": 1.5}), INVALID),
         (with_route(probabilities={"billing": -0.1}), INVALID),
+        (with_route(probabilities={"billing": 10**309}), INVALID),  # too big for a float
     ],
 )
 def test_decide(output: object, expected: Routing) -> None:
@@ -86,15 +90,6 @@ def test_cutoff_uses_probability_not_model_confidence() -> None:
         "review", "low_confidence", 0.70
     )
     assert decide(answer("billing", 0.85, confidence=0.40)) == Routing("billing", "confident", 0.85)
-
-
-def test_build_request_shape() -> None:
-    ticket = "My invoice is wrong — café ☕"
-    request = build_request(ticket)
-    assert request["input"]["state"] == ticket
-    question = request["input"]["questions"]["route"]
-    assert question["type"] == "choice"
-    assert set(question["criteria"]) == {"billing", "technical", "review"}
 
 
 class FakeEndpoint:
@@ -130,6 +125,7 @@ def fake_endpoint(monkeypatch: pytest.MonkeyPatch) -> FakeEndpoint:
     return fake
 
 
+POOL = HTTPConnectionPool("api")  # only labels the errors below; never connects
 TICKET = "The dashboard shows a 500 error when I open billing settings."
 
 
@@ -144,6 +140,13 @@ def test_route_returns_decision(fake_endpoint: FakeEndpoint) -> None:
     [
         (TimeoutError("Job timed out."), "client_timeout"),
         (requests.exceptions.ReadTimeout(), "client_timeout"),
+        # How the SDK reports a status check that kept timing out after its retries.
+        (
+            requests.exceptions.ConnectionError(
+                MaxRetryError(POOL, "/status/j", ReadTimeoutError(POOL, "/status/j", "timed out"))
+            ),
+            "client_timeout",
+        ),
         (JobError("j", "FAILED", "CUDA out of memory"), "inference_failed"),
         (JobError("j", "TIMED_OUT"), "inference_failed"),
         (JobError("j", "CANCELLED"), "inference_failed"),
@@ -159,6 +162,9 @@ def test_route_maps_errors(fake_endpoint: FakeEndpoint, error: Exception, reason
     [
         RuntimeError("Unauthorized request, please check your API key."),
         requests.exceptions.ConnectTimeout(),
+        requests.exceptions.ConnectionError(
+            MaxRetryError(POOL, "/runsync", NewConnectionError(HTTPConnection("api"), "refused"))
+        ),
         requests.exceptions.HTTPError("404 Client Error"),
     ],
 )
@@ -248,17 +254,26 @@ def test_cli_file_bad_line_names_line_number(
     assert fake_endpoint.calls == []
 
 
-@pytest.mark.parametrize("text", ['"   "', '""', "null", "5"])
-def test_cli_file_rejects_empty_or_non_text_ticket(
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"id": "b", "text": "   "}',
+        '{"id": "b", "text": ""}',
+        '{"id": "b", "text": null}',
+        '{"id": "b", "text": 5}',
+        '{"id": null, "text": "app crashes"}',
+        '{"id": 5, "text": "app crashes"}',
+        '{"id": "", "text": "app crashes"}',
+    ],
+)
+def test_cli_file_rejects_ticket_without_id_or_text(
     fake_endpoint: FakeEndpoint,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
-    text: str,
+    line: str,
 ) -> None:
-    path = write_corpus(
-        tmp_path, ['{"id": "a", "text": "refund please"}', f'{{"id": "b", "text": {text}}}']
-    )
+    path = write_corpus(tmp_path, ['{"id": "a", "text": "refund please"}', line])
     assert run_cli(monkeypatch, ["ep-1", "--file", str(path)]) == 2
     assert "line 2" in capsys.readouterr().err
     assert fake_endpoint.calls == []

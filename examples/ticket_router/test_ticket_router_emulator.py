@@ -89,8 +89,13 @@ def test_confident_answer_routes_to_queue(
     assert job["sync"] is True
     sent = job["request"]["input"]
     assert sent["state"] == TICKET
-    assert sent["questions"]["route"]["type"] == "choice"
-    assert set(sent["questions"]["route"]["criteria"]) == {"billing", "technical", "review"}
+    question = sent["questions"]["route"]
+    assert question["type"] == "choice"
+    # The model needs criteria as a mapping of option to a description it can read.
+    criteria = question["criteria"]
+    assert isinstance(criteria, dict)
+    assert set(criteria) == {"billing", "technical", "review"}
+    assert all(isinstance(text, str) and text.strip() for text in criteria.values())
 
 
 def test_unsure_answer_routes_to_review(

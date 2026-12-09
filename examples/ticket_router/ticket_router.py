@@ -10,7 +10,6 @@ Runpod itself (`RUNPOD_API_KEY`) and the code is the same.
 
 import argparse
 import json
-import math
 import sys
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
@@ -19,6 +18,7 @@ from pathlib import Path
 import requests
 import runpod
 from runpod.error import JobError
+from urllib3.exceptions import MaxRetryError, ReadTimeoutError
 
 CUTOFF = 0.80  # illustrative; tune it from your own data
 OPTIONS = ("billing", "technical", "review")
@@ -73,7 +73,9 @@ def decide(output: object) -> Routing:
     # bool is an int subclass: a True "probability" is a malformed answer, not 1.0.
     if isinstance(p, bool) or not isinstance(p, int | float):
         return INVALID
-    if not (math.isfinite(p) and 0 <= p <= 1):
+    # A range check, not math.isfinite(): it also rejects NaN and infinity, and an int too
+    # big for a float can't overflow it.
+    if not 0 <= p <= 1:
         return INVALID
     # The cutoff uses the selected option's probability; the model card does not define the
     # answer's separate `confidence` field, so it is ignored.
@@ -99,7 +101,18 @@ def route(ticket: str, endpoint_id: str, *, timeout: int = 30) -> Routing:
     # `ConnectTimeout`, a connection problem.
     except (TimeoutError, requests.exceptions.ReadTimeout):
         return Routing("review", "client_timeout", None)
+    except requests.exceptions.ConnectionError as exc:
+        # The SDK retries status checks; when they keep timing out, requests reports a
+        # ConnectionError caused by a read timeout. That is a slow job, not an outage.
+        if _caused_by_read_timeout(exc):
+            return Routing("review", "client_timeout", None)
+        raise
     return decide(output)
+
+
+def _caused_by_read_timeout(exc: requests.exceptions.ConnectionError) -> bool:
+    retries = exc.args[0] if exc.args else None
+    return isinstance(retries, MaxRetryError) and isinstance(retries.reason, ReadTimeoutError)
 
 
 def read_tickets(path: Path) -> list[tuple[str, str]]:
@@ -114,6 +127,8 @@ def read_tickets(path: Path) -> list[tuple[str, str]]:
                 ticket_id, text = ticket["id"], ticket["text"]
             except (ValueError, KeyError, TypeError) as exc:
                 raise ValueError(f"{path}: line {number} is not a ticket: {exc}") from exc
+            if not (isinstance(ticket_id, str) and ticket_id.strip()):
+                raise ValueError(f"{path}: line {number} has no ticket id")
             if not (isinstance(text, str) and text.strip()):
                 raise ValueError(f"{path}: line {number} has no ticket text")
             tickets.append((ticket_id, text))
