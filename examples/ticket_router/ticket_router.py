@@ -12,7 +12,7 @@ import argparse
 import json
 import math
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -102,17 +102,22 @@ def route(ticket: str, endpoint_id: str, *, timeout: int = 30) -> Routing:
     return decide(output)
 
 
-def read_tickets(path: Path) -> Iterator[tuple[str, str]]:
-    """`(id, text)` for each non-blank line of a JSONL corpus."""
+def read_tickets(path: Path) -> list[tuple[str, str]]:
+    """`(id, text)` for each non-blank line of a JSONL corpus, all checked before any is sent."""
+    tickets = []
     with path.open(encoding="utf-8") as lines:
         for number, line in enumerate(lines, start=1):
             if not line.strip():
                 continue
             try:
                 ticket = json.loads(line)
-                yield ticket["id"], ticket["text"]
+                ticket_id, text = ticket["id"], ticket["text"]
             except (ValueError, KeyError, TypeError) as exc:
                 raise ValueError(f"{path}: line {number} is not a ticket: {exc}") from exc
+            if not (isinstance(text, str) and text.strip()):
+                raise ValueError(f"{path}: line {number} has no ticket text")
+            tickets.append((ticket_id, text))
+    return tickets
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -130,7 +135,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(asdict(route(ticket, args.endpoint_id, timeout=args.timeout))))
         return 0
 
-    for ticket_id, text in read_tickets(args.file):
+    try:
+        tickets = read_tickets(args.file)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    for ticket_id, text in tickets:
         routing = route(text, args.endpoint_id, timeout=args.timeout)
         print(json.dumps({"id": ticket_id, **asdict(routing)}), flush=True)
     return 0

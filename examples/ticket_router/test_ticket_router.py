@@ -236,12 +236,42 @@ def test_cli_file_skips_blank_lines(
 
 
 def test_cli_file_bad_line_names_line_number(
-    fake_endpoint: FakeEndpoint, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    fake_endpoint: FakeEndpoint,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
+    # The whole file is checked before any ticket is sent: a typo costs no jobs.
     path = write_corpus(tmp_path, ['{"id": "a", "text": "refund please"}', "{not json"])
-    fake_endpoint.results = [answer("billing", 0.9)]
-    with pytest.raises(ValueError, match="line 2"):
-        run_cli(monkeypatch, ["ep-1", "--file", str(path)])
+    assert run_cli(monkeypatch, ["ep-1", "--file", str(path)]) == 2
+    assert "line 2" in capsys.readouterr().err
+    assert fake_endpoint.calls == []
+
+
+@pytest.mark.parametrize("text", ['"   "', '""', "null", "5"])
+def test_cli_file_rejects_empty_or_non_text_ticket(
+    fake_endpoint: FakeEndpoint,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    text: str,
+) -> None:
+    path = write_corpus(
+        tmp_path, ['{"id": "a", "text": "refund please"}', f'{{"id": "b", "text": {text}}}']
+    )
+    assert run_cli(monkeypatch, ["ep-1", "--file", str(path)]) == 2
+    assert "line 2" in capsys.readouterr().err
+    assert fake_endpoint.calls == []
+
+
+def test_cli_missing_file_is_an_error(
+    fake_endpoint: FakeEndpoint,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    assert run_cli(monkeypatch, ["ep-1", "--file", str(tmp_path / "missing.jsonl")]) == 2
+    assert "missing.jsonl" in capsys.readouterr().err
 
 
 def test_cli_file_continues_after_failed_job(
