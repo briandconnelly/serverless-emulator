@@ -121,3 +121,17 @@ def test_compare_lb_ignores_non_boolean_observations() -> None:
     expected["observations"] = {"timing": {"requestMs": 200148, "status": None}}
     actual["observations"] = {"timing": {"requestMs": 2001, "status": 200}}
     assert compare_lb(expected, actual) == []
+
+
+def test_compare_lb_reports_listed_numeric_facts() -> None:
+    expected, actual = _fixture(), _fixture()
+    expected["observations"] = {"affinity": {"workersSeen": 1, "workersDiscovered": 2}}
+    actual["observations"] = {"affinity": {"workersSeen": 2, "workersDiscovered": 7}}
+    assert compare_lb(expected, actual, numeric_facts=frozenset({"affinity:workersSeen"})) == [
+        "observation 'affinity': workersSeen 1 != 2"
+    ]
+    # Exact, and a listed fact that is missing differs too.
+    actual["observations"] = {"affinity": {"workersDiscovered": 2}}
+    assert compare_lb(expected, actual, numeric_facts=frozenset({"affinity:workersSeen"})) == [
+        "observation 'affinity': workersSeen 1 != None"
+    ]

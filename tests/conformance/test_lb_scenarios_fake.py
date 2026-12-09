@@ -10,7 +10,6 @@ import time
 
 import pytest
 
-from conformance.lb_handler.app import WORKER_MARKER
 from conformance.lb_scenarios import HEALTH_TRIALS, LB_SCENARIOS, EchoSent, reduce_echo
 from conformance.normalize import redact_check, spec_allowlist
 from conformance.run import ScenarioResult, run_scenario
@@ -184,7 +183,7 @@ def test_lb_fixture_has_no_markers(spec: Spec) -> None:
     result = _run(fake, spec, "lb_requests")
     assert result.fixture is not None
     text = json.dumps(result.fixture)
-    assert WORKER_MARKER not in text
+    assert "fakemarker" not in text
     assert "fakeworker" not in text
     assert "fakelb" not in text
     steps = {step["label"]: step for step in result.fixture["steps"]}

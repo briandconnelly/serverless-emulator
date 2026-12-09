@@ -66,11 +66,12 @@ LB_REPLAYED = (
     "lb_bad_gateway",
     "lb_stream",
     "lb_payload",
+    "lb_websocket",
+    "lb_affinity",
     "lb_no_workers",
     "lb_processing_timeout",
+    "lb_affinity_timeout",
 )
-# WebSockets and affinity replay in Plan 8.
-LB_PLAN_8 = frozenset({"lb_websocket", "lb_affinity", "lb_affinity_timeout"})
 # LB steps removed from both sides before comparing; each needs a reason and a gap in
 # docs/design-load-balanced.md, like JOB_STEP_EXEMPT. No whole steps so far. One
 # field-level exemption: `requestUrls` read through `EMULATOR_LB_BASE` in
@@ -84,6 +85,23 @@ LB_OBSERVATION_EXEMPT = frozenset(
         # Live gives each LB endpoint its own host; the emulator's base is a path prefix
         # (gap row "`requestUrls` host vs. path prefix").
         "lb_crud:lb defaults:baseIsEndpointHost",
+    }
+)
+# Numeric LB observation facts (`observation:fact`) compared exactly, per scenario: counts
+# that do not depend on the replay's time scale.
+LB_NUMERIC_FACTS: dict[str, frozenset[str]] = {
+    "lb_affinity": frozenset({"affinity:workersSeen", "affinity:workersDiscovered"}),
+}
+# LB steps (`scenario:step`) whose integer `body.worker` ordinal reads as `<ordinal>` on both
+# sides; a missing or non-integer ordinal still differs. Which ready worker unpinned traffic
+# reaches is assumed (fewest in flight, then registration order). Live sent it to the worker
+# the scenario discovered second, which ordinals assigned at first sight cannot reproduce
+# under any registration order: discovery always sees the unpinned worker first.
+LB_WORKER_ORDINAL_EXEMPT = frozenset(
+    {
+        "lb_affinity:whoami",
+        *(f"lb_affinity:whoami {n}" for n in range(2, 7)),
+        "lb_affinity:soft to unknown",
     }
 )
 
@@ -130,8 +148,26 @@ def _without_exempt_observations(name: str, fixture: dict) -> dict:
     return {**fixture, "observations": observations}
 
 
+def _without_exempt_ordinals(name: str, fixture: dict) -> dict:
+    exempt = {
+        ref.partition(":")[2] for ref in LB_WORKER_ORDINAL_EXEMPT if ref.startswith(f"{name}:")
+    }
+
+    def masked(step: dict) -> dict:
+        body = step.get("body")
+        if step["label"] not in exempt or not isinstance(body, dict):
+            return step
+        worker = body.get("worker")
+        if not isinstance(worker, int) or isinstance(worker, bool):
+            return step
+        return {**step, "body": {**body, "worker": "<ordinal>"}}
+
+    return {**fixture, "steps": [masked(step) for step in fixture["steps"]]}
+
+
 def _lb_comparable(name: str, fixture: dict) -> dict:
-    return _without_exempt_observations(name, _without_exempt_steps(name, fixture))
+    fixture = _without_exempt_observations(name, _without_exempt_steps(name, fixture))
+    return _without_exempt_ordinals(name, fixture)
 
 
 @cache
@@ -145,6 +181,7 @@ def _differences(name: str) -> tuple[str, ...]:
             compare_lb(
                 _lb_comparable(name, LB_FIXTURES[name]),
                 _lb_comparable(name, result.fixture),
+                numeric_facts=LB_NUMERIC_FACTS.get(name, frozenset()),
             )
         )
     if name in JOB_FIXTURES:
@@ -213,9 +250,24 @@ def test_job_fixtures_match_emulator(name: str) -> None:
     assert list(_differences(name)) == []
 
 
-def test_lb_replay_covers_every_fixture_except_plan_8() -> None:
-    assert set(LB_REPLAYED).isdisjoint(LB_PLAN_8)
-    assert set(LB_FIXTURES) == set(LB_REPLAYED) | LB_PLAN_8
+def test_lb_replay_covers_every_fixture() -> None:
+    assert set(LB_FIXTURES) == set(LB_REPLAYED)
+
+
+def test_ordinal_exemption_still_compares_presence() -> None:
+    name, label = "lb_affinity", "whoami"
+    assert f"{name}:{label}" in LB_WORKER_ORDINAL_EXEMPT
+    expected = LB_FIXTURES[name]
+    actual = copy.deepcopy(expected)
+    (step,) = [s for s in actual["steps"] if s["label"] == label]
+    step["body"]["worker"] = step["body"]["worker"] % 2 + 1  # the other ordinal
+    assert compare_lb(_lb_comparable(name, expected), _lb_comparable(name, actual)) == []
+    del step["body"]["worker"]
+    assert compare_lb(_lb_comparable(name, expected), _lb_comparable(name, actual)) == [
+        f"step {label!r}: body.worker: missing key"
+    ]
+    step["body"]["worker"] = "1"
+    assert compare_lb(_lb_comparable(name, expected), _lb_comparable(name, actual)) != []
 
 
 @pytest.mark.parametrize("name", LB_REPLAYED)
@@ -233,6 +285,17 @@ def test_exemptions_are_live() -> None:
         scenario, observation, fact = ref.split(":")
         assert scenario in LB_REPLAYED, ref
         assert isinstance(LB_FIXTURES[scenario]["observations"][observation][fact], bool), ref
+    for ref in LB_WORKER_ORDINAL_EXEMPT:
+        scenario, sep, label = ref.partition(":")
+        assert sep and scenario in LB_REPLAYED, ref
+        steps = [step for step in LB_FIXTURES[scenario]["steps"] if step["label"] == label]
+        assert len(steps) == 1, ref
+        assert isinstance(steps[0]["body"]["worker"], int), ref
+    for scenario, facts in LB_NUMERIC_FACTS.items():
+        for ref in facts:
+            observation, _, fact = ref.partition(":")
+            value = LB_FIXTURES[scenario]["observations"][observation][fact]
+            assert isinstance(value, int) and not isinstance(value, bool), (scenario, ref)
 
 
 def test_supported_features_have_fixture_steps() -> None:
@@ -245,14 +308,11 @@ def test_supported_features_have_fixture_steps() -> None:
         for ref in feature.fixture_steps:
             scenario, sep, label = ref.partition(":")
             assert sep and scenario in fixtures, f"{feature.id}: no fixture for {ref!r}"
-            assert ref not in JOB_STEP_EXEMPT | LB_STEP_EXEMPT, (
+            assert ref not in JOB_STEP_EXEMPT | LB_STEP_EXEMPT | LB_WORKER_ORDINAL_EXEMPT, (
                 f"{feature.id}: {ref!r} is not compared"
             )
             labels = [step["label"] for step in fixtures[scenario]["steps"]]
             assert label in labels, f"{feature.id}: {ref!r} is not a fixture step"
-            assert scenario not in LB_PLAN_8, (
-                f"{feature.id}: supported feature cites unreplayable {ref!r}"
-            )
             assert _differences(scenario) == (), f"{feature.id}: {scenario} does not replay"
 
 

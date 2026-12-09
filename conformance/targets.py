@@ -146,6 +146,14 @@ class Target(StreamTarget, Protocol):
         max_s: float,
     ) -> WsCapture: ...
 
+    def lb_hold_started(self, endpoint_id: str, worker_id: str) -> None:
+        """Called once a scenario's hold request to `worker_id` has had its head start.
+
+        A no-op on live and fake targets; an offline replay, whose scaled head start is
+        too short to rely on, waits here until the hold is in flight on that worker.
+        """
+        ...
+
 
 class QueueOnlyTarget:
     """Supply the LB members of Target for existing queue-only replay targets."""
@@ -157,6 +165,9 @@ class QueueOnlyTarget:
     lb_request = _unsupported_lb
     lb_stream = _unsupported_lb
     lb_websocket = _unsupported_lb
+
+    def lb_hold_started(self, endpoint_id: str, worker_id: str) -> None:
+        pass
 
 
 def _headers(
@@ -326,6 +337,10 @@ class _LbTransports(ABC):
 
     @abstractmethod
     def lb_base(self, endpoint_id: str) -> str: ...
+
+    def lb_hold_started(self, endpoint_id: str, worker_id: str) -> None:
+        """No barrier: the scenario relies on the hold's head start alone."""
+        return
 
     @contextmanager
     def _lb_client(self) -> Generator[httpx.Client]:
