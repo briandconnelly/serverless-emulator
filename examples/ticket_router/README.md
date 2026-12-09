@@ -27,8 +27,8 @@ $ echo "I was charged twice this month" | RUNPOD_API_KEY=... uv run python \
 | No answer within `--timeout` seconds | `review` | `client_timeout` |
 | Bad API key, unknown endpoint, no connection | the error is raised | |
 
-With `--file`, the whole corpus is checked first: a malformed line, or one with no ticket text,
-stops the run with an error naming the line before any job is sent.
+With `--file`, the whole corpus is checked first: a malformed line, or one without an `id` or
+ticket text, stops the run with an error naming the line before any job is sent.
 
 A client timeout only stops waiting: the job keeps running on the endpoint. It can come from
 queueing, a worker starting up, inference or a slow response. Setup and outage errors are
@@ -61,15 +61,17 @@ uv run pytest examples/ticket_router/test_ticket_router.py
 
 # Emulator tests: build the emulator image once
 docker build -t serverless-emulator:dev .
-SERVERLESS_EMULATOR_IMAGE=serverless-emulator:dev uv run pytest examples/ticket_router
+SERVERLESS_EMULATOR_IMAGE=serverless-emulator:dev \
+    uv run pytest examples/ticket_router/test_ticket_router_emulator.py
 
 # Live smoke test: on its own, never in the same run as the emulator tests
-RUNPOD_API_KEY=... TICKET_ROUTER_ENDPOINT_ID=... \
+TICKET_ROUTER_LIVE=1 RUNPOD_API_KEY=... TICKET_ROUTER_ENDPOINT_ID=... \
     uv run pytest examples/ticket_router/test_ticket_router_live.py -v
 ```
 
-Without `SERVERLESS_EMULATOR_IMAGE` (or Docker) the emulator tests are skipped; without both
-live variables the live test is skipped. The repository's CI runs the unit and emulator layers
+Without `SERVERLESS_EMULATOR_IMAGE` (or Docker) the emulator tests are skipped. The live test
+runs a paid job, so it is skipped unless `TICKET_ROUTER_LIVE=1` is set as well as the key and
+endpoint: having those set to try the app never makes a broad `pytest` run spend money. The repository's CI runs the unit and emulator layers
 and never the live one.
 
 The live test refuses to run unless the SDK points at `https://api.runpod.ai/v2`, so your API
@@ -91,13 +93,16 @@ settings; allow up to 10 minutes for a cold start.
 ## The worker
 
 `worker/` is a queue-based Runpod Serverless worker: it loads the model once, then answers
-each job with `decider.decide(job["input"])`. It is its own uv project, pinned to a
+each job with `decider.decide(...)`. It accepts text only (`state` and `questions`) and fails
+any job carrying images or other fields the model library would also read, since anyone with
+an API key can call the endpoint directly. It is its own uv project, pinned to a
 [`karpo-decision`](https://github.com/machinepulse-ai/karpo-decision) commit and a model
 revision, with the weights baked into the image so cold starts don't download them.
 
 ```sh
-docker build --platform linux/amd64 -t <registry>/ticket-router-worker:<tag> examples/ticket_router/worker
-docker push <registry>/ticket-router-worker:<tag>
+IMAGE=ghcr.io/your-org/ticket-router-worker:0.1.0   # a registry your Runpod account can pull
+docker build --platform linux/amd64 -t "$IMAGE" examples/ticket_router/worker
+docker push "$IMAGE"
 ```
 
 The image is large (CUDA PyTorch plus 1.7 GB of weights). Create a queue-based endpoint from
@@ -113,6 +118,8 @@ off-topic, very short, and one long ticket with non-ASCII text. Route them all a
 endpoint:
 
 ```sh
+export RUNPOD_API_KEY=...             # your Runpod API key
+export TICKET_ROUTER_ENDPOINT_ID=...  # the endpoint running the worker
 uv run python examples/ticket_router/ticket_router.py $TICKET_ROUTER_ENDPOINT_ID \
     --file examples/ticket_router/tickets.jsonl --timeout 600
 ```
