@@ -22,5 +22,9 @@ RUN uv run --frozen --no-sync python -c "from huggingface_hub import snapshot_do
 snapshot_download('MachinePulseAI/karpo-decision-0.8B', revision='${MODEL_REVISION}', \
 local_dir='/models/karpo-decision-0.8B')"
 
+# Fail the build, not the GPU worker, if the model's kernels can't be imported.
+RUN uv run --frozen --no-sync python -c \
+    "from karpo_decision.families.qwen.packed import _kernels; _kernels()"
+
 COPY handler.py .
 CMD ["uv", "run", "--frozen", "--no-sync", "python", "handler.py"]
