@@ -514,3 +514,17 @@ def test_affinity_header_routes_http(lb_two_workers: Lb) -> None:
     wait_until(lambda: len(lb.state.lb.requests(lb.endpoint_id)) == 2)
     outcomes = [(entry.status, entry.outcome) for entry in lb.state.lb.requests(lb.endpoint_id)]
     assert outcomes == [(200, "completed"), (404, "rejected")]
+
+
+def test_only_first_affinity_header_counts(lb_two_workers: Lb) -> None:
+    lb = lb_two_workers
+    headers = [
+        ("Authorization", AUTH["Authorization"]),
+        ("X-Runpod-Worker-Id", "strict worker-2"),
+        ("X-Runpod-Worker-Id", "strict nobody"),
+    ]
+    with _client(lb) as client:
+        response = client.get(lb.url("/whoami"), headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.text == "upstream-2"
+    assert response.headers["x-runpod-worker-id"] == "worker-2"

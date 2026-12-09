@@ -63,10 +63,17 @@ SHUTDOWN = Ending(503, "Service Unavailable", "The emulator is shutting down.")
 PROCESSING_TIMEOUT = Ending(
     504, "Gateway Timeout", "The worker did not respond in time.", outcome="timeout"
 )
-# Statuses and titles are probed; the probe redacts `detail`, so these use the public docs'
-# reasons (assumed wording).
-AFFINITY_WORKER_GONE = Ending(404, "Not Found", "affinity_worker_gone", outcome="rejected")
-AFFINITY_TIMEOUT = Ending(400, "Bad Request", "timed out waiting for worker", outcome="timeout")
+# Statuses and titles are probed. The probe redacts `detail`; these are the emulator's own
+# wording, led by the reasons the public docs name.
+AFFINITY_WORKER_GONE = Ending(
+    404,
+    "Not Found",
+    "affinity_worker_gone: the requested worker is not registered on this endpoint.",
+    outcome="rejected",
+)
+AFFINITY_TIMEOUT = Ending(
+    400, "Bad Request", "worker_timeout: timed out waiting for worker.", outcome="timeout"
+)
 
 
 @dataclass
