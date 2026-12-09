@@ -7,7 +7,7 @@ serverless-emulator runs locally in Docker and serves Runpod Serverless's REST A
 management API (templates, queue-based and load-balanced endpoints), the job API (`run`, `runsync`,
 `status`, `stream`, `cancel`, `retry`, `purge-queue`, `health`) and the OpenAI-compatible
 route (`chat/completions`, `completions`, `models`). Load-balanced endpoints relay HTTP
-requests to a server you start. Point the Runpod SDK or any HTTP client at it. You can script what each job does or start your own worker to run it. The image name
+requests and WebSockets to a server you start. Point the Runpod SDK or any HTTP client at it. You can script what each job does or start your own worker to run it. The image name
 in the template is metadata.
 
 This is an independent project, not an official Runpod product.
@@ -241,7 +241,7 @@ relay what it yields, as Runpod does:
 
 ## Load-balanced endpoints
 
-A `type: LOAD_BALANCER` endpoint relays HTTP requests to a server you run. Create it through
+A `type: LOAD_BALANCER` endpoint relays HTTP requests and WebSockets to a server you run. Create it through
 the management API as on Runpod; the emulator accepts `REQUEST_COUNT` scaling only. The
 emulator does not start workers: register the address of a server you started, then send
 requests to the endpoint.
@@ -275,22 +275,43 @@ curl -s "${API[@]}" "localhost:8000/_lb/v1/$lb/hello?x=1"
   as well); `/v2/<id>/health` on an LB endpoint is served (`200`, queue-style body). An endpoint with `workers.max` 0 returns `409`
   (`ENDPOINT_PAUSED`).
 - **Waiting.** With no ready worker, a request waits until one is ready or the client gives
-  up; the emulator sends no "no workers" answer. If the worker's data port refuses
-  connections, the request gets a `502` HTML page. Without response headers after
-  330 s the request gets a `504`; once headers are out, there is no time limit. Request
-  bodies are buffered and responses streamed; there is no size limit. A worker whose health later fails keeps
-  receiving requests unless the connection fails.
+  up; the emulator sends no "no workers" answer. A request without `X-Runpod-Worker-Id`
+  or with a soft one waits indefinitely; a strict one waits 300 s (see Worker affinity).
+  If the worker's data port refuses connections, the request gets a `502` HTML page.
+  Without response headers after 330 s the request gets a `504` (for a WebSocket, the
+  handshake is the response: no `101` in 330 s gets the `504`); once headers are out,
+  there is no time limit. Request bodies are buffered and responses streamed; there is
+  no size limit. A worker whose health later fails keeps receiving requests unless the
+  connection fails.
 - **Scripted responses.** Instead of a worker, script what an endpoint answers:
   `PUT default-behavior` with one behavior, or `POST behaviors` with a non-empty list of
   them (one-shot, in order). A behavior is
   `{"worker": "scripted", "status": 200, "headers": {}, "body": ..., "delayMs": 0,
   "workerId": "scripted"}`, or `{"worker": "external"}` to use a registered worker for that
   request. With nothing scripted, requests go to a registered worker.
-- **Manual clock.** The 330 s timeout and scripted `delayMs` run on the emulator's clock:
+- **Worker affinity.** The `X-Runpod-Worker-Id` request header (the first one, if several
+  are sent) picks the worker. `<id>` is soft: that worker if it can serve, else any ready
+  worker. `strict <id>` and `strict-resume <id>` serve only that worker. A strict request
+  waits while it is busy or not ready, then gets `400` after 300 s (emulator clock); an id
+  no worker is registered under gets `404` at once, and so does a strict waiter whose
+  worker is removed. `strict-resume` behaves as `strict`: registered workers never scale
+  down, so it is partial. Scripted behaviors ignore the header. The worker's id is
+  returned in `X-Runpod-Worker-Id`.
+- **WebSockets.** Connect to `requestUrls.base` with `http` replaced by `ws`, plus the
+  path (`ws://localhost:8000/_lb/v1/<id>/ws`). The handshake needs the `Authorization`
+  header, so browser clients, which cannot set it, cannot connect. The emulator opens the
+  worker's WebSocket first, so a worker that refuses gets the same refusal status
+  (`403` for a refusal; a redirect is relayed, never followed) and the client sees no
+  `101`. Text and binary messages, the worker's subprotocol and close codes are relayed
+  both ways, up to 16 MiB per message. A session holds one of the worker's
+  `maxConcurrency` slots until it closes and has no idle limit. Deleting or resetting
+  the endpoint closes sessions with `1001`; process shutdown leaves them to uvicorn,
+  which closes them with `1012`.
+- **Manual clock.** The 330 s timeout, the 300 s strict wait and scripted `delayMs` run on the emulator's clock:
   under `EMULATOR_CLOCK=manual` they fire only on `POST /clock/advance`. Wait (bounded)
   until `GET /clock` shows `pendingLb` > 0, then advance; this holds for scripted and
   external workers alike (for an external worker, `pendingLb` drops back once its headers
-  arrive or the deadline fires). Worker health is not polled under the manual clock: it
+  arrive or the deadline fires; strict-affinity waiters count too). Worker health is not polled under the manual clock: it
   changes only at registration and on `POST .../workers/{id}/check`, so check until the
   worker is ready. Polling on wall time happens only under the real clock. Pausing an
   endpoint (`workers.max` 0) ends waiting requests with `409`; scripted delays already in
@@ -298,9 +319,13 @@ curl -s "${API[@]}" "localhost:8000/_lb/v1/$lb/hello?x=1"
 - **Request log.** `GET /_emulator/v1/endpoints/{id}/lb/requests` lists up to 1000 recent
   requests: `at` (emulator-clock milliseconds at arrival), method, path (as the worker sees it, without the query), query parameter
   names, header names, `Authorization` scheme, body length, behavior, worker id, status,
-  response length, outcome and duration. It never records query values, header values or
-  bodies. Requests rejected before an endpoint exists (an unknown id) are not logged, and
-  `reset` and endpoint deletion clear the log, so requests cut short by them leave no entry.
+  response length, outcome and duration. A WebSocket is logged as a `GET`, with status
+  `101` once accepted, and `null` if the client left before anything was sent. It never
+  records query values, header values, bodies or WebSocket messages. Requests rejected
+  before an endpoint exists (an unknown id) are not logged, and `reset` and endpoint
+  deletion clear the log, so requests cut short by them leave no entry. The emulator's own
+  access log omits query strings for LB routes, but enabling DEBUG logging for the
+  `websockets.client` logger would show upstream request lines, query values included.
 - **If the worker breaks the connection after sending headers**, the client's response is
   cut off and uvicorn logs `ASGI callable returned without completing response` at error
   level. This is expected.
@@ -323,6 +348,14 @@ gap row "`requestUrls` host vs. path prefix" there covers the path prefix.
   serves the request, ties to the earliest registered.
 - What happens after 200 s with no ready worker. The emulator keeps waiting.
 - The 1 s health poll interval and the 5 s check timeout.
+- Worker affinity: the first `X-Runpod-Worker-Id` header counts and `strict` and
+  `strict-resume` are case-insensitive; a bare `strict` is a soft id; a strict request
+  for a worker removed while it waits gets the `404`; the wording of the `404` and `400`
+  details; a strict waiter keeps its deadline when the worker re-registers.
+- WebSockets: `x-forwarded-proto` is `http` or `https` on the upstream request; no
+  keepalive pings go upstream; the `101` carries `X-Runpod-Worker-Id`; a worker's
+  redirect or other non-101 status is relayed as the probed `403` is; an unreachable
+  worker gets the `502`; a client close without a code goes upstream as `1000`.
 
 **Not emulated** (gaps, with no live observation to follow):
 
@@ -360,8 +393,6 @@ evidence.
 **Not supported:**
 - `/status-sync` and OpenAI paths other than `chat/completions`, `completions` and `models`
   always return `501`.
-- WebSocket upgrades on load-balanced endpoints are refused, and the `X-Runpod-Worker-Id`
-  request header (worker affinity) is ignored.
 - `webhook`, `s3Config` and `policy.lowPriority` return `501` in strict mode.
 - Checks that need Runpod's GPU catalog or your account (for example, whether a GPU type or
   CPU flavor exists) are skipped. Such requests succeed with an `X-Emulator-Warning`
@@ -397,7 +428,7 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `jobs.status` | jobs | supported |
 | `jobs.status-sync` | jobs | unsupported |
 | `jobs.stream` | jobs | supported (assumed) |
-| `lb.affinity` | lb | unsupported |
+| `lb.affinity` | lb | supported (assumed) |
 | `lb.auth` | lb | supported |
 | `lb.bad-gateway` | lb | supported |
 | `lb.cold-start` | lb | supported |
@@ -410,7 +441,7 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `lb.payload` | lb | supported |
 | `lb.processing-timeout` | lb | supported |
 | `lb.stream` | lb | supported |
-| `lb.websocket` | lb | unsupported |
+| `lb.websocket` | lb | supported (assumed) |
 | `management.endpoints.catalog-ids` | management | ignored |
 | `management.endpoints.create` | management | supported |
 | `management.endpoints.delete` | management | supported |

@@ -1,7 +1,8 @@
 # Runpod Serverless emulator: load-balanced endpoints
 
 Date: 2026-12-08. Status: Plan 7 (management, HTTP ingress and relay, the request log)
-shipped; WebSockets and worker affinity (Plan 8) are not built. Extends `docs/design.md`; where the two disagree about load-balanced (LB)
+and Plan 8's WebSocket relay and worker affinity shipped; the Testcontainers helpers and
+the LB example (the rest of Plan 8) are not built. Extends `docs/design.md`; where the two disagree about load-balanced (LB)
 endpoints, this document wins until its content is folded into `design.md` (Plan 7 and
 Plan 8 do that for what each ships).
 
@@ -129,9 +130,10 @@ reviewed this document; its findings are folded in.
    registration and health, the HTTP proxy (buffered uploads, streamed responses incl.
    SSE), scripted responses, the request log, no-worker/timeout/payload/bad-gateway paths
    on the clock, registry rows, replay, and the `design.md`/README updates for what it
-   ships. WebSocket and affinity rows stay visibly unsupported.
-3. **Plan 8, WebSockets, affinity, client.** WebSocket relay, worker affinity, the
-   Testcontainers additions, an LB example, and the remaining docs.
+   ships. WebSocket and affinity rows stayed visibly unsupported.
+3. **Plan 8, WebSockets, affinity, client.** The WebSocket relay, worker affinity,
+   replay of their fixtures, their registry rows and docs shipped; the Testcontainers
+   additions and an LB example follow.
 
 Each plan's rules cite fixtures (**probed**) or are marked **assumed**/**inferred**, as in
 plans 2–5.
@@ -301,13 +303,32 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
 - **Errors.** Connection refused or reset before response headers → the probed bad
   gateway response (the "misconfigured ports" 502). Processing timeout before headers →
   the probed timeout response; after headers, no deadline applies (**probed**). Client disconnect cancels the upstream request.
-- **WebSockets (Plan 8).** Auth, kind, pause and selection happen before the upgrade. The
-  emulator opens the upstream connection first (bounded open wait), carries the
-  subprotocol the worker selects, then accepts the client. It relays application messages
-  (text and binary) with bounded queues and a per-message size limit, propagates close
-  codes both ways, and cancels the other direction when one ends. A worker that refuses
-  the handshake is reported to the client as the probe shows. Adds a direct dependency on
-  `websockets` (already in `uv.lock` through `uvicorn[standard]`).
+- **WebSockets.** Auth, kind, pause and selection happen before the upgrade, and a
+  rejection is answered as the HTTP request would be (a scripted behavior answers with
+  its HTTP response, which refuses the upgrade). The emulator opens the upstream
+  connection first, carries the subprotocol the worker selects, then accepts the client.
+  The processing deadline covers the handshake (a `504` if no answer in 330 s) and ends
+  at the `101` (**probed**: a 90 s idle session survived); the emulator sets no idle
+  limit (**local**). Rules chosen:
+  - Messages (text and binary) are relayed with a bounded queue (16) and a 16 MiB
+    per-message limit, uvicorn's default.
+  - A worker's refusal reaches the client with its status, headers and body (**probed**
+    for `403`); other statuses, redirects included, are relayed the same way and never
+    followed (**assumed**). An unreachable worker or a failed handshake gets the `502`
+    HTML page (**assumed**).
+  - Close codes pass both ways. A client close with no code (1005 or 1006) goes upstream
+    as 1000; an upstream close with no code reaches the client as 1000, and a lost
+    upstream connection as 1011. Whichever side ends first closes the other.
+  - A session holds a worker slot (`maxConcurrency`) until it closes.
+  - Deleting or resetting the endpoint closes both sides with 1001. Pausing does not end
+    open sessions, and process shutdown leaves them to uvicorn, which closes them with
+    1012; the relay ignores the platform's shutdown once the session is open.
+  - `x-forwarded-proto` on the upstream request is `http` or `https`; no keepalive pings
+    go upstream; the `101` carries `X-Runpod-Worker-Id` (all **assumed**).
+  - The request log records a `GET`, status `101` once accepted, and `null` when the
+    client left before anything was sent. The `websockets` package is a runtime
+    dependency; its `websockets.client` logger at DEBUG would show upstream request
+    lines with query values, so the emulator never enables it.
 
 ### Lifecycle and the clock
 
@@ -329,13 +350,19 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
   armed and have no response headers yet, beside `pendingRunsync`, so a test can wait for its
   request to arrive before advancing.
 
-### Worker affinity (Plan 8)
+### Worker affinity
 
 `X-Runpod-Worker-Id` per the docs and probe: soft prefers the named worker and falls back;
 strict routes only to it, waiting (emulator clock) up to the probed deadline while it is
 busy, initializing, unhealthy or not active, then the probed 400; a name not registered
 → the probed 404. `strict-resume` behaves like strict (registered workers never scale
-down; **partial**, documented). Error bodies from the probe.
+down; **partial**, documented). Error bodies from the probe. The wait is 300 s on the
+emulator clock (`LbTimings.affinity_timeout_ms`); strict waiters count in `pendingLb`.
+Assumed rules: only the first `X-Runpod-Worker-Id` header counts; `strict` and
+`strict-resume` are case-insensitive, and a bare `strict` is a soft id; a strict waiter
+whose worker is removed ends with the 404, and one whose worker re-registers keeps its
+original deadline; scripted behaviors ignore the header; the 404 and 400 detail texts
+are the emulator's own wording. Pause ends strict waiters with the paused response.
 
 ### Inspection
 
@@ -355,7 +382,9 @@ partly evidenced): `management.endpoints.type.LOAD_BALANCER`,
 `management.rule.lb-scaling-request-count`, `lb.http` (methods, paths, query, headers,
 status passthrough), `lb.auth`, `lb.kind-mismatch`, `lb.health-url`, `lb.stream` (SSE),
 `lb.no-workers`, `lb.cold-start`, `lb.processing-timeout`, `lb.payload`,
-`lb.bad-gateway`, and in Plan 8 `lb.websocket`, `lb.affinity`. Control routes have no rows
+`lb.bad-gateway`, `lb.websocket` and `lb.affinity` (the last two supported and
+**assumed**: the probe settled the refusal, close code and idle rules and the routing
+and expiry answers, not the rest). Control routes have no rows
 (Plan 5's reasoning). The fixture gate, the generated matrix and the old 501 tests change
 with the surface.
 
@@ -401,7 +430,8 @@ with the surface.
   - `lb_payload`: just under and over 30 MB, known-length and chunked uploads (did the
     worker see bytes?), large responses (bytes received, termination).
   - `lb_websocket`: echo, subprotocol, refusal, both close directions, idle session.
-  - `lb_affinity`: soft, strict to a busy worker (released and expired), unknown id.
+  - `lb_affinity`: soft, strict to a busy worker (released), unknown id.
+  - `lb_affinity_timeout` (slow): strict to a busy worker, expired.
   - Slow, behind `--include-slow`: `lb_no_workers` (health never 200: the 2 min wait),
     `lb_processing_timeout` (a short explicit endpoint `timeout` vs default, and a 6 min
     `/sleep` with a client budget above it).
@@ -464,8 +494,8 @@ Verdicts: **probed** (a fixture step shows it), **inferred** (follows from probe
 | Body after headers | probed | streamed: headers at about 1 s, the rest when the worker sends it | `lb_stream: slow body` |
 | Payload limit | contradicts | 31 MiB (32.5 MB) uploads, known-length and chunked, and 31 MiB downloads pass intact; the documented 30 MB limit was not enforced at that size; the real limit is a gap | `lb_payload: *` |
 | WebSockets | probed | text and binary echo; the worker's subprotocol is carried; a refused handshake → 403; server close code (4001) reaches the client; a 90 s idle session survives | `lb_websocket: *` |
-| Routing without affinity | probed | sequential requests all went to one of two ready workers | `lb_affinity: whoami` 1–6 |
-| Soft affinity | probed | `<id>` routes to that worker; an unknown id falls back | `lb_affinity: soft to worker 1`, `soft to unknown` |
+| Routing without affinity | probed | sequential requests all went to one of two ready workers; replay does not compare which (next gap row) | `lb_affinity: whoami` 1–6 |
+| Soft affinity | probed | `<id>` routes to that worker; an unknown id falls back to a ready worker (which one is not compared in replay) | `lb_affinity: soft to worker 1`, `soft to unknown` |
 | Strict affinity | probed | `strict <id>` and `strict-resume <id>` route to that worker; an unknown id → 404 problem+json | `lb_affinity: strict to worker 2`, `strict-resume to worker 2`, `strict to unknown` |
 | Strict to a busy worker | probed | waits until the worker is free (about 18 s for a 20 s hold), then served | `lb_affinity: observation strict to busy worker` |
 | Strict affinity expiry | probed | 400 problem+json after about 301 s | `lb_affinity_timeout: strict to busy worker` |
@@ -474,6 +504,8 @@ Verdicts: **probed** (a fixture step shows it), **inferred** (follows from probe
 | Timeout after headers | probed | none: a body still arriving at 404 s completed | `lb_processing_timeout: slow body 400` |
 | Registration, health polling, selection, `maxConcurrency`, request log, `pendingLb` | local | as designed above | — |
 | `requestUrls` host vs. path prefix | gap | live gives each LB endpoint its own host; the emulator's `base` is `<origin>/_lb/v1/<id>` ("Addressing"). The fixture replay reads the exact normalized prefix `<base>/_lb/v1/<id>` as `<base>` (`EMULATOR_LB_BASE` in `conformance/compare.py`), and the boolean observation `lb defaults: baseIsEndpointHost` is exempt (`LB_OBSERVATION_EXEMPT` in `tests/conformance/test_fixtures.py`); host-name routing is under "Later" | `lb_crud: create endpoint` |
+| Which ready worker unpinned traffic reaches | gap | live sent unpinned requests to the worker the scenario discovered second; the emulator picks the fewest in flight, then registration order (**assumed**). Replay compares that the ordinal is present and an integer, not its value (`LB_WORKER_ORDINAL_EXEMPT` in `tests/conformance/test_fixtures.py`: `whoami`, `whoami 2`–`6`, `soft to unknown`) | `lb_affinity: whoami` 1–6, `soft to unknown` |
+| Concurrency of the affinity probe's workers | inferred | the live strict request did not end before the hold (`strictEndedBeforeHold: false`), so the probe's workers are taken to serve one request at a time; replay registers the `lb_affinity` and `lb_affinity_timeout` workers with `maxConcurrency` 1 (`LB_REPLAY_SINGLE_SLOT` in `conformance/lb_replay.py`) | `lb_affinity: observation strict to busy worker`, `lb_affinity_timeout: strict to busy worker` |
 | Autoscaling lifecycle, `strict-resume` resuming a scaled-down worker, overload drop, the real payload limit, the no-worker deadline | gap | README | — |
 
 Design changes these verdicts make (Plan 7 builds to them):
@@ -496,7 +528,7 @@ Design changes these verdicts make (Plan 7 builds to them):
 - Module layout inside `lb/`, dispatcher data structures.
 - Wording of emulator-authored problem bodies.
 - The handler image's exact routes beyond those listed.
-- Exact request-log field names; WebSocket queue and message size limits.
+- Exact request-log field names; the WebSocket queue and message size limits (16 messages, 16 MiB).
 
 ## Later
 
