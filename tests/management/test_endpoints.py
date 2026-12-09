@@ -205,6 +205,21 @@ def test_create_lb_endpoint(client: TestClient) -> None:
     assert "load-balanced" not in response.headers.get("X-Emulator-Warning", "")
 
 
+def test_lb_endpoint_shows_its_ports_when_none_were_sent(client: TestClient) -> None:
+    # Live shows one `ports` entry per distinct `PORT`/`PORT_HEALTH` on an LB endpoint
+    # created without ports (`lb_crud: create endpoint`, `lb_bad_gateway: create endpoint`);
+    # the values were masked, so `<port>/http` is assumed.
+    created = create(client, {**LB_BODY, "env": {"PORT": "8000", "PORT_HEALTH": "8000"}})
+    assert created["ports"] == ["8000/http"]
+    assert client.get(f"/v2/serverless/{created['id']}").json()["ports"] == ["8000/http"]
+    split = create(client, {**LB_BODY, "name": "lb-split", "env": {"PORT_HEALTH": "8001"}})
+    assert split["ports"] == ["80/http", "8001/http"]
+    assert create(client, {**LB_BODY, "name": "lb-default-port"})["ports"] == ["80/http"]
+    explicit = create(client, {**LB_BODY, "name": "lb-ports", "ports": ["9000/http"]})
+    assert explicit["ports"] == ["9000/http"]
+    assert "ports" not in create(client, CPU_BODY)
+
+
 def test_lb_create_warns_like_queue_create(client: TestClient) -> None:
     unknown_cpu = [{"id": "cpu-unlisted", "vcpuCount": 2}]
     lb = client.post("/v2/serverless", json={**LB_BODY, "cpu": unknown_cpu})

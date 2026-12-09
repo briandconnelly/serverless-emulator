@@ -433,7 +433,7 @@ Verdicts: **probed** (a fixture step shows it), **inferred** (follows from probe
 |---|---|---|---|
 | LB create with `QUEUE_DELAY` | probed | 422 problem+json | `lb_crud: create with QUEUE_DELAY` |
 | `requestUrls` | probed | `{base, health}`; `base` is the endpoint host; `health` = `base` + `HEALTH_CHECK_PATH` (default `/ping`), and follows a PATCH of `env` at once | `lb_crud: create endpoint`, `create endpoint custom health path`, `patch env health path` |
-| LB defaults | probed | `idleTimeout` shown; `timeout` 0; no `env` keys added | `lb_crud: observation lb defaults` |
+| LB defaults | probed | `idleTimeout` shown; `timeout` 0; no `env` keys added; with no `ports` sent, `ports` has one entry per distinct `PORT`/`PORT_HEALTH` (values masked: the emulator's `<port>/http` is **assumed**) | `lb_crud: observation lb defaults`, `create endpoint`; `lb_bad_gateway: create endpoint` |
 | PATCH `scaling` to `QUEUE_DELAY` | probed | 400 problem+json (rule `lb-scaling-request-count`) | `lb_crud: patch scaling to QUEUE_DELAY` |
 | PATCH `type` | probed | 422 problem+json | `lb_crud: patch type` |
 | Ingress auth | probed | `Bearer <key>` and a bare key both accepted; none → 401 problem+json, no worker reached | `lb_requests: echo bearer`, `echo bare key`, `echo no auth` |

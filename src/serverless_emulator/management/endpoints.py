@@ -116,6 +116,13 @@ def to_endpoint_resource(stored: dict, base_url: str) -> dict:
         "createdAt": record["createdAt"],
         **copy.deepcopy(_FIXED_FIELDS),
     }
+    if record["type"] == "LOAD_BALANCER" and "ports" not in resource:
+        # Live shows one entry per distinct `PORT`/`PORT_HEALTH` on an LB endpoint with no
+        # ports (`lb_crud: create endpoint`, `lb_bad_gateway: create endpoint`); the values
+        # were masked, so `<port>/http` is **assumed**.
+        env = record.get("env", {})
+        ports = dict.fromkeys((env.get("PORT", "80"), env.get("PORT_HEALTH", "80")))
+        resource["ports"] = [f"{port}/http" for port in ports]
     if "gpu" in record:
         resource["gpu"] = {"allowedCudaVersions": [], "minCudaVersion": None, **record["gpu"]}
     if "cpu" in record:
