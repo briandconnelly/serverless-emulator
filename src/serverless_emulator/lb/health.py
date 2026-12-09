@@ -24,10 +24,14 @@ class LbTimings:
 def probe_health(client: httpx.Client, worker: LbWorker, timeout_s: float) -> int | None:
     """The HTTP status of a health probe, or None for a connection error or timeout.
 
-    `LbPlatform.apply_health` maps it to a `Health` under the registry lock.
+    `LbPlatform.apply_health` maps it to a `Health` under the registry lock. Only the status
+    line and headers are read: the body is never read, so a worker that stalls or streams
+    forever after its headers cannot hold the probe (closing an unread response drops
+    its connection).
     """
     try:
-        return client.get(worker.health_url, timeout=timeout_s).status_code
+        with client.stream("GET", worker.health_url, timeout=timeout_s) as response:
+            return response.status_code
     except httpx.HTTPError:
         return None
 

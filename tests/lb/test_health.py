@@ -1,12 +1,18 @@
 """Worker health responses, generation checks and the real-thread poller."""
 
+import contextlib
+import socket
+import threading
+import time
+from collections.abc import Generator
+
 import httpx
 import pytest
 
 from serverless_emulator.app import EmulatorState
 from serverless_emulator.lb.health import HealthPoller, LbTimings, probe_health
 from serverless_emulator.lb.workers import Health, LbWorker, health_from_status
-from tests.jobs.test_routes import wait_until
+from tests.jobs.test_routes import Background, wait_until
 
 
 def state_with_endpoints(*endpoint_ids: str) -> EmulatorState:
@@ -82,6 +88,62 @@ def test_probe_health_transport_failure(
 ) -> None:
     with client_for(error=error) as client:
         assert probe_health(client, worker(), 0.1) is None
+
+
+@contextlib.contextmanager
+def _headers_then_hang(*, stream: bool) -> Generator[str]:
+    """A loopback worker that sends 200 headers, then streams forever or stalls.
+
+    Yields its health URL; on exit it stops, closing the connection.
+    """
+    stop = threading.Event()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.settimeout(0.1)
+    port = listener.getsockname()[1]
+
+    def serve() -> None:
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
+            with connection:
+                connection.recv(65536)
+                connection.sendall(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                )
+                while not stop.wait(0.01):
+                    if stream:
+                        try:
+                            connection.sendall(b"5\r\nhello\r\n")
+                        except OSError:
+                            break  # the probe closed the connection
+
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
+    try:
+        yield f"http://127.0.0.1:{port}/ping"
+    finally:
+        stop.set()
+        server.join(5)
+        listener.close()
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["streams-forever", "stalls"])
+def test_probe_health_reads_status_without_the_body(stream: bool) -> None:
+    with (
+        _headers_then_hang(stream=stream) as health_url,
+        httpx.Client(trust_env=False) as client,
+    ):
+        probed = worker()
+        probed.health_url = health_url
+        started = time.monotonic()
+        probe = Background(lambda: probe_health(client, probed, 3.0))
+        assert probe.join(timeout_s=2.0) == 200
+        assert time.monotonic() - started < 1.0
 
 
 def test_apply_health_ignores_stale_generation_and_unknown_worker() -> None:
