@@ -196,9 +196,8 @@ LB traffic is not modeled as jobs.
   platform adds, the `timeout` default and what it means for LB requests) come from the
   probe's CRUD observations. The current forced `timeout` 0 is a QB observation and is not
   assumed for LB.
-- A PATCH of `env` changes `requestUrls.health` at once and the health URL the emulator
-  derives for workers registered without an explicit `healthUrl` (an approximation of the
-  live rollout, **assumed** and documented).
+- A PATCH of `env` changes `requestUrls.health` at once. Worker health checks stay at
+  `/ping`: the default `healthUrl` (`url` + `/ping`) is unaffected.
 
 ### Workers
 
@@ -241,8 +240,9 @@ GET    /_emulator/v1/endpoints/{id}/lb/workers
 - Manual clock: no background polling. Health changes only by a check, run at
   registration and by `POST .../check`; the check publishes the new state and wakes
   dispatch before the control call returns, so tests are deterministic.
-- 200 → ready; 204 → initializing; anything else or a connection error → unhealthy.
-  Only ready workers receive traffic.
+- Before a worker was first ready: 200 → ready; 204 → initializing; anything else →
+  unhealthy. Once it has been ready: any HTTP answer keeps it ready; a connection error →
+  unhealthy. Only ready workers receive traffic.
 
 **Eligibility and selection.**
 
