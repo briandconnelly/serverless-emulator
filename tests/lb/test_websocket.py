@@ -95,14 +95,33 @@ def test_ws_echo_text_and_binary(lb_ws: Lb) -> None:
         _echo(ws, b"\x00binary\xff")
         assert ws.response is not None
         assert ws.response.headers["x-runpod-worker-id"] == "worker-1"
-    record = lb_ws.ws_worker.only_connection()
-    assert record.target == "/ws?x=1&x=2"
-    names = [name.lower() for name, _ in record.headers]
-    assert "authorization" not in names
-    assert {"x-forwarded-for", "x-forwarded-host", "x-forwarded-proto"} <= set(names)
+    assert lb_ws.ws_worker.only_connection().target == "/ws?x=1&x=2"
     [entry] = _entries(lb_ws, 1)
     assert (entry.method, entry.path, entry.status, entry.response_length) == ("GET", "/ws", 101, 0)
     assert (entry.behavior, entry.worker_id, entry.outcome) == ("external", "worker-1", "completed")
+
+
+def _values(headers: list[tuple[str, str]], name: str) -> list[str]:
+    return [value for key, value in headers if key.lower() == name]
+
+
+def test_ws_forwarded_headers(lb_ws: Lb) -> None:
+    headers = {**AUTH, "Sec-WebSocket-Client-Only": "from-client", "X-Repeat": "kept"}
+    with _connect(lb_ws, "/ws", headers) as ws:
+        _echo(ws, "x")
+        assert ws.request is not None
+        client_key = ws.request.headers["Sec-WebSocket-Key"]
+    forwarded = lb_ws.ws_worker.only_connection().headers
+    emulator_host = lb_ws.base_url.removeprefix("http://")
+    worker_host = lb_ws.ws_worker.base_url.removeprefix("http://")
+    assert _values(forwarded, "authorization") == []
+    assert _values(forwarded, "host") == [worker_host]  # written by the upstream client
+    assert _values(forwarded, "sec-websocket-client-only") == []
+    assert client_key not in _values(forwarded, "sec-websocket-key")
+    assert _values(forwarded, "x-repeat") == ["kept"]
+    assert _values(forwarded, "x-forwarded-for") == ["127.0.0.1"]
+    assert _values(forwarded, "x-forwarded-host") == [emulator_host]
+    assert _values(forwarded, "x-forwarded-proto") == ["http"]
 
 
 def test_ws_subprotocol_carried(lb_ws: Lb) -> None:
