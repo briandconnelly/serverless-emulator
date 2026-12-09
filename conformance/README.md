@@ -358,11 +358,28 @@ well under a second:
   body on both sides: live status and health bodies carry keys the design does not name,
   and the emulator does not invent them.
 
-Every fixture scenario replays, except the load-balanced WebSocket and affinity ones
-(`lb_websocket`, `lb_affinity`, `lb_affinity_timeout`, Plan 8). The other LB scenarios
-replay offline against the emulator with the conformance LB handler as the worker, on a scaled clock (`conformance/lb_replay.py`);
+Every fixture scenario replays, the load-balanced WebSocket and affinity ones included.
+The LB scenarios replay offline against the emulator with the conformance LB handler as the worker, on a scaled clock (`conformance/lb_replay.py`);
 `requestUrls` is compared with the emulator's path prefix read as `<base>` (gap row in
-`docs/design-load-balanced.md`). The exemptions are in `tests/conformance/test_fixtures.py`
+`docs/design-load-balanced.md`). Four LB replay rules:
+
+- **Worker ordinals.** `LB_WORKER_ORDINAL_EXEMPT` lists steps (`lb_affinity: whoami`,
+  `whoami 2`-`6`, `soft to unknown`) whose integer `body.worker` is masked on both sides: the
+  fixture records which ready worker unpinned traffic reached, and the emulator's choice
+  differs (gap row "Which ready worker unpinned traffic reaches"). The ordinal must still be
+  present and an integer.
+- **Numeric facts.** `LB_NUMERIC_FACTS` names `observation:fact` values compared exactly
+  (`lb_affinity` `workersSeen`, `workersDiscovered`); other observation numbers are not.
+- **Hold barrier.** After starting a held request, `_strict_to_busy_worker` and
+  `_discover_workers` call `Target.lb_hold_started(endpoint_id, worker_id)`. It does nothing on
+  live and plain targets. On the replay target it polls the control API's `GET .../lb/workers`
+  until that worker's `inFlight` is at least 1 (2 s wall-clock bound), so the next request is
+  sent while the worker is busy.
+- **Single-slot workers.** `LB_REPLAY_SINGLE_SLOT` (`lb_affinity`, `lb_affinity_timeout`)
+  registers replay workers with `maxConcurrency` 1. That the live workers served one request
+  at a time is **inferred** from the probe (`strictEndedBeforeHold: false`), not observed.
+
+The exemptions are in `tests/conformance/test_fixtures.py`
 (`test_exemptions_are_live` checks each still names a fixture step); a new one needs Brian's
 approval. `JOB_STEP_EXEMPT` removes these steps from both sides, each a known gap in
 docs/design.md:

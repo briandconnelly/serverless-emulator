@@ -75,17 +75,9 @@ class RequestLog:
         self._entries.clear()
 
 
-def ending_outcome(ending: Ending) -> Literal["timeout", "rejected", "no_workers"]:
-    """Map a platform ending to its request outcome.
-
-    504 is only the processing timeout and 409 only a paused endpoint; every other ending
-    (the 503 reset/shutdown, the 404 for an endpoint deleted mid-wait) is `no_workers`.
-    """
-    if ending.status == 504:
-        return "timeout"
-    if ending.status == 409:
-        return "rejected"
-    return "no_workers"
+def ending_outcome(ending: Ending) -> RequestOutcome:
+    """The request outcome a platform ending is logged with."""
+    return ending.outcome
 
 
 def auth_scheme(header_value: str | None) -> Literal["bearer", "bare"] | None:
@@ -104,3 +96,35 @@ class LbAccessFilter(logging.Filter):
             if isinstance(path, str) and path.startswith("/_lb/v1/"):
                 record.args = (*args[:2], path.split("?", 1)[0], *args[3:])
         return True
+
+
+class LbWebSocketLogFilter(logging.Filter):
+    """Keep query strings out of uvicorn's WebSocket accept and deny lines for LB paths.
+
+    uvicorn 0.55 logs `'%s - "WebSocket %s" ...'` on `uvicorn.error` with the path and
+    query as the second argument.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if (
+            isinstance(record.msg, str)
+            and record.msg.startswith('%s - "WebSocket %s"')
+            and isinstance(args, tuple)
+            and len(args) > 1
+        ):
+            path = args[1]
+            if isinstance(path, str) and path.startswith("/_lb/v1/"):
+                record.args = (args[0], path.split("?", 1)[0], *args[2:])
+        return True
+
+
+def install_lb_log_filters() -> None:
+    """Add the LB query-string filters to uvicorn's loggers, each at most once."""
+    for name, filter_type in (
+        ("uvicorn.access", LbAccessFilter),
+        ("uvicorn.error", LbWebSocketLogFilter),
+    ):
+        logger = logging.getLogger(name)
+        if not any(isinstance(item, filter_type) for item in logger.filters):
+            logger.addFilter(filter_type())

@@ -4,7 +4,7 @@
 method, normalized path, status, content type and normalized body (including list
 lengths and `_droppedKeys`). `elapsedMs`, `timings`, `observedOn`, `source` and
 `observations` are evidence for the probe, not contract, and are ignored, except that
-`compare_lb` also checks boolean LB observations.
+`compare_lb` also checks boolean LB observations and the numeric ones it is given.
 
 `replay` runs a scenario in-process on a fresh emulator, for comparing it with a
 committed fixture offline (tests/conformance/test_fixtures.py); `replay_jobs` does the
@@ -195,13 +195,16 @@ def _lb_steps(fixture: dict) -> dict:
     return {**fixture, "steps": steps}
 
 
-def compare_lb(expected: dict, actual: dict) -> list[str]:
+def compare_lb(
+    expected: dict, actual: dict, *, numeric_facts: frozenset[str] = frozenset()
+) -> list[str]:
     """`compare_jobs` for LB fixtures, plus each step's `transport`, `headerCounts` and
-    `cutShort`, and every boolean fact in `observations`.
+    `cutShort`, every boolean fact in `observations`, and the facts in `numeric_facts`.
 
     Boolean observation facts are the probe's verdicts (streamed, answered, ready) and
-    must match; numeric facts are raw timings and sizes, which a replay at another time
-    scale cannot reproduce, so they are ignored.
+    must match. Other facts are mostly raw timings and sizes, which a replay at another
+    time scale cannot reproduce, so they are ignored unless listed in `numeric_facts`
+    (`observation:fact`, e.g. a worker count), which must match exactly.
 
     `body.addedHeaderNames` is removed from both sides first: live adds CDN headers the
     emulator does not, and the `x-forwarded-*` subset has focused ingress tests. The
@@ -224,10 +227,15 @@ def compare_lb(expected: dict, actual: dict) -> list[str]:
     for name, facts in expected.get("observations", {}).items():
         other_facts = actual_observations.get(name, {})
         for key, value in facts.items():
-            if isinstance(value, bool) and other_facts.get(key) is not value:
-                differences.append(
-                    f"observation {name!r}: {key} {value!r} != {other_facts.get(key)!r}"
-                )
+            other = other_facts.get(key)
+            if isinstance(value, bool):
+                differs = other is not value
+            elif f"{name}:{key}" in numeric_facts:
+                differs = type(other) is not type(value) or other != value
+            else:
+                continue
+            if differs:
+                differences.append(f"observation {name!r}: {key} {value!r} != {other!r}")
     return differences
 
 

@@ -336,7 +336,7 @@ def test_scripted_no_body_status_sends_no_body(lb_manual: Lb, status: int) -> No
         assert not [line for line in lines if line.startswith(b"content-type:")], head
 
 
-def test_websocket_upgrade_refused(lb: Lb) -> None:
+def test_raw_upgrade_without_auth_is_401(lb: Lb) -> None:
     host, port = lb.base_url.removeprefix("http://").split(":")
     with socket.create_connection((host, int(port)), timeout=5) as sock:
         request = (
@@ -345,12 +345,12 @@ def test_websocket_upgrade_refused(lb: Lb) -> None:
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "Authorization: Bearer test\r\n\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
         )
         sock.sendall(request.encode())
         response = sock.recv(4096)
-    assert response.startswith(b"HTTP/1.1 403")
+    assert response.startswith(b"HTTP/1.1 401"), response
+    assert lb.worker.seen == []
 
 
 def test_client_follows_request_urls_base(lb: Lb) -> None:
@@ -495,3 +495,36 @@ def test_unfinished_upload_ends_on_shutdown(lb: Lb) -> None:
     wait_until(lambda: len(lb.state.lb.requests(lb.endpoint_id)) == 1)
     [entry] = lb.state.lb.requests(lb.endpoint_id)
     assert (entry.status, entry.outcome) == (503, "no_workers")
+
+
+def test_affinity_header_routes_http(lb_two_workers: Lb) -> None:
+    lb = lb_two_workers
+    with _client(lb) as client:
+        pinned = client.get(
+            lb.url("/whoami"), headers={**AUTH, "X-Runpod-Worker-Id": "strict worker-2"}
+        )
+        unknown = client.get(
+            lb.url("/whoami"), headers={**AUTH, "X-Runpod-Worker-Id": "strict nobody"}
+        )
+    assert pinned.status_code == 200, pinned.text
+    assert pinned.text == "upstream-2"
+    assert pinned.headers["x-runpod-worker-id"] == "worker-2"
+    _problem(unknown, 404, "Not Found")
+    assert "x-runpod-worker-id" not in unknown.headers
+    wait_until(lambda: len(lb.state.lb.requests(lb.endpoint_id)) == 2)
+    outcomes = [(entry.status, entry.outcome) for entry in lb.state.lb.requests(lb.endpoint_id)]
+    assert outcomes == [(200, "completed"), (404, "rejected")]
+
+
+def test_only_first_affinity_header_counts(lb_two_workers: Lb) -> None:
+    lb = lb_two_workers
+    headers = [
+        ("Authorization", AUTH["Authorization"]),
+        ("X-Runpod-Worker-Id", "strict worker-2"),
+        ("X-Runpod-Worker-Id", "strict nobody"),
+    ]
+    with _client(lb) as client:
+        response = client.get(lb.url("/whoami"), headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.text == "upstream-2"
+    assert response.headers["x-runpod-worker-id"] == "worker-2"

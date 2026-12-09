@@ -14,6 +14,7 @@ Environment (Runpod's documented LB worker variables, plus two probe switches):
 
 import asyncio
 import os
+import secrets
 from collections.abc import Mapping
 
 import uvicorn
@@ -41,10 +42,12 @@ def build_servers(
     port = int(env.get("PORT", "80"))
     health_port = int(env.get("PORT_HEALTH", "80"))
     health_path = env.get("HEALTH_CHECK_PATH", "/ping")
+    # One worker, one marker, whichever of its listeners answers.
     app = create_app(
         health_path=health_path,
         init_seconds=float(env.get("INIT_SECONDS", "0")),
         time_scale=float(env.get("TIME_SCALE", "1")),
+        marker=secrets.token_hex(4),
     )
     data_enabled = env.get("DATA_PORT_DISABLED") != "1"
 

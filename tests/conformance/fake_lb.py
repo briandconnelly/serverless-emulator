@@ -182,6 +182,7 @@ class FakeLbPlatform:
                     health_path=env.get("HEALTH_CHECK_PATH", "/ping"),
                     init_seconds=init_s,
                     clock=self.clock,
+                    marker=f"fakemarker{i}",
                 )
                 endpoint.workers.append(
                     _Worker(f"fakeworker{i}", TestClient(app, follow_redirects=False), ready_at)
@@ -357,6 +358,9 @@ class FakeLbPlatform:
                 break
         capture.elapsed_ms = round((self.clock() - start) * 1000)
         return capture
+
+    def lb_hold_started(self, endpoint_id: str, worker_id: str) -> None:
+        pass
 
     def lb_websocket(
         self,

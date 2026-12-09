@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING, Literal
 
@@ -12,8 +13,9 @@ from starlette.types import Message, Receive, Scope, Send
 
 from serverless_emulator.errors import problem_response
 from serverless_emulator.kinds import LB_PREFIX
+from serverless_emulator.lb.affinity import WORKER_ID_HEADER
 from serverless_emulator.lb.dispatch import PROCESSING_TIMEOUT, Ending, LbPlatform, Lease
-from serverless_emulator.lb.log import ending_outcome
+from serverless_emulator.lb.log import RequestOutcome, ending_outcome
 
 if TYPE_CHECKING:
     from serverless_emulator.jobs.scheduler import Scheduler
@@ -48,11 +50,11 @@ def worker_path(scope: Scope, endpoint_id: str) -> bytes:
 def render_ending(ending: Ending) -> Response:
     """Render a platform ending; processing timeouts use the probed HTML response."""
     if ending.status == 504:
-        return _html_error(ending.status, ending.title)
+        return html_error(ending.status, ending.title)
     return problem_response(ending.status, ending.title, ending.detail, code=ending.code)
 
 
-def _html_error(status: int, title: str) -> HTMLResponse:
+def html_error(status: int, title: str) -> HTMLResponse:
     heading = f"{status} {title}"
     return HTMLResponse(
         f"<html><head><title>{heading}</title></head><body><h1>{heading}</h1></body></html>",
@@ -69,6 +71,46 @@ def _without_hop_by_hop(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes,
         for name in value.decode("latin-1").split(",")
     }
     return [(key, value) for key, value in headers if key.decode("latin-1").lower() not in dropped]
+
+
+def forwarded_request(
+    scope: Scope, endpoint_id: str, proto: str, drop: Callable[[bytes], bool]
+) -> tuple[bytes, list[tuple[bytes, bytes]]]:
+    """The worker's request target (raw path and query) and the headers to forward.
+
+    The client's header pairs keep their order and repeats, minus hop-by-hop,
+    `authorization`, `host` and any lowercased name `drop` selects; `x-forwarded-for`,
+    `x-forwarded-host` and `x-forwarded-proto` (`proto`) are added.
+    """
+    target = worker_path(scope, endpoint_id)
+    query = scope["query_string"]
+    if query:
+        target += b"?" + query
+    original = list(scope["headers"])
+    pairs = [
+        (key, value)
+        for key, value in _without_hop_by_hop(original)
+        if key.lower() not in (b"authorization", b"host") and not drop(key.lower())
+    ]
+    client_address = scope.get("client")
+    if client_address:
+        pairs.append((b"x-forwarded-for", client_address[0].encode()))
+    host = next((value for key, value in original if key.lower() == b"host"), None)
+    if host is not None:
+        pairs.append((b"x-forwarded-host", host))
+    pairs.append((b"x-forwarded-proto", proto.encode()))
+    return target, pairs
+
+
+async def stop_task[T](task: asyncio.Task[T]) -> None:
+    """Cancel and await an inner task without hiding cancellation of the awaiting task."""
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
 
 
 async def _wait_for_inner(task: asyncio.Task[None]) -> None:
@@ -122,9 +164,7 @@ class Relay:
         scheduler: Scheduler,
         timings: LbTimings,
         platform: LbPlatform,
-    ) -> Literal[
-        "completed", "timeout", "bad_gateway", "client_disconnect", "no_workers", "rejected"
-    ]:
+    ) -> RequestOutcome:
         """Relay one leased request, bounded until headers by the processing deadline."""
         worker = lease.worker
         assert worker is not None
@@ -141,24 +181,12 @@ class Relay:
             try:
                 try:
                     client = self._get_client()
-                    target = worker_path(scope, worker.endpoint_id)
-                    query = scope["query_string"]
-                    if query:
-                        target += b"?" + query
-
-                    original = list(scope["headers"])
-                    pairs = [
-                        (key, value)
-                        for key, value in _without_hop_by_hop(original)
-                        if key.lower() not in (b"authorization", b"host", b"content-length")
-                    ]
-                    client_address = scope.get("client")
-                    if client_address:
-                        pairs.append((b"x-forwarded-for", client_address[0].encode()))
-                    host = next((value for key, value in original if key.lower() == b"host"), None)
-                    if host is not None:
-                        pairs.append((b"x-forwarded-host", host))
-                    pairs.append((b"x-forwarded-proto", scope["scheme"].encode()))
+                    target, pairs = forwarded_request(
+                        scope,
+                        worker.endpoint_id,
+                        scope["scheme"],
+                        drop=lambda name: name == b"content-length",
+                    )
                     # httpx would normalize the path (dropping `.`/`..` segments); httpcore's
                     # `target` extension sends the raw bytes as the request target instead.
                     request = client.build_request(
@@ -173,7 +201,7 @@ class Relay:
                     if timer_id is not None:
                         platform.disarm_deadline(timer_id)
                     response_headers = _without_hop_by_hop(list(response.headers.raw))
-                    response_headers.append((b"x-runpod-worker-id", worker.worker_id.encode()))
+                    response_headers.append((WORKER_ID_HEADER.encode(), worker.worker_id.encode()))
                     await send(
                         {
                             "type": "http.response.start",
@@ -199,7 +227,7 @@ class Relay:
                 # Once headers went out, only closing the client connection can report an
                 # upstream failure; a second response (such as a 502) is impossible.
                 if not response_started:
-                    await _html_error(502, "Bad Gateway")(scope, receive, send)
+                    await html_error(502, "Bad Gateway")(scope, receive, send)
 
         upstream_task = asyncio.create_task(upstream())
 

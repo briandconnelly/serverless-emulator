@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 class LbTimings:
     # The 1 s poll interval and the 5 s check timeout are assumed, not probed.
     processing_timeout_ms: int = 330_000
+    # How long a strict-affinity request waits for its worker (probed: about 301 s).
+    affinity_timeout_ms: int = 300_000
     health_interval_s: float = 1.0
     health_timeout_s: float = 5.0
 

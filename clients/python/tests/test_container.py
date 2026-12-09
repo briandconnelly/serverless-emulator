@@ -42,6 +42,14 @@ ENDPOINT_BODY = {
 }
 
 
+LB_ENDPOINT_BODY = {
+    **ENDPOINT_BODY,
+    "name": "tc-lb",
+    "type": "LOAD_BALANCER",
+    "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
+}
+
+
 @pytest.fixture(autouse=True)
 def restore_globals() -> Iterator[None]:
     """Undo what `configure_sdk()` changes: `os.environ` and the `runpod` module globals."""
@@ -68,10 +76,10 @@ def clean_state(request: pytest.FixtureRequest) -> Iterator[None]:
         request.getfixturevalue("emulator").control.reset()
 
 
-def create_endpoint(emulator: RunpodServerlessEmulator) -> str:
+def create_endpoint(emulator: RunpodServerlessEmulator, body: dict | None = None) -> str:
     response = httpx.post(
         f"{emulator.management_url}/v2/serverless",
-        json=ENDPOINT_BODY,
+        json=ENDPOINT_BODY if body is None else body,
         headers={"Authorization": f"Bearer {emulator.api_key}"},
         timeout=10.0,
     )
@@ -145,3 +153,42 @@ def test_control_error_raises(emulator: RunpodServerlessEmulator) -> None:
     assert raised.value.status == 404
     assert raised.value.problem["title"] == "Not Found"
     assert time.monotonic() - started < 10
+
+
+def test_lb_url_reaches_scripted_behavior(emulator: RunpodServerlessEmulator) -> None:
+    endpoint_id = create_endpoint(emulator, LB_ENDPOINT_BODY)
+    assert emulator.lb_url(endpoint_id) == f"{emulator.management_url}/_lb/v1/{endpoint_id}"
+    emulator.control.queue_lb_behaviors(endpoint_id, [{"status": 200, "body": {"ok": True}}])
+    response = httpx.get(
+        emulator.lb_url(endpoint_id) + "/x",
+        headers={"Authorization": f"Bearer {emulator.api_key}"},
+        timeout=15.0,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True}
+    requests = emulator.control.lb_requests(endpoint_id)
+    assert len(requests) == 1
+    assert requests[0]["path"] == "/x"
+    assert emulator.control.pending_lb() == 0
+
+
+def test_lb_worker_round_trip(emulator: RunpodServerlessEmulator) -> None:
+    endpoint_id = create_endpoint(emulator, LB_ENDPOINT_BODY)
+    control = emulator.control
+    worker_id = control.register_lb_worker(endpoint_id, "http://127.0.0.1:9")
+    assert worker_id.startswith("worker-")
+    assert control.check_lb_worker(endpoint_id, worker_id)["health"] == "unhealthy"
+    assert [w["workerId"] for w in control.lb_workers(endpoint_id)] == [worker_id]
+    control.remove_lb_worker(endpoint_id, worker_id)
+    assert control.lb_workers(endpoint_id) == []
+
+
+def test_wait_lb_worker_ready_times_out(emulator: RunpodServerlessEmulator) -> None:
+    endpoint_id = create_endpoint(emulator, LB_ENDPOINT_BODY)
+    worker_id = emulator.control.register_lb_worker(
+        endpoint_id, "http://127.0.0.1:9", worker_id="never-ready"
+    )
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="unhealthy"):
+        emulator.control.wait_lb_worker_ready(endpoint_id, worker_id, timeout=0.5)
+    assert time.monotonic() - started < 2.0

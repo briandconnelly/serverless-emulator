@@ -6,7 +6,9 @@ conformance LB handler (`conformance/lb_handler/`, `TIME_SCALE` set) for each wo
 endpoint may run and registers it through the control API. Scenario waits, client timeouts
 and handler sleeps all shrink by the same factor; client timeouts are floored at
 `LB_REPLAY_MIN_CLIENT_TIMEOUT_S` so loopback requests are never cut short by the scale.
-Stream capture times are scaled back, so scenarios read them in scenario time.
+Stream and WebSocket capture times are scaled back, so scenarios read them in scenario
+time; a WebSocket's idle time is scaled without the floor. A scaled hold head start is too
+short to rely on, so `lb_hold_started` waits until the hold is in flight.
 tests/conformance/test_fixtures.py compares the result with the live fixture (`compare_lb`).
 """
 
@@ -16,7 +18,7 @@ import secrets
 import socket
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
@@ -35,6 +37,7 @@ from conformance.targets import (
     EmulatorTarget,
     LbHeaders,
     TransportFailure,
+    WsCapture,
 )
 from serverless_emulator.app import EmulatorState, create_api_app, create_control_app
 from serverless_emulator.auth import CONTROL_TOKEN_HEADER
@@ -47,6 +50,13 @@ LB_REPLAY_TIME_SCALE = 0.01
 LB_REPLAY_MIN_CLIENT_TIMEOUT_S = 2.0
 _START_TIMEOUT_S = 10.0
 _JOIN_TIMEOUT_S = 10.0
+# Wall-clock bound on `LbReplayTarget.lb_hold_started`, and its polling interval.
+HOLD_BARRIER_TIMEOUT_S = 2.0
+_HOLD_BARRIER_INTERVAL_S = 0.005
+# Live CPU workers served one request at a time in the affinity probe (the strict request
+# did not end before the hold, `strictEndedBeforeHold: false`; inferred), so these
+# scenarios' workers register with `maxConcurrency` 1. Others keep unlimited concurrency.
+LB_REPLAY_SINGLE_SLOT = frozenset({"lb_affinity", "lb_affinity_timeout"})
 
 
 class _Background:
@@ -169,9 +179,11 @@ class LbReplayTarget(EmulatorTarget):
         control_client: httpx.Client,
         *,
         api_key: str = "conformance",
+        max_concurrency: int | None = None,
     ) -> None:
         super().__init__(client, api_key)
         self._control_client = control_client
+        self._max_concurrency = max_concurrency
         self._handlers: dict[str, list[_RunningServer]] = {}
 
     def request(
@@ -222,12 +234,15 @@ class LbReplayTarget(EmulatorTarget):
                         running.append(_start_server(server, by_port[port]))
                     data_port = int(worker_env["PORT"])
                     health_port = int(worker_env["PORT_HEALTH"])
+                    registration_body: dict[str, object] = {
+                        "url": f"http://127.0.0.1:{data_port}",
+                        "healthUrl": f"http://127.0.0.1:{health_port}/ping",
+                    }
+                    if self._max_concurrency is not None:
+                        registration_body["maxConcurrency"] = self._max_concurrency
                     registration = self._control_client.put(
                         f"/_emulator/v1/endpoints/{endpoint_id}/lb/workers/worker-{number}",
-                        json={
-                            "url": f"http://127.0.0.1:{data_port}",
-                            "healthUrl": f"http://127.0.0.1:{health_port}/ping",
-                        },
+                        json=registration_body,
                     )
                     registration.raise_for_status()
                 except BaseException:
@@ -331,18 +346,73 @@ class LbReplayTarget(EmulatorTarget):
             elapsed_ms=_unscaled_ms(capture.elapsed_ms),
         )
 
+    def lb_websocket(
+        self,
+        endpoint_id: str,
+        path: str,
+        *,
+        headers: LbHeaders | None = None,
+        subprotocols: Sequence[str] = (),
+        send: Sequence[str | bytes] = (),
+        idle_s: float = 0,
+        max_s: float,
+    ) -> WsCapture:
+        capture = super().lb_websocket(
+            endpoint_id,
+            path,
+            headers=headers,
+            subprotocols=subprotocols,
+            send=send,
+            # Not floored: an idle session must last its scaled time, not the floor.
+            idle_s=idle_s * LB_REPLAY_TIME_SCALE,
+            max_s=_scaled_timeout(max_s),
+        )
+        return replace(
+            capture,
+            received=[(_unscaled_ms(ms), kind, size) for ms, kind, size in capture.received],
+            elapsed_ms=_unscaled_ms(capture.elapsed_ms),
+        )
+
+    def lb_hold_started(self, endpoint_id: str, worker_id: str) -> None:
+        """Wait until `worker_id` has a request in flight, as the hold's head start ensures
+        live. Raises `TimeoutError` after `HOLD_BARRIER_TIMEOUT_S` of wall time."""
+        deadline = time.monotonic() + HOLD_BARRIER_TIMEOUT_S
+        expired = TimeoutError(f"no request reached {worker_id} on {endpoint_id}")
+        while True:
+            # Each poll gets only the budget left, not the control client's long timeout.
+            remaining = max(deadline - time.monotonic(), _HOLD_BARRIER_INTERVAL_S)
+            try:
+                response = self._control_client.get(
+                    f"/_emulator/v1/endpoints/{endpoint_id}/lb/workers", timeout=remaining
+                )
+            except httpx.TimeoutException as exc:
+                raise expired from exc
+            response.raise_for_status()
+            for worker in response.json()["workers"]:
+                if worker["workerId"] == worker_id and worker["inFlight"] >= 1:
+                    return
+            if time.monotonic() >= deadline:
+                raise expired
+            time.sleep(_HOLD_BARRIER_INTERVAL_S)
+
+
+def replay_timings() -> LbTimings:
+    """The live `LbTimings`, every field scaled by `LB_REPLAY_TIME_SCALE`."""
+    live = LbTimings()
+    return LbTimings(
+        processing_timeout_ms=round(live.processing_timeout_ms * LB_REPLAY_TIME_SCALE),
+        affinity_timeout_ms=round(live.affinity_timeout_ms * LB_REPLAY_TIME_SCALE),
+        health_interval_s=live.health_interval_s * LB_REPLAY_TIME_SCALE,
+        health_timeout_s=live.health_timeout_s * LB_REPLAY_TIME_SCALE,
+    )
+
 
 def replay_lb(name: str, spec: Spec) -> ScenarioResult:
     """Run an LB scenario against fresh loopback emulator and worker servers."""
     allowed_keys, literals = spec_allowlist(spec.document)
     control_token = secrets.token_hex(16)
     config = EmulatorConfig(api_key="conformance", control_token=control_token)
-    live = LbTimings()
-    timings = LbTimings(
-        processing_timeout_ms=round(live.processing_timeout_ms * LB_REPLAY_TIME_SCALE),
-        health_interval_s=live.health_interval_s * LB_REPLAY_TIME_SCALE,
-        health_timeout_s=live.health_timeout_s * LB_REPLAY_TIME_SCALE,
-    )
+    timings = replay_timings()
     state = EmulatorState(spec=spec, clock=RealClock(), lb_timings=timings)
     poller = HealthPoller(state.lb, timings)
     api_server: _RunningServer | None = None
@@ -362,6 +432,7 @@ def replay_lb(name: str, spec: Spec) -> ScenarioResult:
                 timeout=TIMEOUT_S,
                 headers={CONTROL_TOKEN_HEADER: control_token},
             ),
+            max_concurrency=1 if name in LB_REPLAY_SINGLE_SLOT else None,
         )
         poller.start()
 

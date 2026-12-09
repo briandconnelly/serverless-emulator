@@ -12,8 +12,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.websockets import WebSocket
 
-WORKER_MARKER: str = secrets.token_hex(4)
-
 
 async def _body_facts(request: Request) -> dict[str, int | str]:
     digest = hashlib.sha256()
@@ -36,7 +34,11 @@ def create_app(
     init_seconds: float = 0.0,
     time_scale: float = 1.0,
     clock: Callable[[], float] = time.monotonic,
+    marker: str | None = None,
 ) -> FastAPI:
+    """The worker app. `marker` names the worker in `/echo` and `/whoami` answers; by
+    default a fresh one per app, so in-process workers stay distinguishable."""
+    worker_marker = secrets.token_hex(4) if marker is None else marker
     app = FastAPI()
     start = clock()
     ping_status = 200
@@ -77,7 +79,7 @@ def create_app(
                 "authScheme": scheme,
                 "probeHeaders": request.headers.getlist("x-conformance-probe"),
                 **await _body_facts(request),
-                "worker": WORKER_MARKER,
+                "worker": worker_marker,
             }
         )
         if request.method == "HEAD":
@@ -137,7 +139,7 @@ def create_app(
 
     @app.get("/whoami")
     async def whoami() -> dict[str, str]:
-        return {"worker": WORKER_MARKER}
+        return {"worker": worker_marker}
 
     @app.websocket("/ws")
     async def websocket_echo(

@@ -634,6 +634,7 @@ def _strict_to_busy_worker(
         hold = pool.submit(hold_worker)
         holding.wait()
         run.ctx.wait(HOLD_HEAD_START_S)
+        run.target.lb_hold_started(endpoint_id, worker_id)
         started = run.ctx.clock()
         outcome = run.target.lb_request(
             endpoint_id, "GET", "/whoami", headers=strict, timeout_s=timeout_s
@@ -683,7 +684,8 @@ def _discover_workers(
             whoami()
             run.ctx.sleep(READY_INTERVAL_S)
             continue
-        strict = {WORKER_ID_HEADER: f"strict {next(iter(found.values()))}"}
+        held = next(iter(found.values()))
+        strict = {WORKER_ID_HEADER: f"strict {held}"}
         with ThreadPoolExecutor(max_workers=1) as pool:
             hold = pool.submit(
                 run.target.lb_request,
@@ -694,6 +696,7 @@ def _discover_workers(
                 timeout_s=60,
             )
             run.ctx.wait(HOLD_HEAD_START_S)
+            run.target.lb_hold_started(endpoint_id, held)
             whoami()
             hold.result()
         if len(found) < want:

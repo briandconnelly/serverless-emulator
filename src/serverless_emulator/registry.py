@@ -369,18 +369,39 @@ FEATURES: tuple[Feature, ...] = (
         Status.SUPPORTED,
         ("lb_processing_timeout:sleep 400 default timeout", "lb_processing_timeout:slow body 400"),
     ),
+    # Probed: the 403 refusal, close code 4001, no deadline after the upgrade. Assumed: the
+    # rest of the relay (docs/design-load-balanced.md, "WebSockets").
     Feature(
         "lb.websocket",
         "lb",
         "WebSocket upgrades on a load-balanced endpoint",
-        Status.UNSUPPORTED,
-        blocking=True,
+        Status.SUPPORTED,
+        (
+            "lb_websocket:ws echo",
+            "lb_websocket:ws subprotocol",
+            "lb_websocket:ws refused",
+            "lb_websocket:ws server close 4001",
+            "lb_websocket:ws client close",
+            "lb_websocket:ws idle 90 s",
+        ),
+        assumed=True,
     ),
+    # Assumed: the removed-worker cases and the 404 and 400 detail texts (the emulator's
+    # wording). The strict-waiter timeout's 400 status and title are probed.
     Feature(
         "lb.affinity",
         "lb",
         "worker affinity through the X-Runpod-Worker-Id request header",
-        Status.UNSUPPORTED,
+        Status.SUPPORTED,
+        (
+            "lb_affinity:soft to worker 1",
+            "lb_affinity:strict to worker 2",
+            "lb_affinity:strict to unknown",
+            "lb_affinity:strict to busy worker",
+            "lb_affinity:strict-resume to worker 2",
+            "lb_affinity_timeout:strict to busy worker",
+        ),
+        assumed=True,
     ),
     # Enforced and winning over the endpoint `timeout` either way; a timeout ends FAILED.
     # Assumed: the 600 000 ms default (neither limit set) is not probed.

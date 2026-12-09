@@ -5,16 +5,18 @@ import re
 import socket
 import threading
 import time
-from typing import cast
+from typing import Any, cast
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.types import ASGIApp
 from starlette.websockets import WebSocketDisconnect
 
+from conformance.lb_handler import __main__ as handler_main
 from conformance.lb_handler.__main__ import build_servers, serve
-from conformance.lb_handler.app import WORKER_MARKER, create_app
+from conformance.lb_handler.app import create_app
 
 
 @pytest.fixture
@@ -75,8 +77,35 @@ def test_echo_reports_raw_target_and_repeats(client: TestClient) -> None:
     assert body["queryNames"] == ["x", "x"]
     assert body["headerNames"][-2:] == ["x-conformance-probe", "x-conformance-probe"]
     assert body["probeHeaders"] == ["p1", "p2"]
-    assert body["worker"] == client.get("/whoami").json()["worker"] == WORKER_MARKER
-    assert re.fullmatch("[0-9a-f]{8}", WORKER_MARKER)
+    marker = client.get("/whoami").json()["worker"]
+    assert body["worker"] == marker
+    assert re.fullmatch("[0-9a-f]{8}", marker)
+
+
+def test_apps_have_distinct_markers() -> None:
+    # Replay runs several workers in one process; each must answer as itself.
+    first = TestClient(create_app()).get("/whoami").json()["worker"]
+    second = TestClient(create_app()).get("/whoami").json()["worker"]
+    assert first != second
+    assert TestClient(create_app(marker="m1")).get("/echo").json()["worker"] == "m1"
+
+
+def test_build_servers_share_one_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    markers: list[str | None] = []
+
+    def recording_create_app(*, marker: str | None = None, **kwargs: Any) -> FastAPI:
+        markers.append(marker)
+        return create_app(marker=marker, **kwargs)
+
+    monkeypatch.setattr(handler_main, "create_app", recording_create_app)
+    env = {"PORT": "8000", "PORT_HEALTH": "8001"}
+    servers = build_servers(env, host="127.0.0.1")
+    assert len(servers) == 2
+    assert markers and markers[0] is not None and set(markers) == {markers[0]}
+    with TestClient(cast(ASGIApp, servers[0].config.app)) as data:
+        assert data.get("/whoami").json()["worker"] == markers[0]
+    build_servers(env, host="127.0.0.1")
+    assert markers[-1] != markers[0]  # a fresh marker per call
 
 
 @pytest.mark.parametrize(
