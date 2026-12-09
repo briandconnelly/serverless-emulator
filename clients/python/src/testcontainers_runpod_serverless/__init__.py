@@ -6,10 +6,14 @@ from testcontainers_runpod_serverless.container import (
     RunpodServerlessEmulator,
 )
 from testcontainers_runpod_serverless.control import EmulatorControl, EmulatorControlError
+from testcontainers_runpod_serverless.deploy import LABEL_ENDPOINT, LABEL_WORKER, Deployment
 
 __all__ = [
     "DEFAULT_IMAGE",
     "EMULATOR_ALIAS",
+    "LABEL_ENDPOINT",
+    "LABEL_WORKER",
+    "Deployment",
     "EmulatorControl",
     "EmulatorControlError",
     "RunpodServerlessEmulator",

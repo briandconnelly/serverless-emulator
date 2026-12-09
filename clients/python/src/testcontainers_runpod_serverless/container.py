@@ -4,7 +4,8 @@ import logging
 import os
 import secrets
 import time
-from typing import Any, Literal
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 import httpx
@@ -12,6 +13,9 @@ from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 
 from testcontainers_runpod_serverless.control import TOKEN_HEADER, V1, EmulatorControl
+
+if TYPE_CHECKING:
+    from testcontainers_runpod_serverless.deploy import Deployment
 
 DEFAULT_IMAGE = "ghcr.io/briandconnelly/serverless-emulator:0.2.0"
 IMAGE_ENV = "SERVERLESS_EMULATOR_IMAGE"
@@ -67,6 +71,7 @@ class RunpodServerlessEmulator(DockerContainer):
         self._control_token = control_token or secrets.token_urlsafe(16)
         self._control: EmulatorControl | None = None
         self._owned_network: Network | None = None
+        self._deployments: list[Deployment] = []
         loopback_only: dict[str, Any] = {f"{CONTROL_PORT}/tcp": ("127.0.0.1", None)}
         self.ports[f"{API_PORT}/tcp"] = None
         self.ports.update(loopback_only)
@@ -125,6 +130,49 @@ class RunpodServerlessEmulator(DockerContainer):
         origin = self.management_url if api_origin is None else api_origin
         return worker_env(origin, endpoint_id, self.api_key)
 
+    def deploy_endpoint(
+        self,
+        body: Mapping[str, Any],
+        *,
+        volumes: Sequence[tuple[str, str, str]] = (),
+        gpu: bool = False,
+        wait: bool = True,
+        ready_timeout: float = 300.0,
+    ) -> "Deployment":
+        """Create an endpoint and start `workers.max` worker containers behind it.
+
+        `body` is a management create body, sent unchanged; the workers launch from the
+        created endpoint's `image`, `env`, `entrypoint` and `cmd` (a template's included).
+        Each worker gets every `volumes` entry (`(host path or volume, container path,
+        mode)`), and every GPU when `gpu` is set. With `wait`, returns once every worker
+        is ready (`ready_timeout` seconds); otherwise at once, so requests see the cold
+        start. Any failure removes what was created and re-raises.
+        """
+        from testcontainers_runpod_serverless.deploy import (
+            Deployment,
+            cleanup,
+            create_endpoint,
+            delete_endpoint,
+            gpu_kwargs,
+            launch_settings,
+        )
+
+        device_kwargs = gpu_kwargs(self.get_docker_client().client.info()) if gpu else {}
+        endpoint = create_endpoint(self, body)
+        try:
+            settings = launch_settings(endpoint)
+        except BaseException as exc:
+            cleanup([lambda: delete_endpoint(self, endpoint["id"])], exc)
+            raise
+        deployment = Deployment(self, endpoint, settings, ready_timeout)
+        self._deployments.append(deployment)
+        deployment._launch(volumes=volumes, device_kwargs=device_kwargs, wait=wait)
+        return deployment
+
+    def _forget(self, deployment: "Deployment") -> None:
+        if deployment in self._deployments:
+            self._deployments.remove(deployment)
+
     def start(self) -> "RunpodServerlessEmulator":
         if self._network is None:
             self._owned_network = Network().create()
@@ -140,6 +188,12 @@ class RunpodServerlessEmulator(DockerContainer):
         return self
 
     def stop(self, force: bool = True, delete_volume: bool = True) -> None:
+        for deployment in list(self._deployments):
+            try:
+                deployment.delete()
+            except Exception as exc:
+                logger.warning("Deleting deployment %s failed: %r", deployment.id, exc)
+        self._deployments.clear()
         self._release(None, force=force, delete_volume=delete_volume)
 
     def _release(
