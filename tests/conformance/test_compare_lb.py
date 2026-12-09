@@ -77,7 +77,7 @@ def _endpoint_step(base: str) -> dict:
 
 def test_compare_lb_reads_the_emulator_lb_prefix_as_the_endpoint_host() -> None:
     expected = {**_fixture(), "steps": [_endpoint_step("<base>")]}
-    actual = {**_fixture(), "steps": [_endpoint_step("<base>/<str>/v1/<id>")]}
+    actual = {**_fixture(), "steps": [_endpoint_step("<base>/_lb/v1/<id>")]}
     original = copy.deepcopy(actual)
     assert compare_lb(expected, actual) == []
     assert actual == original
@@ -85,4 +85,15 @@ def test_compare_lb_reads_the_emulator_lb_prefix_as_the_endpoint_host() -> None:
     actual["steps"][0]["body"]["requestUrls"]["base"] = "<base>/v2/<id>"
     assert compare_lb(expected, actual) == [
         "step 'create endpoint': body.requestUrls.base: '<base>' != '<base>/v2/<id>'"
+    ]
+
+
+def test_compare_lb_reports_any_other_ingress_prefix() -> None:
+    # Exact: a renamed (or masked) first segment is still a difference.
+    expected = {**_fixture(), "steps": [_endpoint_step("<base>")]}
+    actual = {**_fixture(), "steps": [_endpoint_step("<base>/<str>/v1/<id>")]}
+    assert compare_lb(expected, actual) == [
+        "step 'create endpoint': body.requestUrls.base: '<base>' != '<base>/<str>/v1/<id>'",
+        "step 'create endpoint': body.requestUrls.health: '<base>/ping' != "
+        "'<base>/<str>/v1/<id>/ping'",
     ]

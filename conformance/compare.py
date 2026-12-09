@@ -158,11 +158,12 @@ def compare_jobs(expected: dict, actual: dict) -> list[str]:
     return compare(stripped(expected), stripped({**actual, "steps": absorbed}))
 
 
-# The emulator addresses an LB endpoint by path prefix, `<origin>/_lb/v1/<id>`
-# (docs/design-load-balanced.md, "Addressing"); live gives each endpoint its own host.
-# Normalized, the emulator's `requestUrls` start with this prefix where live's are `<base>`.
-# Host-name routing is under "Later" in that document.
-EMULATOR_LB_BASE = "<base>/<str>/v1/<id>"
+# A field-level exemption from the LB replay: the emulator addresses an LB endpoint by path
+# prefix, `<origin>/_lb/v1/<id>`, where live gives it its own host. `compare_lb` reads this
+# exact normalized prefix at the start of a `requestUrls` value as `<base>`; any other prefix
+# is still a difference. Gap row "`requestUrls` host vs. path prefix" in
+# docs/design-load-balanced.md, "Probed rules: load-balanced endpoints".
+EMULATOR_LB_BASE = "<base>/_lb/v1/<id>"
 
 
 def _lb_body(value: object, *, top: bool = True) -> object:

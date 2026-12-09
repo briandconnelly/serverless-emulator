@@ -467,6 +467,7 @@ Verdicts: **probed** (a fixture step shows it), **inferred** (follows from probe
 | Processing timeout | probed | 504 `text/html` after about 330 s (5.5 min) with no response headers, regardless of a 30 s endpoint `timeout` (a 60 s request got 200) | `lb_processing_timeout: sleep 60 with endpoint timeout 30 s`, `sleep 400 default timeout` |
 | Timeout after headers | probed | none: a body still arriving at 404 s completed | `lb_processing_timeout: slow body 400` |
 | Registration, health polling, selection, `maxConcurrency`, request log, `pendingLb` | local | as designed above | — |
+| `requestUrls` host vs. path prefix | gap | live gives each LB endpoint its own host; the emulator's `base` is `<origin>/_lb/v1/<id>` ("Addressing"). The fixture replay reads the exact normalized prefix `<base>/_lb/v1/<id>` as `<base>` (`EMULATOR_LB_BASE` in `conformance/compare.py`); host-name routing is under "Later" | `lb_crud: create endpoint` |
 | Autoscaling lifecycle, `strict-resume` resuming a scaled-down worker, overload drop, the real payload limit, the no-worker deadline | gap | README | — |
 
 Design changes these verdicts make (Plan 7 builds to them):

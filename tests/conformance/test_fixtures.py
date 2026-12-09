@@ -72,7 +72,10 @@ LB_REPLAYED = (
 # WebSockets and affinity replay in Plan 8.
 LB_PLAN_8 = frozenset({"lb_websocket", "lb_affinity", "lb_affinity_timeout"})
 # LB steps removed from both sides before comparing; each needs a reason and a gap in
-# docs/design-load-balanced.md, like JOB_STEP_EXEMPT. None so far.
+# docs/design-load-balanced.md, like JOB_STEP_EXEMPT. No whole steps so far. One
+# field-level exemption: `requestUrls` read through `EMULATOR_LB_BASE` in
+# conformance/compare.py (gap row "`requestUrls` host vs. path prefix" in
+# design-load-balanced.md, "Probed rules: load-balanced endpoints").
 LB_STEP_EXEMPT: frozenset[str] = frozenset()
 
 # Job steps removed from both sides before comparing, each a known gap in docs/design.md.

@@ -178,6 +178,9 @@ PATH_WORDS = frozenset(
         "chat",
         "completions",
         "models",
+        # The emulator's LB ingress prefix (`/_lb/v1/<id>`), kept so a replay comparison can
+        # match it exactly (`conformance.compare.EMULATOR_LB_BASE`).
+        "_lb",
         # Routes of the conformance LB handler (conformance/lb_handler/).
         "echo",
         "ping",
