@@ -59,7 +59,7 @@ def test_authorization_is_not_forwarded(lb: Lb) -> None:
     assert _header_pairs(response.json(), "authorization") == []
 
 
-def _raw_get(lb: Lb, target: str) -> dict:
+def _raw_response(lb: Lb, target: str) -> bytes:
     """GET `target` over a bare socket: no client normalizes the target or adds headers."""
     host, port = lb.base_url.removeprefix("http://").split(":")
     with socket.create_connection((host, int(port)), timeout=5) as sock:
@@ -74,7 +74,12 @@ def _raw_get(lb: Lb, target: str) -> dict:
         received = bytearray()
         while chunk := sock.recv(65536):
             received.extend(chunk)
-    head, _, raw_body = bytes(received).partition(b"\r\n\r\n")
+    return bytes(received)
+
+
+def _raw_get(lb: Lb, target: str) -> dict:
+    """GET `target` over a bare socket and decode its 200 JSON body."""
+    head, _, raw_body = _raw_response(lb, target).partition(b"\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 200"), head
     return json.loads(raw_body)
 
@@ -310,6 +315,22 @@ def test_scripted_response_and_delay(lb_manual: Lb) -> None:
         response = timed_out.join()
     assert response.status_code == 504
     assert response.headers["content-type"].startswith("text/html")
+
+
+@pytest.mark.parametrize("status", [204, 304])
+def test_scripted_no_body_status_sends_no_body(lb_manual: Lb, status: int) -> None:
+    lb = lb_manual
+    lb.state.lb.queue_behaviors(
+        lb.endpoint_id,
+        [LbBehavior(status=status, body="hello"), LbBehavior(status=status, body={"a": 1})],
+    )
+    for _ in range(2):
+        head, _, body = _raw_response(lb, f"/_lb/v1/{lb.endpoint_id}").partition(b"\r\n\r\n")
+        assert head.startswith(f"HTTP/1.1 {status}".encode()), head
+        assert body == b""
+        lines = head.lower().split(b"\r\n")
+        assert not [line for line in lines if line.startswith(b"content-length:")], head
+        assert not [line for line in lines if line.startswith(b"content-type:")], head
 
 
 def test_websocket_upgrade_refused(lb: Lb) -> None:
