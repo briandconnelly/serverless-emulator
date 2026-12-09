@@ -97,3 +97,27 @@ def test_compare_lb_reports_any_other_ingress_prefix() -> None:
         "step 'create endpoint': body.requestUrls.health: '<base>/ping' != "
         "'<base>/<str>/v1/<id>/ping'",
     ]
+
+
+def test_compare_lb_reports_boolean_observations() -> None:
+    expected, actual = _fixture(), _fixture()
+    expected["observations"] = {
+        "sse streamed": {"streamed": True, "events": 3},
+        "slow body": {"headersBeforeBody": True},
+        "missing": {"seen": False},
+    }
+    actual["observations"] = {
+        "sse streamed": {"streamed": False, "events": 9},
+        "slow body": {"headersBeforeBody": True},
+    }
+    assert compare_lb(expected, actual) == [
+        "observation 'sse streamed': streamed True != False",
+        "observation 'missing': seen False != None",
+    ]
+
+
+def test_compare_lb_ignores_non_boolean_observations() -> None:
+    expected, actual = _fixture(), _fixture()
+    expected["observations"] = {"timing": {"requestMs": 200148, "status": None}}
+    actual["observations"] = {"timing": {"requestMs": 2001, "status": 200}}
+    assert compare_lb(expected, actual) == []

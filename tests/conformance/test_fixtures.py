@@ -77,6 +77,15 @@ LB_PLAN_8 = frozenset({"lb_websocket", "lb_affinity", "lb_affinity_timeout"})
 # conformance/compare.py (gap row "`requestUrls` host vs. path prefix" in
 # design-load-balanced.md, "Probed rules: load-balanced endpoints").
 LB_STEP_EXEMPT: frozenset[str] = frozenset()
+# Boolean LB observation facts (`scenario:observation:fact`) removed from both sides
+# before comparing; each needs a reason and a gap in docs/design-load-balanced.md.
+LB_OBSERVATION_EXEMPT = frozenset(
+    {
+        # Live gives each LB endpoint its own host; the emulator's base is a path prefix
+        # (gap row "`requestUrls` host vs. path prefix").
+        "lb_crud:lb defaults:baseIsEndpointHost",
+    }
+)
 
 # Job steps removed from both sides before comparing, each a known gap in docs/design.md.
 JOB_STEP_EXEMPT = frozenset(
@@ -110,6 +119,21 @@ def _without_exempt_steps(name: str, fixture: dict) -> dict:
     return {**fixture, "steps": [s for s in fixture["steps"] if s["label"] not in exempt]}
 
 
+def _without_exempt_observations(name: str, fixture: dict) -> dict:
+    exempt = [ref.split(":", 2)[1:] for ref in LB_OBSERVATION_EXEMPT if ref.startswith(f"{name}:")]
+    observations = {
+        observation: {
+            key: value for key, value in facts.items() if [observation, key] not in exempt
+        }
+        for observation, facts in fixture.get("observations", {}).items()
+    }
+    return {**fixture, "observations": observations}
+
+
+def _lb_comparable(name: str, fixture: dict) -> dict:
+    return _without_exempt_observations(name, _without_exempt_steps(name, fixture))
+
+
 @cache
 def _differences(name: str) -> tuple[str, ...]:
     """Replay scenario `name` on a fresh emulator and compare it with its fixture."""
@@ -119,8 +143,8 @@ def _differences(name: str) -> tuple[str, ...]:
         assert result.fixture is not None
         return tuple(
             compare_lb(
-                _without_exempt_steps(name, LB_FIXTURES[name]),
-                _without_exempt_steps(name, result.fixture),
+                _lb_comparable(name, LB_FIXTURES[name]),
+                _lb_comparable(name, result.fixture),
             )
         )
     if name in JOB_FIXTURES:
@@ -205,6 +229,10 @@ def test_exemptions_are_live() -> None:
             scenario, sep, label = ref.partition(":")
             assert sep and scenario in fixtures, ref
             assert label in [step["label"] for step in fixtures[scenario]["steps"]], ref
+    for ref in LB_OBSERVATION_EXEMPT:
+        scenario, observation, fact = ref.split(":")
+        assert scenario in LB_REPLAYED, ref
+        assert isinstance(LB_FIXTURES[scenario]["observations"][observation][fact], bool), ref
 
 
 def test_supported_features_have_fixture_steps() -> None:

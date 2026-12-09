@@ -3,7 +3,8 @@
 `compare` checks the contract part of a fixture: the steps, in order, and per step the
 method, normalized path, status, content type and normalized body (including list
 lengths and `_droppedKeys`). `elapsedMs`, `timings`, `observedOn`, `source` and
-`observations` are evidence for the probe, not contract, and are ignored.
+`observations` are evidence for the probe, not contract, and are ignored, except that
+`compare_lb` also checks boolean LB observations.
 
 `replay` runs a scenario in-process on a fresh emulator, for comparing it with a
 committed fixture offline (tests/conformance/test_fixtures.py); `replay_jobs` does the
@@ -196,7 +197,11 @@ def _lb_steps(fixture: dict) -> dict:
 
 def compare_lb(expected: dict, actual: dict) -> list[str]:
     """`compare_jobs` for LB fixtures, plus each step's `transport`, `headerCounts` and
-    `cutShort`.
+    `cutShort`, and every boolean fact in `observations`.
+
+    Boolean observation facts are the probe's verdicts (streamed, answered, ready) and
+    must match; numeric facts are raw timings and sizes, which a replay at another time
+    scale cannot reproduce, so they are ignored.
 
     `body.addedHeaderNames` is removed from both sides first: live adds CDN headers the
     emulator does not, and the `x-forwarded-*` subset has focused ingress tests. The
@@ -214,6 +219,14 @@ def compare_lb(expected: dict, actual: dict) -> list[str]:
             if step.get(name) != other.get(name):
                 differences.append(
                     f"step {step['label']!r}: {name} {step.get(name)!r} != {other.get(name)!r}"
+                )
+    actual_observations = actual.get("observations", {})
+    for name, facts in expected.get("observations", {}).items():
+        other_facts = actual_observations.get(name, {})
+        for key, value in facts.items():
+            if isinstance(value, bool) and other_facts.get(key) is not value:
+                differences.append(
+                    f"observation {name!r}: {key} {value!r} != {other_facts.get(key)!r}"
                 )
     return differences
 
