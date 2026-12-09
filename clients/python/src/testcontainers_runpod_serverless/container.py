@@ -1,15 +1,23 @@
 """`RunpodServerlessEmulator`: the emulator image as a Testcontainers container."""
 
+import copy
+import logging
 import os
 import secrets
 import time
-from typing import Any, Literal
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 import httpx
+from docker.errors import NotFound
 from testcontainers.core.container import DockerContainer
+from testcontainers.core.network import Network
 
 from testcontainers_runpod_serverless.control import TOKEN_HEADER, V1, EmulatorControl
+
+if TYPE_CHECKING:
+    from testcontainers_runpod_serverless.deploy import Deployment
 
 DEFAULT_IMAGE = "ghcr.io/briandconnelly/serverless-emulator:0.2.0"
 IMAGE_ENV = "SERVERLESS_EMULATOR_IMAGE"
@@ -17,6 +25,10 @@ IMAGE_ENV = "SERVERLESS_EMULATOR_IMAGE"
 API_PORT = 8000
 CONTROL_PORT = 8001
 READY_TIMEOUT_S = 30.0
+EMULATOR_ALIAS = "serverless-emulator"
+"""The emulator's alias on its Docker network, unless the caller sets their own."""
+
+logger = logging.getLogger(__name__)
 
 
 def worker_env(api_origin: str, endpoint_id: str, api_key: str) -> dict[str, str]:
@@ -57,9 +69,14 @@ class RunpodServerlessEmulator(DockerContainer):
         if control_token == "":
             raise ValueError("control_token must not be empty; pass None to generate one")
         super().__init__(image or os.environ.get(IMAGE_ENV) or DEFAULT_IMAGE, **kwargs)
+        # A snapshot, so the network and workers use the daemon the emulator resolved.
+        client_kw = kwargs.get("docker_client_kw")
+        self.docker_client_kw: dict[str, Any] | None = copy.deepcopy(client_kw)
         self._api_key = api_key
         self._control_token = control_token or secrets.token_urlsafe(16)
         self._control: EmulatorControl | None = None
+        self._owned_network: Network | None = None
+        self._deployments: list[Deployment] = []
         loopback_only: dict[str, Any] = {f"{CONTROL_PORT}/tcp": ("127.0.0.1", None)}
         self.ports[f"{API_PORT}/tcp"] = None
         self.ports.update(loopback_only)
@@ -94,6 +111,19 @@ class RunpodServerlessEmulator(DockerContainer):
             self._control = EmulatorControl(self.control_url, self._control_token)
         return self._control
 
+    @property
+    def network(self) -> Network:
+        """The Docker network the emulator is on: the caller's, or one it created."""
+        if self._network is None:
+            raise RuntimeError("The emulator has no network until start()")
+        return self._network
+
+    @property
+    def internal_api_origin(self) -> str:
+        """The API origin as seen from another container on `network`."""
+        aliases = self._network_aliases or [EMULATOR_ALIAS]
+        return f"http://{aliases[0]}:{API_PORT}"
+
     def worker_env(self, endpoint_id: str, api_origin: str | None = None) -> dict[str, str]:
         """Return the environment variables for a Runpod SDK worker on this endpoint.
 
@@ -105,16 +135,111 @@ class RunpodServerlessEmulator(DockerContainer):
         origin = self.management_url if api_origin is None else api_origin
         return worker_env(origin, endpoint_id, self.api_key)
 
+    def deploy_endpoint(
+        self,
+        body: Mapping[str, Any],
+        *,
+        volumes: Sequence[tuple[str, str, str]] = (),
+        gpu: bool = False,
+        wait: bool = True,
+        ready_timeout: float = 300.0,
+    ) -> "Deployment":
+        """Create an endpoint and start `workers.max` worker containers behind it.
+
+        `body` is a management create body, sent unchanged; the workers launch from the
+        created endpoint's `image`, `env`, `entrypoint` and `cmd` (a template's included).
+        Each worker gets every `volumes` entry (`(host path or volume, container path,
+        mode)`), and every GPU when `gpu` is set. With `wait`, returns once every worker
+        is ready (`ready_timeout` seconds); otherwise at once, so requests see the cold
+        start. Any failure removes what was created and re-raises.
+        """
+        from testcontainers_runpod_serverless.deploy import (
+            Deployment,
+            check_volumes,
+            cleanup,
+            create_endpoint,
+            delete_endpoint,
+            gpu_kwargs,
+            launch_settings,
+        )
+
+        check_volumes(volumes)
+        device_kwargs = gpu_kwargs(self.get_docker_client().client.info()) if gpu else {}
+        endpoint = create_endpoint(self, body)
+        try:
+            settings = launch_settings(endpoint)
+        except BaseException as exc:
+            cleanup([lambda: delete_endpoint(self, endpoint["id"])], exc)
+            raise
+        deployment = Deployment(self, endpoint, settings, ready_timeout)
+        self._deployments.append(deployment)
+        deployment._launch(volumes=volumes, device_kwargs=device_kwargs, wait=wait)
+        return deployment
+
+    def _forget(self, deployment: "Deployment") -> None:
+        if deployment in self._deployments:
+            self._deployments.remove(deployment)
+
     def start(self) -> "RunpodServerlessEmulator":
-        super().start()
-        self._wait_until_ready()
+        if self._network is None:
+            self._owned_network = Network(docker_client_kw=self.docker_client_kw).create()
+            self._network = self._owned_network
+        if not self._network_aliases:
+            self._network_aliases = [EMULATOR_ALIAS]
+        try:
+            super().start()
+            self._wait_until_ready()
+        except BaseException as exc:
+            self._release(exc)
+            raise
         return self
 
     def stop(self, force: bool = True, delete_volume: bool = True) -> None:
+        for deployment in list(self._deployments):
+            try:
+                deployment.delete()
+            except Exception as exc:
+                logger.warning("Deleting deployment %s failed: %r", deployment.id, exc)
+        self._release(None, force=force, delete_volume=delete_volume)
+        for deployment in list(self._deployments):
+            deployment._emulator_removed()
+
+    def _release(
+        self,
+        original: BaseException | None,
+        *,
+        force: bool = True,
+        delete_volume: bool = True,
+    ) -> None:
+        """Remove the container, then an owned network. Every step runs; with `original`,
+        a cleanup error is logged and attached to it as a note instead of raised."""
         if self._control is not None:
             self._control.close()
             self._control = None
-        super().stop(force=force, delete_volume=delete_volume)
+        # A handle is cleared only once its resource is gone, so a later stop() retries.
+        errors: list[BaseException] = []
+        try:
+            super().stop(force=force, delete_volume=delete_volume)
+            self._container = None
+        except NotFound:
+            self._container = None
+        except Exception as exc:
+            errors.append(exc)
+        if self._owned_network is not None:
+            try:
+                self._owned_network.remove()
+                self._owned_network = self._network = None
+            except NotFound:
+                self._owned_network = self._network = None
+            except Exception as exc:
+                errors.append(exc)
+        if not errors:
+            return
+        if original is None:
+            raise errors[0]
+        for error in errors:
+            logger.warning("Cleanup after a failed start failed: %r", error)
+            original.add_note(f"Cleanup also failed: {error!r}")
 
     def _wait_until_ready(self) -> None:
         url = f"{self.control_url}{V1}/health"

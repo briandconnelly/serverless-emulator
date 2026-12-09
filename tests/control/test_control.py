@@ -10,7 +10,8 @@ from serverless_emulator.app import EmulatorState, create_api_app, create_contro
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.jobs.behaviors import ScriptedBehaviors
 from serverless_emulator.spec import Spec
-from tests.jobs.test_routes import ENDPOINT_BODY, Background, wait_until
+from serverless_emulator.worker import routes as worker_routes
+from tests.jobs.test_routes import ENDPOINT_BODY, LB_ENDPOINT_BODY, Background, wait_until
 
 AUTH = {"Authorization": "Bearer test"}
 V1 = "/_emulator/v1"
@@ -285,6 +286,71 @@ def test_jobs_listing(spec: Spec) -> None:
     rig.control.post(f"{V1}/clock/advance", json={"ms": 30 * 60 * 1000})
     (job,) = rig.control.get(f"{V1}/endpoints/{rig.endpoint_id}/jobs").json()["jobs"]
     assert job["removed"] == {"atMs": 100 + 30 * 60 * 1000, "reason": "retention"}
+
+
+# --- workers -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def short_polls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(worker_routes, "POLL_WAIT_S", 0.01)
+
+
+def test_workers_lists_take_pollers_in_first_poll_order(rig: Rig, short_polls: None) -> None:
+    worker_url = f"/_worker/v1/{rig.endpoint_id}"
+    assert rig.api.get(f"{worker_url}/job-take/w2").status_code == 204
+    rig.control.post(f"{V1}/clock/advance", json={"ms": 10})
+    assert rig.api.get(f"{worker_url}/job-take-batch/w1?batch_size=2").status_code == 204
+    rig.control.post(f"{V1}/clock/advance", json={"ms": 10})
+    for path in ("job-take/w1", "job-take/w2", "job-stop/w2", "job-stop/stop-only"):
+        assert rig.api.get(f"{worker_url}/{path}").status_code == 204
+
+    response = rig.control.get(f"{V1}/endpoints/{rig.endpoint_id}/workers")
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "workers": [{"workerId": "w2", "firstPollAt": 0}, {"workerId": "w1", "firstPollAt": 10}]
+    }
+
+
+def test_workers_empty_before_any_poll(rig: Rig) -> None:
+    response = rig.control.get(f"{V1}/endpoints/{rig.endpoint_id}/workers")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"workers": []}
+
+
+def test_workers_cleared_by_reset_and_endpoint_delete(rig: Rig, short_polls: None) -> None:
+    endpoint_id = rig.endpoint_id
+    assert rig.api.get(f"/_worker/v1/{endpoint_id}/job-take/w1").status_code == 204
+    assert rig.control.get(f"{V1}/endpoints/{endpoint_id}/workers").json()["workers"]
+    assert rig.control.post(f"{V1}/reset").status_code == 204
+    assert rig.state.scheduler.workers(endpoint_id) == []
+
+    created = rig.api.post("/v2/serverless", json=ENDPOINT_BODY)
+    assert created.status_code == 201, created.text
+    endpoint_id = created.json()["id"]
+    url = f"{V1}/endpoints/{endpoint_id}/workers"
+    assert rig.control.get(url).json() == {"workers": []}
+    assert rig.api.get(f"/_worker/v1/{endpoint_id}/job-take/w1").status_code == 204
+    assert rig.control.get(url).json()["workers"]
+
+    assert rig.api.delete(f"/v2/serverless/{endpoint_id}").status_code == 204
+    assert_problem(rig.control.get(url), 404, "Not Found")
+    assert rig.state.scheduler.workers(endpoint_id) == []
+    assert rig.api.get(f"/_worker/v1/{endpoint_id}/job-take/late").status_code == 204
+    assert rig.state.scheduler.workers(endpoint_id) == []
+
+
+def test_workers_unknown_endpoint_404(rig: Rig, short_polls: None) -> None:
+    assert rig.api.get("/_worker/v1/nope/job-take/w1").status_code == 204
+    response = rig.control.get(f"{V1}/endpoints/nope/workers")
+    assert assert_problem(response, 404, "Not Found")["detail"] == "Endpoint not found."
+    assert rig.state.scheduler.workers("nope") == []
+
+
+def test_workers_lb_endpoint_409(spec: Spec) -> None:
+    rig = make_rig(spec, endpoint=LB_ENDPOINT_BODY)
+    response = rig.control.get(f"{V1}/endpoints/{rig.endpoint_id}/workers")
+    assert assert_problem(response, 409, "Conflict")["detail"] == "not allowed for QB API"
 
 
 # --- clock ---------------------------------------------------------------------------

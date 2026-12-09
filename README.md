@@ -127,6 +127,7 @@ Control API, under `http://localhost:8001/_emulator/v1`:
 | `POST /endpoints/{id}/behaviors` | Queue behaviors (a non-empty list); each attempt, a new job or a retry, takes the next one. |
 | `POST /jobs/{job_id}/retry-behavior` | The behavior for that job's next retry. |
 | `GET /endpoints/{id}/jobs` | `{"jobs": [...]}` with each job's request, history, error and `workerId`. |
+| `GET /endpoints/{id}/workers` | `{"workers": [{"workerId", "firstPollAt"}]}`: the workers that have polled a queue-based endpoint for jobs, in first-poll order. Polling, not warm or alive. |
 | `GET /clock` | `{"mode", "nowMs", "pendingRunsync", "pendingLb"}`; `pendingLb` counts load-balanced requests waiting for a worker or a scripted delay, plus relayed requests whose 330 s deadline is armed and has no response headers yet. |
 | `POST /clock/advance` | Body `{"ms": n}`; manual clock only (409 otherwise). |
 | `POST /reset` | Delete all templates, endpoints, jobs and behaviors, plus load-balanced workers, scripted responses and request logs (204). The clock keeps its time. |
@@ -139,6 +140,11 @@ running. So call it from another thread, wait (bounded) until `GET /clock` shows
 with the SDK.
 
 ## Running your own worker
+
+From Python, the Testcontainers module's
+[`deploy_endpoint`](clients/python/README.md#deploying-an-endpoint) starts worker
+containers from the endpoint's own image and wires them up for you; the rest of this
+section is the manual path.
 
 On a queue-based endpoint, set `{"worker": "external"}` as the default behavior to send
 jobs to a worker you start. You can also queue that behavior for one attempt or set it for
@@ -162,8 +168,9 @@ Set these variables before the worker imports `runpod`. `<api>` is the API origi
 Run the worker in a container without `~/.runpod/config.toml` or point `HOME` at an empty
 directory. The SDK prefers the credential file's key over `RUNPOD_AI_API_KEY`. Anyone
 holding `EMULATOR_API_KEY` can act as a worker. With `RUNPOD_ENDPOINT_ID` set, the SDK runs
-startup fitness checks, including a GPU check; on a machine without a GPU, set
-`RUNPOD_SKIP_GPU_CHECK=1` or `RUNPOD_SKIP_AUTO_SYSTEM_CHECKS=1`.
+startup fitness checks. Its GPU check already skips itself when `nvidia-smi` finds no GPU;
+on a small CPU host, set `RUNPOD_SKIP_AUTO_SYSTEM_CHECKS=1` to skip the memory and disk
+minimums too.
 
 Build `serverless-emulator:dev` as shown in [Contributing](#contributing) and use it in the
 any-language quickstart. Leave the emulator running and reuse that example's `endpoint`
@@ -188,7 +195,7 @@ docker run --rm --network emulator-net \
 
 With Testcontainers, pass `emulator.worker_env(endpoint_id)` to the worker process. Call
 it once per process for a fresh worker ID. For a worker in another container, pass an
-`api_origin` it can reach. See [Running a worker](clients/python/README.md#running-a-worker)
+`api_origin` it can reach. See [Wiring workers yourself](clients/python/README.md#wiring-workers-yourself)
 in the Testcontainers module's README.
 
 - Take and stop polls wait up to 20 s of wall-clock time and return `204` if empty
@@ -244,7 +251,9 @@ relay what it yields, as Runpod does:
 A `type: LOAD_BALANCER` endpoint relays HTTP requests and WebSockets to a server you run. Create it through
 the management API as on Runpod; the emulator accepts `REQUEST_COUNT` scaling only. The
 emulator does not start workers: register the address of a server you started, then send
-requests to the endpoint.
+requests to the endpoint. From Python,
+[`deploy_endpoint`](clients/python/README.md#deploying-an-endpoint) starts and registers
+worker containers for you.
 
 ```sh
 # $lb is the endpoint's id. Register a worker (the LB control routes need

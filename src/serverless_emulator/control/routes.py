@@ -101,6 +101,13 @@ async def list_jobs(endpoint_id: str, request: Request) -> dict:
     return {"jobs": get_scheduler(request).snapshot(endpoint_id)}
 
 
+@router.get("/endpoints/{endpoint_id}/workers")
+async def list_workers(endpoint_id: str, request: Request) -> dict:
+    with get_store(request).lock:
+        _require_queue_endpoint(request, endpoint_id)
+        return {"workers": get_scheduler(request).workers(endpoint_id)}
+
+
 @router.get("/clock")
 async def get_clock(request: Request) -> dict:
     scheduler: Scheduler = get_scheduler(request)

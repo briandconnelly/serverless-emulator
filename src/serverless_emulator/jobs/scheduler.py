@@ -225,6 +225,7 @@ class Scheduler:
         # Job ids to stop, per (endpoint id, worker id), until a stop poll delivers them.
         self._stop_queues: dict[tuple[str, str], list[str]] = {}
         self._polls: dict[int, _Poll] = {}  # in arrival order, the order takes are served
+        self._seen_workers: dict[str, dict[str, int]] = {}  # endpoint -> worker -> first take ms
         self._seq = 0  # one counter for submit_seq, queue_seq and timer insertion order
 
     # --- public surface -------------------------------------------------------------
@@ -427,6 +428,9 @@ class Scheduler:
                 future.set_result([])
                 return future
             now = self._begin_read()
+            record = self._store.endpoints.get(endpoint_id)
+            if record is not None and record.get("type") == "QUEUE":
+                self._seen_workers.setdefault(endpoint_id, {}).setdefault(worker_id, now)
             self._add_poll(_Poll(endpoint_id, worker_id, loop, future, "take", size))
             self._claim(endpoint_id, now)
             self._finish_op(now)
@@ -570,6 +574,13 @@ class Scheduler:
     def snapshot(self, endpoint_id: str) -> list[dict]:
         with self._cond:
             return [self._record(job) for job in self._endpoint_jobs(endpoint_id)]
+
+    def workers(self, endpoint_id: str) -> list[dict]:
+        with self._cond:
+            return [
+                {"workerId": worker_id, "firstPollAt": first_poll_at}
+                for worker_id, first_poll_at in self._seen_workers.get(endpoint_id, {}).items()
+            ]
 
     def start(self) -> None:
         with self._cond:
@@ -955,6 +966,7 @@ class Scheduler:
             self._runs.pop(job_id, None)
             self._release_job_waiters(job_id, None)
         self._end_polls(lambda poll: poll.endpoint_id == endpoint_id)
+        self._seen_workers.pop(endpoint_id, None)
         for key in [key for key in self._stop_queues if key[0] == endpoint_id]:
             del self._stop_queues[key]
         self._ready.pop(endpoint_id, None)

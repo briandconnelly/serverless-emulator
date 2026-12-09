@@ -27,7 +27,9 @@ if not os.environ.get("SERVERLESS_EMULATOR_IMAGE"):
 if not _docker_reachable():
     pytest.skip("Docker is not reachable", allow_module_level=True)
 
+from testcontainers.core.network import Network  # noqa: E402  (after the skip guards)
 from testcontainers_runpod_serverless import (  # noqa: E402  (after the skip guards)
+    EMULATOR_ALIAS,
     EmulatorControlError,
     RunpodServerlessEmulator,
 )
@@ -192,3 +194,90 @@ def test_wait_lb_worker_ready_times_out(emulator: RunpodServerlessEmulator) -> N
     with pytest.raises(TimeoutError, match="unhealthy"):
         emulator.control.wait_lb_worker_ready(endpoint_id, worker_id, timeout=0.5)
     assert time.monotonic() - started < 2.0
+
+
+def _container_on(network_id: str, container_id: str) -> dict:
+    import docker
+
+    attrs = docker.from_env().api.inspect_container(container_id)
+    for settings in attrs["NetworkSettings"]["Networks"].values():
+        if settings["NetworkID"] == network_id:
+            return settings
+    raise AssertionError(f"container {container_id} is not on network {network_id}")
+
+
+def test_owns_a_network_by_default() -> None:
+    import docker
+    from docker.errors import NotFound
+
+    with RunpodServerlessEmulator() as container:
+        network_id = container.network.id
+        assert network_id is not None
+        settings = _container_on(network_id, container.get_container_id())
+        assert EMULATOR_ALIAS in (settings["Aliases"] or [])
+        assert container.internal_api_origin == f"http://{EMULATOR_ALIAS}:8000"
+    with pytest.raises(NotFound):
+        docker.from_env().networks.get(network_id)
+
+
+def test_uses_callers_network_and_keeps_it() -> None:
+    import docker
+
+    with Network() as net:
+        with RunpodServerlessEmulator().with_network(net) as container:
+            assert container.network is net
+            settings = _container_on(net.id or "", container.get_container_id())
+            assert EMULATOR_ALIAS in (settings["Aliases"] or [])
+        with RunpodServerlessEmulator().with_network(net).with_network_aliases("emu") as other:
+            assert other.internal_api_origin == "http://emu:8000"
+        assert docker.from_env().networks.get(net.id).id == net.id
+
+
+def test_internal_api_origin_reachable_from_a_sibling(
+    emulator: RunpodServerlessEmulator,
+) -> None:
+    import docker
+
+    url = f"{emulator.internal_api_origin}/v2/serverless"
+    script = (
+        "import urllib.request;"
+        f"r=urllib.request.Request({url!r},headers={{'Authorization':'Bearer test-key'}});"
+        "print(urllib.request.urlopen(r,timeout=10).status)"
+    )
+    output = docker.from_env().containers.run(
+        emulator.image,
+        entrypoint=["python", "-c", script],
+        network=emulator.network.name,
+        remove=True,
+    )
+    assert output.decode().strip() == "200"
+
+
+def test_failed_start_removes_owned_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    import docker
+    from docker.errors import NotFound
+
+    client = docker.from_env()
+    before = {n.id for n in client.networks.list()}
+
+    started: list[str] = []
+
+    def fail(self: RunpodServerlessEmulator) -> None:
+        started.append(self.get_container_id())
+        raise RuntimeError("not ready")
+
+    monkeypatch.setattr(RunpodServerlessEmulator, "_wait_until_ready", fail)
+    container = RunpodServerlessEmulator()
+    with pytest.raises(RuntimeError, match="not ready"):
+        container.start()
+    assert {n.id for n in client.networks.list()} <= before
+    assert len(started) == 1
+    with pytest.raises(NotFound):
+        client.containers.get(started[0])
+    container.stop()  # a no-op after the failed start
+
+    with Network() as net:
+        caller = RunpodServerlessEmulator().with_network(net)
+        with pytest.raises(RuntimeError, match="not ready"):
+            caller.start()
+        assert client.networks.get(net.id).id == net.id

@@ -1,9 +1,9 @@
 """Load-balanced endpoint example: a real worker container beside the emulator container.
 
 Runs only with `SERVERLESS_EMULATOR_IMAGE` set to a built image (for example
-`serverless-emulator:dev`) and a reachable Docker daemon. The emulator (manual clock) and a
-worker built from `lb_worker/` share one Docker network; the emulator reaches the worker by
-its alias, the test process reaches the emulator through the endpoint's `requestUrls.base`.
+`serverless-emulator:dev`) and a reachable Docker daemon. `deploy_endpoint` creates the
+endpoint and starts a worker from `lb_worker/` behind it, on the emulator's (manual clock)
+network; the test process reaches the worker through the endpoint's `requestUrls.base`.
 """
 
 import os
@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 
 WAIT_S = 10.0
-WORKER_ALIAS = "lb-worker"
 WORKER_DIR = Path(__file__).parent / "lb_worker"
 
 
@@ -36,62 +35,64 @@ if not _docker_reachable():
     pytest.skip("Docker is not reachable", allow_module_level=True)
 
 import httpx  # noqa: E402  (after the skip guards)
-from testcontainers.core.container import DockerContainer  # noqa: E402
 from testcontainers.core.image import DockerImage  # noqa: E402
-from testcontainers.core.network import Network  # noqa: E402
-from testcontainers_runpod_serverless import RunpodServerlessEmulator  # noqa: E402
+from testcontainers_runpod_serverless import Deployment, RunpodServerlessEmulator  # noqa: E402
 from websockets.sync.client import connect  # noqa: E402
 
 
 @pytest.fixture(scope="session")
+def worker_image() -> Iterator[str]:
+    with DockerImage(path=str(WORKER_DIR), tag="lb-sample-worker:test") as image:
+        yield str(image)
+
+
+@pytest.fixture(scope="session")
 def emulator() -> Iterator[RunpodServerlessEmulator]:
-    with Network() as network:
-        with DockerImage(path=str(WORKER_DIR), tag="lb-sample-worker:test") as image:
-            worker = (
-                DockerContainer(str(image)).with_network(network).with_network_aliases(WORKER_ALIAS)
-            )
-            with worker, RunpodServerlessEmulator().with_network(network) as container:
-                try:
-                    yield container
-                finally:
-                    container.control.reset()
+    with RunpodServerlessEmulator() as container:
+        try:
+            yield container
+        finally:
+            container.control.reset()
 
 
 def auth(emulator: RunpodServerlessEmulator) -> dict[str, str]:
     return {"Authorization": f"Bearer {emulator.api_key}"}
 
 
-def create_lb_endpoint(emulator: RunpodServerlessEmulator, name: str) -> dict[str, Any]:
-    """Create a load-balanced endpoint through the management API, as on Runpod."""
-    response = httpx.post(
-        f"{emulator.management_url}/v2/serverless",
-        headers=auth(emulator),
-        json={
-            "name": name,
-            "image": "example/lb-worker:1",
-            "type": "LOAD_BALANCER",
-            "cpu": [{"id": "cpu3c", "vcpuCount": 2}],
-            "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
-            "workers": {"max": 1},
-        },
-        timeout=WAIT_S,
-    )
-    assert response.status_code == 201, response.text
-    return response.json()
+LB_BODY: dict[str, Any] = {
+    "type": "LOAD_BALANCER",
+    "cpu": [{"id": "cpu3c", "vcpuCount": 2}],
+    "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
+    "workers": {"max": 1},
+}
+
+
+def deploy(emulator: RunpodServerlessEmulator, name: str, image: str) -> Deployment:
+    """Create the endpoint and start its worker, as deploying on Runpod does. The worker
+    listens on `PORT`, which defaults to 80 as on Runpod."""
+    return emulator.deploy_endpoint({**LB_BODY, "name": name, "image": image})
 
 
 @pytest.fixture
 def lb_endpoint(emulator: RunpodServerlessEmulator, request: pytest.FixtureRequest) -> str:
-    """A fresh endpoint per test; the session reset removes them."""
-    return create_lb_endpoint(emulator, request.node.name.replace("_", "-"))["id"]
+    """An endpoint with no worker behind it; the session reset removes it."""
+    response = httpx.post(
+        f"{emulator.management_url}/v2/serverless",
+        headers=auth(emulator),
+        json={**LB_BODY, "name": request.node.name.replace("_", "-"), "image": "example/lb:1"},
+        timeout=WAIT_S,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
 
 
 @pytest.fixture
-def worker_endpoint(emulator: RunpodServerlessEmulator, lb_endpoint: str) -> str:
-    """The endpoint with the worker container registered and answering its health check."""
-    worker_id = emulator.control.register_lb_worker(lb_endpoint, f"http://{WORKER_ALIAS}:8000")
-    emulator.control.wait_lb_worker_ready(lb_endpoint, worker_id, timeout=30.0)
-    return lb_endpoint
+def worker_endpoint(
+    emulator: RunpodServerlessEmulator, worker_image: str, request: pytest.FixtureRequest
+) -> Iterator[str]:
+    """An endpoint with one worker container, ready."""
+    with deploy(emulator, request.node.name.replace("_", "-"), worker_image) as deployment:
+        yield deployment.id
 
 
 def wait_until(predicate: Callable[[], bool], what: str, timeout_s: float = WAIT_S) -> None:
@@ -104,20 +105,19 @@ def wait_until(predicate: Callable[[], bool], what: str, timeout_s: float = WAIT
         pause.wait(0.02)
 
 
-def test_lb_request_reaches_worker(emulator: RunpodServerlessEmulator) -> None:
-    created = create_lb_endpoint(emulator, "lb-request-reaches-worker")
-    endpoint_id = created["id"]
-    worker_id = emulator.control.register_lb_worker(endpoint_id, f"http://{WORKER_ALIAS}:8000")
-    emulator.control.wait_lb_worker_ready(endpoint_id, worker_id, timeout=30.0)
+def test_lb_request_reaches_worker(emulator: RunpodServerlessEmulator, worker_image: str) -> None:
+    with deploy(emulator, "lb-request-reaches-worker", worker_image) as deployment:
+        created = deployment.endpoint
+        endpoint_id = deployment.id
 
-    # The path is relative to requestUrls.base, which is <api origin>/_lb/v1/<id>.
-    assert created["requestUrls"]["base"] == emulator.lb_url(endpoint_id)
-    response = httpx.get(
-        created["requestUrls"]["base"] + "/hello", headers=auth(emulator), timeout=WAIT_S
-    )
-    assert response.status_code == 200
-    assert response.json() == {"message": "hello from the worker"}
-    assert "x-runpod-worker-id" in response.headers
+        # The path is relative to requestUrls.base, which is <api origin>/_lb/v1/<id>.
+        assert created["requestUrls"]["base"] == emulator.lb_url(endpoint_id)
+        response = httpx.get(
+            created["requestUrls"]["base"] + "/hello", headers=auth(emulator), timeout=WAIT_S
+        )
+        assert response.status_code == 200
+        assert response.json() == {"message": "hello from the worker"}
+        assert "x-runpod-worker-id" in response.headers
 
 
 def test_lb_no_worker_waits_on_manual_clock(

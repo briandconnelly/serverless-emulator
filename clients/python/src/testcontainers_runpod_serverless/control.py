@@ -71,6 +71,11 @@ class EmulatorControl:
     def jobs(self, endpoint_id: str) -> list[dict]:
         return self._call("GET", f"/endpoints/{endpoint_id}/jobs").json()["jobs"]
 
+    def workers(self, endpoint_id: str, timeout: float | None = None) -> list[dict]:
+        """Workers that have begun polling a queue-based endpoint, in first-poll order."""
+        path = f"/endpoints/{endpoint_id}/workers"
+        return self._call("GET", path, timeout=timeout).json()["workers"]
+
     def register_lb_worker(
         self,
         endpoint_id: str,
