@@ -293,7 +293,11 @@ class LbPlatform:
             return None
         queued = self._external_waiters.get(waiter.endpoint_id)
         if queued is not None:
-            if waiter_id in queued:
+            # Dispatch detaches the head of the queue: drop it in O(1), so that draining a
+            # backlog is linear. Any other waiter (a client that left) needs the scan.
+            if queued and queued[0] == waiter_id:
+                queued.popleft()
+            elif waiter_id in queued:
                 queued.remove(waiter_id)
             if not queued:
                 self._external_waiters.pop(waiter.endpoint_id, None)
@@ -336,9 +340,12 @@ class LbPlatform:
                 return
             # Assumed (not probed): fewest in flight, ties to the earliest-registered worker.
             worker = min(available, key=lambda item: (item.in_flight, item.order))
-            waiter_id = queued.popleft()
+            # Leave the head in place for `_detach`, which pops it; only a stale id is
+            # popped here.
+            waiter_id = queued[0]
             waiter = self._waiters.get(waiter_id)
             if waiter is None:
+                queued.popleft()
                 continue
             if waiter.future.done():
                 # Cancelled by a client that left; its done-callback has not run yet.

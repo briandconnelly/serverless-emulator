@@ -1,6 +1,7 @@
 """Dispatch of load-balanced requests to workers and scripted behaviors."""
 
 import asyncio
+import collections
 import dataclasses
 
 import pytest
@@ -356,3 +357,49 @@ def test_registration_on_a_deleted_endpoint_is_refused(spec: Spec) -> None:
     with pytest.raises(ProblemError) as caught:
         rig.state.lb.register(rig.endpoint_id, "worker", "http://worker", None, None)
     assert caught.value.status == 404
+
+
+class _ScanCountingDeque(collections.deque[int]):
+    """A waiter queue that counts O(N) scans (membership tests and `remove`)."""
+
+    scans = 0
+
+    def __contains__(self, value: object) -> bool:
+        type(self).scans += 1
+        return super().__contains__(value)
+
+    def remove(self, value: int) -> None:
+        type(self).scans += 1
+        super().remove(value)
+
+
+def test_large_backlog_drains_without_queue_scans(spec: Spec) -> None:
+    rig = make_rig(spec)
+    generation = register(rig, ready=False)
+    count = 2000
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        futures = [rig.state.lb.acquire(rig.endpoint_id, loop) for _ in range(count)]
+        # A cancelled waiter in the backlog is skipped, as a client that left.
+        futures[10].cancel()
+        await settle()
+        assert rig.state.lb.pending() == count - 1
+        with rig.state.scheduler.lock:
+            queued = rig.state.lb._external_waiters[rig.endpoint_id]
+            rig.state.lb._external_waiters[rig.endpoint_id] = _ScanCountingDeque(queued)
+        _ScanCountingDeque.scans = 0
+        rig.state.lb.apply_health(rig.endpoint_id, "worker-1", generation, 200)
+        assert _ScanCountingDeque.scans == 0
+        outcomes = [await future for i, future in enumerate(futures) if i != 10]
+        assert all(
+            isinstance(outcome, Lease) and outcome.worker is not None for outcome in outcomes
+        )
+        assert rig.state.lb.pending() == 0
+        assert in_flight(rig) == count - 1
+        for outcome in outcomes:
+            assert isinstance(outcome, Lease)
+            rig.state.lb.release(outcome)
+        assert in_flight(rig) == 0
+
+    asyncio.run(main())
