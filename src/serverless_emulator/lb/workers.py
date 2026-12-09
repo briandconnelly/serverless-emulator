@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
+import httpx
+
 from serverless_emulator.errors import ProblemError
 
 Health = Literal["ready", "initializing", "unhealthy"]
@@ -43,7 +45,12 @@ def _split_http_url(url: str) -> SplitResult:
             or parsed.fragment
         ):
             raise _invalid("Worker URLs must be HTTP(S) URLs without userinfo or a fragment.")
-        normalized_host = host.rstrip(".").lower()
+        try:
+            # Check the host the HTTP client will connect to: httpx applies IDNA, which folds
+            # case and Unicode dots (U+3002, U+FF0E, U+FF61) that `urlsplit` keeps.
+            normalized_host = httpx.URL(url).host.rstrip(".").lower()
+        except (httpx.InvalidURL, UnicodeError):
+            raise _invalid("Worker URL host is not a valid hostname.") from None
         if any(
             normalized_host == domain or normalized_host.endswith(f".{domain}")
             for domain in _RUNPOD_HOSTS

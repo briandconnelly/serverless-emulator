@@ -10,7 +10,11 @@ from fastapi.testclient import TestClient
 from serverless_emulator.app import EmulatorState, create_api_app, create_control_app
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.errors import ProblemError
-from serverless_emulator.lb.workers import default_health_url, validate_origin
+from serverless_emulator.lb.workers import (
+    default_health_url,
+    validate_health_url,
+    validate_origin,
+)
 from serverless_emulator.spec import Spec
 from tests.jobs.test_routes import ENDPOINT_BODY, LB_ENDPOINT_BODY
 
@@ -91,6 +95,46 @@ def test_validate_origin_rejects(url: str) -> None:
     with pytest.raises(ProblemError) as caught:
         validate_origin(url)
     assert caught.value.status == 422
+
+
+# The host is checked as the HTTP client will send it: Unicode dots and case fold away.
+@pytest.mark.parametrize(
+    "host",
+    [
+        "api.runpod\u3002io",  # ideographic full stop
+        "api.runpod\uff0eio",  # fullwidth full stop
+        "api.runpod\uff61io",  # halfwidth ideographic full stop
+        "API.RUNPOD.IO",
+        "RunPod\u3002AI",
+        "x.runpod.net\u3002",
+    ],
+)
+@pytest.mark.parametrize("validate", [validate_origin, validate_health_url])
+def test_runpod_hosts_are_rejected_after_normalization(
+    host: str, validate: Callable[[str], str]
+) -> None:
+    with pytest.raises(ProblemError) as caught:
+        validate(f"https://{host}")
+    assert caught.value.status == 422
+    assert "Runpod" in caught.value.detail
+
+
+@pytest.mark.parametrize("host", ["xn--zz.example", "worker\u200b", "\uff41\uff50\uff49.example"])
+@pytest.mark.parametrize("validate", [validate_origin, validate_health_url])
+def test_hosts_that_fail_to_normalize_are_rejected(
+    host: str, validate: Callable[[str], str]
+) -> None:
+    with pytest.raises(ProblemError) as caught:
+        validate(f"https://{host}")
+    assert caught.value.status == 422
+
+
+def test_unicode_runpod_health_url_is_rejected_on_register(rig: Rig) -> None:
+    response = rig.control.put(
+        rig.worker_url(),
+        json={"url": "http://worker", "healthUrl": "https://api.runpod\uff0eio/ping"},
+    )
+    assert_problem(response, 422)
 
 
 def test_control_token_must_be_configured(spec: Spec) -> None:
