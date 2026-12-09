@@ -1,0 +1,26 @@
+[project]
+name = "ticket-router-worker"
+version = "0.1.0"
+description = "The ticket router's Runpod Serverless worker: karpo-decision-0.8B on one GPU"
+requires-python = "==3.12.*"  # the image's Python
+dependencies = [
+    # Pinned to a commit: the model's request and response contract comes from this code.
+    "karpo-decision[qwen] @ git+https://github.com/machinepulse-ai/karpo-decision@fd8c6f302ead32162cce76fa27170257eea10125",
+    "runpod==2.4.1",
+    "huggingface-hub",
+    "torch",
+]
+
+[tool.uv]
+package = false
+# The image is linux/amd64; lock for that platform only.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython'"]
+
+# CUDA 13.0 PyTorch wheels, as karpo-decision's own serving image uses.
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
