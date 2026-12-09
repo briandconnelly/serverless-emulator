@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Daily, so a change to Runpod's OpenAPI document surfaces on its own instead of on
+  # the next unrelated PR. A scheduled run executes spec-drift only.
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,6 +20,7 @@ permissions:
 
 jobs:
   check:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,6 +63,7 @@ jobs:
           fi
 
   docker:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
