@@ -8,9 +8,17 @@ It knows nothing about the emulator: point the SDK at one (`emulator.configure_s
 Runpod itself (`RUNPOD_API_KEY`) and the code is the same.
 """
 
+import argparse
+import json
 import math
-from collections.abc import Mapping
-from dataclasses import dataclass
+import sys
+from collections.abc import Iterator, Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import requests
+import runpod
+from runpod.error import JobError
 
 CUTOFF = 0.80  # illustrative; tune it from your own data
 OPTIONS = ("billing", "technical", "review")
@@ -72,3 +80,61 @@ def decide(output: object) -> Routing:
     if p >= CUTOFF:
         return Routing(choice, "confident", float(p))
     return Routing("review", "low_confidence", float(p))
+
+
+def route(ticket: str, endpoint_id: str, *, timeout: int = 30) -> Routing:
+    """Ask the endpoint where `ticket` belongs and decide from its answer.
+
+    A job that ends unsuccessfully, or a call that runs out of `timeout` seconds, sends the
+    ticket to review. Giving up only stops waiting: the job keeps running on the endpoint.
+    Other errors (a bad API key, an unknown endpoint, no connection) are setup or outage
+    problems and propagate, so they are not hidden behind a "review" result.
+    """
+    try:
+        output = runpod.Endpoint(endpoint_id).run_sync(build_request(ticket), timeout=timeout)
+    except JobError:
+        return Routing("review", "inference_failed", None)
+    # `TimeoutError` when the SDK's polling runs out; `ReadTimeout` when the /runsync response
+    # itself outlasts the timeout. Not `requests.exceptions.Timeout`: that also covers
+    # `ConnectTimeout`, a connection problem.
+    except (TimeoutError, requests.exceptions.ReadTimeout):
+        return Routing("review", "client_timeout", None)
+    return decide(output)
+
+
+def read_tickets(path: Path) -> Iterator[tuple[str, str]]:
+    """`(id, text)` for each non-blank line of a JSONL corpus."""
+    with path.open(encoding="utf-8") as lines:
+        for number, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            try:
+                ticket = json.loads(line)
+                yield ticket["id"], ticket["text"]
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ValueError(f"{path}: line {number} is not a ticket: {exc}") from exc
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Route support tickets with a decision model.")
+    parser.add_argument("endpoint_id", help="the Runpod Serverless endpoint running the worker")
+    parser.add_argument("--file", type=Path, help="a JSONL corpus of {id, text} tickets")
+    parser.add_argument("--timeout", type=int, default=30, help="seconds to wait per ticket")
+    args = parser.parse_args(argv)
+
+    if args.file is None:
+        ticket = sys.stdin.read().strip()
+        if not ticket:
+            print("error: the ticket on stdin is empty", file=sys.stderr)
+            return 2
+        print(json.dumps(asdict(route(ticket, args.endpoint_id, timeout=args.timeout))))
+        return 0
+
+    for ticket_id, text in read_tickets(args.file):
+        routing = route(text, args.endpoint_id, timeout=args.timeout)
+        print(json.dumps({"id": ticket_id, **asdict(routing)}), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
