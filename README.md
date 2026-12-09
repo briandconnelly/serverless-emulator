@@ -67,6 +67,8 @@ uv run pytest test_emulator.py
 `configure_sdk()` sets process-wide SDK settings and does not undo them; restore them in
 teardown if other tests use the SDK. [examples/sample_app](examples/sample_app/README.md)
 has tests for retry, timeouts, cancellation and `run_sync` under the manual clock.
+[examples/ticket_router](examples/ticket_router/README.md) is a small app built on a
+Serverless endpoint, tested in three layers: unit, emulator and an opt-in live smoke test.
 
 ## Quickstart (any language)
 
