@@ -127,7 +127,7 @@ Control API, under `http://localhost:8001/_emulator/v1`:
 | `POST /endpoints/{id}/behaviors` | Queue behaviors (a non-empty list); each attempt, a new job or a retry, takes the next one. |
 | `POST /jobs/{job_id}/retry-behavior` | The behavior for that job's next retry. |
 | `GET /endpoints/{id}/jobs` | `{"jobs": [...]}` with each job's request, history, error and `workerId`. |
-| `GET /clock` | `{"mode", "nowMs", "pendingRunsync", "pendingLb"}`; `pendingLb` counts load-balanced requests waiting for a worker or a scripted delay. |
+| `GET /clock` | `{"mode", "nowMs", "pendingRunsync", "pendingLb"}`; `pendingLb` counts load-balanced requests waiting for a worker or a scripted delay, plus relayed requests whose 330 s deadline is armed and has no response headers yet. |
 | `POST /clock/advance` | Body `{"ms": n}`; manual clock only (409 otherwise). |
 | `POST /reset` | Delete all templates, endpoints, jobs and behaviors, plus load-balanced workers, scripted responses and request logs (204). The clock keeps its time. |
 
@@ -288,10 +288,15 @@ curl -s "${API[@]}" "localhost:8000/_lb/v1/$lb/hello?x=1"
   request. With nothing scripted, requests go to a registered worker.
 - **Manual clock.** The 330 s timeout and scripted `delayMs` run on the emulator's clock:
   under `EMULATOR_CLOCK=manual` they fire only on `POST /clock/advance`. Wait (bounded)
-  until `GET /clock` shows `pendingLb` > 0, then advance. Worker health polling stays on
-  wall time.
+  until `GET /clock` shows `pendingLb` > 0, then advance; this holds for scripted and
+  external workers alike (for an external worker, `pendingLb` drops back once its headers
+  arrive or the deadline fires). Worker health is not polled under the manual clock: it
+  changes only at registration and on `POST .../workers/{id}/check`, so check until the
+  worker is ready. Polling on wall time happens only under the real clock. Pausing an
+  endpoint (`workers.max` 0) ends waiting requests with `409`; scripted delays already in
+  progress still finish.
 - **Request log.** `GET /_emulator/v1/endpoints/{id}/lb/requests` lists up to 1000 recent
-  requests: method, path (as the worker sees it, without the query), query parameter
+  requests: `at` (emulator-clock milliseconds at arrival), method, path (as the worker sees it, without the query), query parameter
   names, header names, `Authorization` scheme, body length, behavior, worker id, status,
   response length, outcome and duration. It never records query values, header values or
   bodies. Requests rejected before an endpoint exists (an unknown id) are not logged, and
@@ -308,13 +313,23 @@ gap row "`requestUrls` host vs. path prefix" there covers the path prefix.
 - An unknown endpoint id on `/_lb/v1/<id>` returns `404` `endpoint not found`.
 - The endpoint's `ports` read `<port>/http` for each distinct `PORT` and `PORT_HEALTH`.
   Only the count was probed; the emulator reads the endpoint's own `env`, not the
-  template's.
+  template's. `requestUrls.health` and the default health path (`HEALTH_CHECK_PATH`) read
+  the endpoint's own `env` too, not template env.
 - Queue routes other than `run`, `runsync` and the OpenAI routes on an LB endpoint return
   `400`.
-- Among ready workers, the one with the fewest requests in flight serves the request; ties
-  go to the earliest registered.
+- Selection: only the first `workers.max` ready workers, in registration order, are
+  eligible; a worker at its `maxConcurrency` is skipped, and the request waits when every
+  eligible worker is at its limit. Of the rest, the one with the fewest requests in flight
+  serves the request, ties to the earliest registered.
 - What happens after 200 s with no ready worker. The emulator keeps waiting.
 - The 1 s health poll interval and the 5 s check timeout.
+
+**Not emulated** (gaps, with no live observation to follow):
+
+- Overload drop of requests under load.
+- The real payload limit is unknown; none is enforced.
+- `workers.min` and `idleTimeout` have no effect: there is no autoscaling lifecycle.
+- `strict-resume` resuming a scaled-down worker.
 
 ## Configuration
 

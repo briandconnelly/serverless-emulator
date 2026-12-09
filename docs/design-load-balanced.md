@@ -222,7 +222,7 @@ GET    /_emulator/v1/endpoints/{id}/lb/workers
   `host.docker.internal:<port>`, or `127.0.0.1:<port>` for a local process. `healthUrl`
   (same rules, plus a path) defaults to `url` + `/ping`, which the platform polls whatever
   `HEALTH_CHECK_PATH` says (**probed**); set it when `PORT_HEALTH` differs from `PORT`.
-  Hosts under `runpod.ai`, `runpod.io` and `runpod.net` are rejected (422), and rechecked at connect time. The endpoint's
+  Hosts under `runpod.ai`, `runpod.io` and `runpod.net` are rejected (422). The endpoint's
   `PORT`/`PORT_HEALTH` values are not used for addressing, since port mapping makes them
   meaningless outside the worker.
 - `workerId` is the developer's choice; it is what `X-Runpod-Worker-Id` reports.
@@ -231,8 +231,10 @@ GET    /_emulator/v1/endpoints/{id}/lb/workers
 - `maxConcurrency` (emulator-only, default unlimited, **assumed**): requests a worker
   serves at once; a worker at its limit counts as busy. Needed to test strict affinity and
   busy workers deterministically.
-- All upstream connections (health, HTTP, WebSocket) use one client per emulator: no
-  redirects followed, proxy environment variables ignored, no cookie jar.
+- Upstream connections never follow redirects and ignore proxy environment variables. The
+  request relay's one client refuses every `Set-Cookie`. Health probes use httpx's
+  defaults otherwise, including its cookie jar: the poller keeps one client for the
+  emulator, and each `POST .../check` makes a new one.
 
 **Health.**
 
@@ -320,7 +322,8 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
   (waiting requests get the paused response), endpoint deletion, `reset` and shutdown
   (waiting and in-flight requests end, sockets closed, health checks cancelled).
 - The control API's clock response gains `pendingLb`, the number of LB requests waiting
-  for a worker or a scripted delay, beside `pendingRunsync`, so a test can wait for its
+  for a worker or a scripted delay, plus relayed requests whose processing deadline is
+  armed and have no response headers yet, beside `pendingRunsync`, so a test can wait for its
   request to arrive before advancing.
 
 ### Worker affinity (Plan 8)
@@ -402,7 +405,7 @@ with the surface.
 - **Replay** runs against a real loopback emulator with the handler registered as an
   external worker, so streaming, disconnects and WebSockets go through real sockets. No-
   worker and processing-timeout replay use real dispatch (no ready worker; a blocked
-  upstream) under the manual clock, not scripted stand-ins. Timings are compared as
+  upstream) on a scaled real clock, not scripted stand-ins. Timings are compared as
   milestones and bounded tolerances, not values.
 - Live runs need Brian's go-ahead, create and delete only their own resources, and clean up
   as the existing harness does.
