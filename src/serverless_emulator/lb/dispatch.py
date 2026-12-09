@@ -320,6 +320,7 @@ class LbPlatform:
             ]
             if not available:
                 return
+            # Assumed (not probed): fewest in flight, ties to the earliest-registered worker.
             worker = min(available, key=lambda item: (item.in_flight, item.order))
             waiter_id = queued.popleft()
             waiter = self._waiters.get(waiter_id)
