@@ -45,6 +45,8 @@ class Upstream:
     seen: list[str]
     sse_gate: threading.Event
     slow_started: threading.Event
+    # Set when /slow-headers or /sse sees its client (the relay) leave before it finished.
+    cancelled: threading.Event
 
     @property
     def base_url(self) -> str:
@@ -122,7 +124,10 @@ async def _echo(request: Request) -> JSONResponse:
 
 
 def _upstream_app(
-    seen: list[str], sse_gate: threading.Event, slow_started: threading.Event
+    seen: list[str],
+    sse_gate: threading.Event,
+    slow_started: threading.Event,
+    cancelled: threading.Event,
 ) -> Starlette:
     async def echo(request: Request) -> JSONResponse:
         seen.append(request.scope.get("raw_path", request.scope["path"].encode()).decode())
@@ -139,15 +144,28 @@ def _upstream_app(
 
     async def events(request: Request) -> StreamingResponse:
         async def stream() -> AsyncIterator[bytes]:
-            yield b"data: one\n\n"
-            assert await asyncio.to_thread(sse_gate.wait, 5)
-            yield b"data: two\n\n"
+            finished = False
+            try:
+                yield b"data: one\n\n"
+                # Long enough that only a disconnect, not this wait, ends a stream under test.
+                assert await asyncio.to_thread(sse_gate.wait, 30)
+                yield b"data: two\n\n"
+                finished = True
+            finally:
+                # Starlette cancels the stream when the client disconnects.
+                if not finished:
+                    cancelled.set()
 
         return StreamingResponse(stream(), media_type="text/event-stream")
 
     async def slow_headers(request: Request) -> Response:
         slow_started.set()
-        await asyncio.sleep(1.0)
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while asyncio.get_running_loop().time() < deadline:
+            if await request.is_disconnected():
+                cancelled.set()
+                break
+            await asyncio.sleep(0.02)
         return Response("late headers")
 
     async def slow_body(request: Request) -> StreamingResponse:
@@ -185,8 +203,9 @@ def upstream() -> Iterator[Upstream]:
     seen: list[str] = []
     gate = threading.Event()
     started = threading.Event()
-    running = _serve(_upstream_app(seen, gate, started))
-    value = Upstream(running, seen, gate, started)
+    cancelled = threading.Event()
+    running = _serve(_upstream_app(seen, gate, started, cancelled))
+    value = Upstream(running, seen, gate, started, cancelled)
     try:
         yield value
     finally:

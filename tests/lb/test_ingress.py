@@ -59,12 +59,13 @@ def test_authorization_is_not_forwarded(lb: Lb) -> None:
     assert _header_pairs(response.json(), "authorization") == []
 
 
-def test_forwarded_headers_added_and_no_client_defaults(lb: Lb) -> None:
+def _raw_get(lb: Lb, target: str) -> dict:
+    """GET `target` over a bare socket: no client normalizes the target or adds headers."""
     host, port = lb.base_url.removeprefix("http://").split(":")
     with socket.create_connection((host, int(port)), timeout=5) as sock:
         sock.sendall(
             (
-                f"GET /_lb/v1/{lb.endpoint_id}/echo HTTP/1.1\r\n"
+                f"GET {target} HTTP/1.1\r\n"
                 f"Host: {host}:{port}\r\n"
                 "Authorization: test\r\n"
                 "Connection: close\r\n\r\n"
@@ -73,8 +74,21 @@ def test_forwarded_headers_added_and_no_client_defaults(lb: Lb) -> None:
         received = bytearray()
         while chunk := sock.recv(65536):
             received.extend(chunk)
-    raw_body = bytes(received).split(b"\r\n\r\n", 1)[1]
-    body = json.loads(raw_body)
+    head, _, raw_body = bytes(received).partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 200"), head
+    return json.loads(raw_body)
+
+
+@pytest.mark.parametrize("path", ["/a/../b", "/./x", "/a//b/."])
+def test_dot_segments_reach_worker_unchanged(lb: Lb, path: str) -> None:
+    echoed = _raw_get(lb, f"/_lb/v1/{lb.endpoint_id}/echo{path}?q=/../")
+    assert echoed["rawPath"] == f"/echo{path}"
+    assert echoed["queryString"] == "q=/../"
+
+
+def test_forwarded_headers_added_and_no_client_defaults(lb: Lb) -> None:
+    host, port = lb.base_url.removeprefix("http://").split(":")
+    body = _raw_get(lb, f"/_lb/v1/{lb.endpoint_id}/echo")
     assert _header_pairs(body, "x-forwarded-for") == ["127.0.0.1"]
     assert _header_pairs(body, "x-forwarded-host") == [f"{host}:{port}"]
     assert _header_pairs(body, "x-forwarded-proto") == ["http"]
@@ -162,6 +176,7 @@ def test_sse_arrives_event_by_event(lb: Lb) -> None:
             assert b"two" not in first
             lb.worker.sse_gate.set()
             assert b"".join(chunks) == b"data: two\n\n"
+    wait_until(lambda: lb.in_flight() == 0)
 
 
 def test_worker_id_header_on_worker_responses_only(lb: Lb) -> None:
@@ -185,6 +200,7 @@ def test_dead_data_port_is_502_text_html(lb: Lb) -> None:
     assert response.headers["content-type"].startswith("text/html")
     assert "502 Bad Gateway" in response.text
     assert "x-runpod-worker-id" not in response.headers
+    wait_until(lambda: lb.in_flight() == 0)
 
 
 def test_processing_timeout_is_504_before_headers_only(lb_fast_timeout: Lb) -> None:
@@ -195,6 +211,8 @@ def test_processing_timeout_is_504_before_headers_only(lb_fast_timeout: Lb) -> N
         assert timeout.headers["content-type"].startswith("text/html")
         assert "504 Gateway Timeout" in timeout.text
         assert "x-runpod-worker-id" not in timeout.headers
+        wait_until(lambda: lb.in_flight() == 0)
+        assert lb.worker.cancelled.wait(5)  # the timeout cancelled the upstream request
 
         completed = client.get(lb.url("/slow-body"))
         assert completed.status_code == 200
@@ -230,6 +248,7 @@ def test_upstream_failure_after_headers_truncates(lb: Lb) -> None:
             assert response.status_code == 200
             with pytest.raises(httpx.RemoteProtocolError):
                 b"".join(response.iter_raw())
+    wait_until(lambda: lb.in_flight() == 0)
 
 
 def test_client_disconnect_while_waiting_frees_nothing(lb: Lb) -> None:
@@ -352,3 +371,23 @@ def test_in_flight_request_after_headers_is_cut_on_reset(lb: Lb) -> None:
         with pytest.raises(httpx.RemoteProtocolError):
             b"".join(response.iter_raw())
     assert lb.state.lb.list(lb.endpoint_id) == []
+
+
+def test_client_disconnect_before_upstream_headers_cancels_upstream(lb: Lb) -> None:
+    with _client(lb, timeout=0.3) as client, pytest.raises(httpx.ReadTimeout):
+        client.get(lb.url("/slow-headers"))
+    assert lb.worker.cancelled.wait(5)
+    wait_until(lambda: lb.in_flight() == 0)
+
+
+def test_client_disconnect_mid_stream_cancels_upstream(lb: Lb) -> None:
+    with (
+        _client(lb, timeout=0.3) as client,
+        client.stream("GET", lb.url("/sse")) as response,
+    ):
+        chunks = response.iter_raw()
+        assert b"one" in next(chunks)
+        with pytest.raises(httpx.ReadTimeout):
+            next(chunks)  # the gate stays shut; the client gives up and closes
+    assert lb.worker.cancelled.wait(5)
+    wait_until(lambda: lb.in_flight() == 0)

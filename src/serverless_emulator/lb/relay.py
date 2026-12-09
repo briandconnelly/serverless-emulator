@@ -133,7 +133,6 @@ class Relay:
                     query = scope["query_string"]
                     if query:
                         target += b"?" + query
-                    url = httpx.URL(worker.url).copy_with(raw_path=target)
 
                     original = list(scope["headers"])
                     pairs = [
@@ -148,8 +147,14 @@ class Relay:
                     if host is not None:
                         pairs.append((b"x-forwarded-host", host))
                     pairs.append((b"x-forwarded-proto", scope["scheme"].encode()))
+                    # httpx would normalize the path (dropping `.`/`..` segments); httpcore's
+                    # `target` extension sends the raw bytes as the request target instead.
                     request = client.build_request(
-                        scope["method"], url, headers=pairs, content=body
+                        scope["method"],
+                        worker.url,
+                        headers=pairs,
+                        content=body,
+                        extensions={"target": target},
                     )
                     response = await client.send(request, stream=True)
                     headers_arrived = True
