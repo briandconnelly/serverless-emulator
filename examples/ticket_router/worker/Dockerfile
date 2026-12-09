@@ -14,7 +14,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 ENV PYTHONUNBUFFERED=1 UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-cache
+RUN uv sync --locked --no-dev --no-cache
 
 # Bake the weights in at a pinned revision, so cold starts don't download 1.7 GB.
 ARG MODEL_REVISION=fae75d7bf93fc7e5c37b1ff631b64e9474e4d797
