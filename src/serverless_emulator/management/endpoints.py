@@ -286,6 +286,7 @@ async def update_endpoint(endpoint_id: str, request: Request, response: Response
 
         def apply() -> None:
             store.endpoints[endpoint_id] = record
+            request.app.state.emulator.lb.endpoint_changed(endpoint_id)
 
         get_scheduler(request).endpoint_write(endpoint_id, apply)
     return resource
@@ -301,6 +302,7 @@ async def delete_endpoint(endpoint_id: str, request: Request, response: Response
         def apply() -> None:
             store.remove("endpoints", endpoint_id)
             store.reserved_endpoint_names.add(record["name"])
+            request.app.state.emulator.lb.forget_endpoint(endpoint_id)
 
         get_scheduler(request).endpoint_write(endpoint_id, apply, deleted=True)
     return no_content(response)

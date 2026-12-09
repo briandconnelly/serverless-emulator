@@ -76,6 +76,7 @@ class Emulator:
                     server.force_exit = True
             return
         self._exiting = True
+        self.state.lb.shutdown()
         self.state.scheduler.shutdown()
         for server in servers:
             server.should_exit = True

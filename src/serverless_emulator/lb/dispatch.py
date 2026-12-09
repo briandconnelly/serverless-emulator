@@ -1,28 +1,88 @@
-"""The load-balancer worker registry; request dispatch is added by the next task."""
+"""Worker registration and request dispatch for load-balanced endpoints."""
 
 from __future__ import annotations
 
+import asyncio
 import builtins
+import itertools
+from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import httpx
 
+from serverless_emulator.errors import ProblemError
 from serverless_emulator.jobs.scheduler import Scheduler
+from serverless_emulator.lb.behaviors import LbBehavior, LbBehaviors
 from serverless_emulator.lb.workers import LbWorker, default_health_url, health_from_status
+from serverless_emulator.store import Store
+
+if TYPE_CHECKING:
+    from serverless_emulator.lb.health import LbTimings
 
 
 def _default_client() -> httpx.Client:
     return httpx.Client(trust_env=False)
 
 
-class LbPlatform:
-    """Worker records guarded by the scheduler's condition (and thus `Store.lock`)."""
+@dataclass
+class Lease:
+    """A dispatched request: either an external worker lease or a scripted response."""
 
-    def __init__(self, scheduler: Scheduler) -> None:
+    worker: LbWorker | None = None
+    generation: int = 0
+    behavior: LbBehavior | None = None
+    _released: bool = field(default=False, init=False, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class Ending:
+    """A response produced by the platform rather than by a worker or script."""
+
+    status: int
+    title: str
+    detail: str
+    code: str | None = None
+
+
+_ENDPOINT_GONE = Ending(404, "Not Found", "endpoint not found")
+_PAUSED = Ending(
+    409, "Conflict", "The endpoint is paused: its workers.max is 0.", "ENDPOINT_PAUSED"
+)
+_RESET = Ending(503, "Service Unavailable", "The emulator was reset.")
+_SHUTDOWN = Ending(503, "Service Unavailable", "The emulator is shutting down.")
+_TIMEOUT = Ending(504, "Gateway Timeout", "The worker did not respond in time.")
+
+
+@dataclass
+class _Waiter:
+    endpoint_id: str
+    loop: asyncio.AbstractEventLoop
+    future: asyncio.Future[Lease | Ending]
+    value: Lease | Ending | None = None  # set for a pending scripted response
+    timer_id: int | None = None
+
+
+class LbPlatform:
+    """All LB state, guarded by the scheduler's condition (and thus `Store.lock`)."""
+
+    def __init__(self, scheduler: Scheduler, store: Store, timings: LbTimings) -> None:
         self._scheduler = scheduler
+        self._store = store
+        self._timings = timings
         self.workers: dict[str, dict[str, LbWorker]] = {}
         self.client_factory: Callable[[], httpx.Client] = _default_client
         self._next_order = 1
+        self._next_generation = 1
+        self._behaviors = LbBehaviors()
+        self._waiter_ids = itertools.count(1)
+        self._waiters: dict[int, _Waiter] = {}
+        self._external_waiters: dict[str, deque[int]] = {}
+        self._scripted_waiters: dict[str, set[int]] = {}
+        self._shut_down = False
+
+    # --- workers --------------------------------------------------------------------
 
     def register(
         self,
@@ -33,24 +93,35 @@ class LbPlatform:
         max_concurrency: int | None,
     ) -> LbWorker:
         with self._scheduler.lock:
+            # The control route checked before reading and validating its body. Check again
+            # here so deletion between that check and this write cannot register a worker.
+            record = self._store.endpoints.get(endpoint_id)
+            if record is None:
+                raise ProblemError(404, "Not Found", "Endpoint not found.")
+            if record["type"] != "LOAD_BALANCER":
+                raise ProblemError(
+                    409, "Conflict", "Worker routes apply to load-balanced endpoints only."
+                )
             old = self.workers.get(endpoint_id, {}).get(worker_id)
+            generation = self._next_generation
+            self._next_generation += 1
             worker = LbWorker(
                 endpoint_id=endpoint_id,
                 worker_id=worker_id,
                 url=url,
                 health_url=default_health_url(url) if health_url is None else health_url,
                 max_concurrency=max_concurrency,
-                generation=1 if old is None else old.generation + 1,
+                generation=generation,
                 order=self._next_order if old is None else old.order,
                 health="unhealthy",
                 ever_ready=False,
-                in_flight=0 if old is None else old.in_flight,
+                in_flight=0,
             )
             if old is None:
                 self._next_order += 1
             self.workers.setdefault(endpoint_id, {})[worker_id] = worker
             self._workers_changed(endpoint_id)
-            return worker
+            return replace(worker)
 
     def remove(self, endpoint_id: str, worker_id: str) -> bool:
         with self._scheduler.lock:
@@ -65,19 +136,32 @@ class LbPlatform:
 
     def get(self, endpoint_id: str, worker_id: str) -> LbWorker | None:
         with self._scheduler.lock:
-            return self.workers.get(endpoint_id, {}).get(worker_id)
+            worker = self.workers.get(endpoint_id, {}).get(worker_id)
+            return replace(worker) if worker is not None else None
 
     def list(self, endpoint_id: str) -> builtins.list[LbWorker]:
         with self._scheduler.lock:
-            return sorted(self.workers.get(endpoint_id, {}).values(), key=lambda item: item.order)
+            return [
+                replace(worker)
+                for worker in sorted(
+                    self.workers.get(endpoint_id, {}).values(), key=lambda item: item.order
+                )
+            ]
 
     def snapshot(self) -> builtins.list[LbWorker]:
-        """All workers in registration order, for health checks outside the registry lock."""
+        """Copies of all workers in registration order, for probes outside the lock."""
         with self._scheduler.lock:
-            return sorted(
-                (worker for registered in self.workers.values() for worker in registered.values()),
-                key=lambda item: item.order,
-            )
+            return [
+                replace(worker)
+                for worker in sorted(
+                    (
+                        worker
+                        for registered in self.workers.values()
+                        for worker in registered.values()
+                    ),
+                    key=lambda item: item.order,
+                )
+            ]
 
     def apply_health(
         self, endpoint_id: str, worker_id: str, generation: int, status: int | None
@@ -98,4 +182,221 @@ class LbPlatform:
             self._workers_changed(endpoint_id)
 
     def _workers_changed(self, endpoint_id: str) -> None:
-        """Task 4 (dispatch) fills this hook to re-select waiting requests."""
+        self._dispatch(endpoint_id)
+
+    # --- behaviors ------------------------------------------------------------------
+
+    def set_default_behavior(self, endpoint_id: str, behavior: LbBehavior) -> None:
+        with self._scheduler.lock:
+            self._behaviors.set_default(endpoint_id, behavior)
+
+    def clear_default_behavior(self, endpoint_id: str) -> None:
+        with self._scheduler.lock:
+            self._behaviors.clear_default(endpoint_id)
+
+    def queue_behaviors(self, endpoint_id: str, behaviors: builtins.list[LbBehavior]) -> None:
+        with self._scheduler.lock:
+            self._behaviors.queue(endpoint_id, behaviors)
+
+    # --- dispatch -------------------------------------------------------------------
+
+    def acquire(
+        self, endpoint_id: str, loop: asyncio.AbstractEventLoop
+    ) -> asyncio.Future[Lease | Ending]:
+        with self._scheduler.lock:
+            future: asyncio.Future[Lease | Ending] = loop.create_future()
+            if self._shut_down:
+                self._send(loop, future, _SHUTDOWN)
+                return future
+            record = self._store.endpoints.get(endpoint_id)
+            if record is None or record["type"] != "LOAD_BALANCER":
+                self._send(loop, future, _ENDPOINT_GONE)
+                return future
+            if record["workers"]["max"] == 0:
+                self._send(loop, future, _PAUSED)
+                return future
+
+            behavior = self._behaviors.select(endpoint_id)
+            if behavior.worker == "scripted":
+                if behavior.delayMs == 0:
+                    self._send(loop, future, Lease(behavior=behavior))
+                    return future
+                value: Lease | Ending = (
+                    _TIMEOUT
+                    if behavior.delayMs > self._timings.processing_timeout_ms
+                    else Lease(behavior=behavior)
+                )
+                delay_ms = min(behavior.delayMs, self._timings.processing_timeout_ms)
+                waiter_id = self._add_waiter(
+                    _Waiter(endpoint_id, loop, future, value), scripted=True
+                )
+                waiter = self._waiters[waiter_id]
+                waiter.timer_id = self._scheduler.call_at(
+                    self._scheduler.now_ms() + delay_ms,
+                    lambda _due_ms: self._scripted_done(waiter_id),
+                )
+                return future
+
+            waiter_id = self._add_waiter(_Waiter(endpoint_id, loop, future))
+            self._external_waiters.setdefault(endpoint_id, deque()).append(waiter_id)
+            self._dispatch(endpoint_id)
+            return future
+
+    def release(self, lease: Lease) -> None:
+        """Release a worker lease once; scripted and stale-generation leases change nothing."""
+        with self._scheduler.lock:
+            leased_worker = lease.worker
+            if leased_worker is None or lease._released:
+                return
+            lease._released = True
+            worker = self.workers.get(leased_worker.endpoint_id, {}).get(leased_worker.worker_id)
+            if worker is not None and worker.generation == lease.generation:
+                worker.in_flight -= 1
+            self._dispatch(leased_worker.endpoint_id)
+
+    def pending(self) -> int:
+        """Requests waiting for a worker or for a scripted delay to end."""
+        with self._scheduler.lock:
+            return len(self._waiters)
+
+    def _add_waiter(self, waiter: _Waiter, *, scripted: bool = False) -> int:
+        waiter_id = next(self._waiter_ids)
+        self._waiters[waiter_id] = waiter
+        if scripted:
+            self._scripted_waiters.setdefault(waiter.endpoint_id, set()).add(waiter_id)
+        waiter.future.add_done_callback(lambda done: self._drop_waiter(waiter_id, done))
+        return waiter_id
+
+    def _drop_waiter(self, waiter_id: int, future: asyncio.Future[Lease | Ending]) -> None:
+        with self._scheduler.lock:
+            waiter = self._waiters.get(waiter_id)
+            if waiter is not None and waiter.future is future:
+                self._detach(waiter_id)
+
+    def _detach(self, waiter_id: int) -> _Waiter | None:
+        waiter = self._waiters.pop(waiter_id, None)
+        if waiter is None:
+            return None
+        queued = self._external_waiters.get(waiter.endpoint_id)
+        if queued is not None:
+            if waiter_id in queued:
+                queued.remove(waiter_id)
+            if not queued:
+                self._external_waiters.pop(waiter.endpoint_id, None)
+        scripted = self._scripted_waiters.get(waiter.endpoint_id)
+        if scripted is not None:
+            scripted.discard(waiter_id)
+            if not scripted:
+                self._scripted_waiters.pop(waiter.endpoint_id, None)
+        if waiter.timer_id is not None:
+            self._scheduler.cancel_call(waiter.timer_id)
+        return waiter
+
+    def _scripted_done(self, waiter_id: int) -> None:
+        with self._scheduler.lock:
+            waiter = self._detach(waiter_id)
+            if waiter is None:
+                return
+            assert waiter.value is not None
+            self._send(waiter.loop, waiter.future, waiter.value)
+
+    def _dispatch(self, endpoint_id: str) -> None:
+        if self._shut_down:
+            return
+        record = self._store.endpoints.get(endpoint_id)
+        if record is None or record["type"] != "LOAD_BALANCER" or record["workers"]["max"] == 0:
+            return
+        registered = self.workers.get(endpoint_id, {})
+        active = sorted(
+            (worker for worker in registered.values() if worker.health == "ready"),
+            key=lambda worker: worker.order,
+        )[: record["workers"]["max"]]
+        queued = self._external_waiters.get(endpoint_id)
+        while queued:
+            available = [
+                worker
+                for worker in active
+                if worker.max_concurrency is None or worker.in_flight < worker.max_concurrency
+            ]
+            if not available:
+                return
+            worker = min(available, key=lambda item: (item.in_flight, item.order))
+            waiter_id = queued.popleft()
+            waiter = self._waiters.get(waiter_id)
+            if waiter is None:
+                continue
+            if waiter.future.done():
+                # Cancelled by a client that left; its done-callback has not run yet.
+                self._detach(waiter_id)
+                continue
+            worker.in_flight += 1
+            lease = Lease(worker=replace(worker), generation=worker.generation)
+            self._detach(waiter_id)
+            self._send(waiter.loop, waiter.future, lease)
+
+    def _send(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        future: asyncio.Future[Lease | Ending],
+        value: Lease | Ending,
+    ) -> None:
+        lease = value if isinstance(value, Lease) and value.worker is not None else None
+
+        def resolve() -> None:
+            if not future.done():
+                future.set_result(value)
+            elif lease is not None:
+                # The client left after dispatch but before this callback ran. Nobody owns
+                # the claim now, so return its worker slot instead of leaking in_flight.
+                self.release(lease)
+
+        try:
+            loop.call_soon_threadsafe(resolve)
+        except RuntimeError:
+            if lease is not None:
+                self.release(lease)
+
+    # --- endpoint and emulator lifecycle --------------------------------------------
+
+    def endpoint_changed(self, endpoint_id: str) -> None:
+        with self._scheduler.lock:
+            record = self._store.endpoints.get(endpoint_id)
+            if record is None or record["type"] != "LOAD_BALANCER":
+                self._forget_endpoint(endpoint_id)
+            elif record["workers"]["max"] == 0:
+                for waiter_id in list(self._external_waiters.get(endpoint_id, ())):
+                    waiter = self._detach(waiter_id)
+                    if waiter is not None:
+                        self._send(waiter.loop, waiter.future, _PAUSED)
+            else:
+                self._dispatch(endpoint_id)
+
+    def forget_endpoint(self, endpoint_id: str) -> None:
+        with self._scheduler.lock:
+            self._forget_endpoint(endpoint_id)
+
+    def _forget_endpoint(self, endpoint_id: str) -> None:
+        for waiter_id, waiter in list(self._waiters.items()):
+            if waiter.endpoint_id == endpoint_id:
+                detached = self._detach(waiter_id)
+                if detached is not None:
+                    self._send(detached.loop, detached.future, _ENDPOINT_GONE)
+        self.workers.pop(endpoint_id, None)
+        self._behaviors.forget_endpoint(endpoint_id)
+
+    def reset(self) -> None:
+        with self._scheduler.lock:
+            self._end_all(_RESET)
+            self.workers.clear()
+            self._behaviors.reset()
+
+    def shutdown(self) -> None:
+        with self._scheduler.lock:
+            self._shut_down = True
+            self._end_all(_SHUTDOWN)
+
+    def _end_all(self, ending: Ending) -> None:
+        for waiter_id in list(self._waiters):
+            waiter = self._detach(waiter_id)
+            if waiter is not None:
+                self._send(waiter.loop, waiter.future, ending)

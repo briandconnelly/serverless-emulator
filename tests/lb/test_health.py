@@ -9,6 +9,23 @@ from serverless_emulator.lb.workers import Health, LbWorker, health_from_status
 from tests.jobs.test_routes import wait_until
 
 
+def state_with_endpoints(*endpoint_ids: str) -> EmulatorState:
+    state = EmulatorState()
+    with state.store.lock:
+        for endpoint_id in endpoint_ids:
+            state.store.endpoints[endpoint_id] = {
+                "type": "LOAD_BALANCER",
+                "workers": {"max": 3},
+            }
+    return state
+
+
+def current(state: EmulatorState, endpoint_id: str = "endpoint") -> LbWorker:
+    worker = state.lb.get(endpoint_id, "worker")
+    assert worker is not None
+    return worker
+
+
 def worker(*, ever_ready: bool = False) -> LbWorker:
     return LbWorker(
         endpoint_id="endpoint",
@@ -68,49 +85,50 @@ def test_probe_health_transport_failure(
 
 
 def test_apply_health_ignores_stale_generation_and_unknown_worker() -> None:
-    state = EmulatorState()
+    state = state_with_endpoints("endpoint")
     registered = state.lb.register("endpoint", "worker", "http://worker", None, None)
     state.lb.apply_health("endpoint", "worker", registered.generation, 200)
-    assert registered.health == "ready"
-    assert registered.ever_ready is True
+    assert current(state).health == "ready"
+    assert current(state).ever_ready is True
 
     state.lb.apply_health("endpoint", "worker", registered.generation - 1, None)
     state.lb.apply_health("endpoint", "missing", registered.generation, None)
     state.lb.apply_health("missing", "worker", registered.generation, None)
-    assert registered.health == "ready"
+    assert current(state).health == "ready"
 
     replacement = state.lb.register("endpoint", "worker", "http://new", None, None)
     state.lb.apply_health("endpoint", "worker", registered.generation, None)
-    assert replacement.health == "unhealthy"
-    assert replacement.ever_ready is False
+    assert current(state).health == "unhealthy"
+    assert current(state).ever_ready is False
     state.lb.apply_health("endpoint", "worker", replacement.generation, 200)
-    assert replacement.health == "ready"
-    assert replacement.ever_ready is True
+    assert current(state).health == "ready"
+    assert current(state).ever_ready is True
 
 
 def test_late_non_200_after_a_200_in_the_same_generation_stays_ready() -> None:
     """Probe A starts before probe B's 200; A's 503 arrives after it."""
-    state = EmulatorState()
+    state = state_with_endpoints("endpoint")
     registered = state.lb.register("endpoint", "worker", "http://worker", None, None)
     generation = registered.generation
     assert registered.ever_ready is False  # what probe A saw when it started
     state.lb.apply_health("endpoint", "worker", generation, 200)  # probe B
     state.lb.apply_health("endpoint", "worker", generation, 503)  # probe A, late
-    assert registered.health == "ready"
+    assert current(state).health == "ready"
     state.lb.apply_health("endpoint", "worker", generation, 204)
-    assert registered.health == "ready"
+    assert current(state).health == "ready"
     state.lb.apply_health("endpoint", "worker", generation, None)
-    assert registered.health == "unhealthy"
+    assert current(state).health == "unhealthy"
 
 
 def test_register_remove_list_and_snapshot() -> None:
-    state = EmulatorState()
+    state = state_with_endpoints("endpoint", "other")
     second = state.lb.register("endpoint", "second", "http://second", None, None)
     first = state.lb.register("endpoint", "first", "http://first", None, None)
     other = state.lb.register("other", "other", "http://other", None, None)
     assert [item.worker_id for item in state.lb.list("endpoint")] == ["second", "first"]
     assert [item.worker_id for item in state.lb.snapshot()] == ["second", "first", "other"]
-    assert state.lb.get("endpoint", "first") is first
+    assert state.lb.get("endpoint", "first") == first
+    assert state.lb.get("endpoint", "first") is not first
     assert state.lb.remove("endpoint", "second") is True
     assert state.lb.remove("endpoint", "second") is False
     assert state.lb.get("endpoint", "second") is None
@@ -118,7 +136,7 @@ def test_register_remove_list_and_snapshot() -> None:
 
 
 def test_poller_marks_worker_ready_and_stops() -> None:
-    state = EmulatorState()
+    state = state_with_endpoints("endpoint")
     state.lb.register("endpoint", "worker", "http://worker", None, None)
 
     def factory() -> httpx.Client:
@@ -150,7 +168,7 @@ def test_poller_marks_worker_ready_and_stops() -> None:
 def test_poller_logs_an_error_and_keeps_polling(
     failing: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    state = EmulatorState()
+    state = state_with_endpoints("endpoint")
     state.lb.register("endpoint", "worker", "http://worker", None, None)
     state.lb.client_factory = lambda: client_for(200)
     real = getattr(state.lb, "snapshot" if failing == "snapshot" else "apply_health")

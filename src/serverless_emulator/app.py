@@ -35,7 +35,7 @@ class EmulatorState:
 
     def __post_init__(self) -> None:
         self.scheduler = Scheduler(self.clock, self.store, self.behaviors)
-        self.lb = LbPlatform(self.scheduler)
+        self.lb = LbPlatform(self.scheduler, self.store, self.lb_timings)
 
     @classmethod
     def create(

@@ -127,12 +127,13 @@ def test_put_then_get_listing(rig: Rig) -> None:
     assert listed.json() == {"workers": [expected]}
 
 
-def test_re_put_bumps_generation_and_keeps_order_and_in_flight(rig: Rig) -> None:
+def test_re_put_bumps_generation_and_keeps_order_and_resets_in_flight(rig: Rig) -> None:
     first = rig.control.put(rig.worker_url(), json={"url": "http://old"})
     assert first.status_code == 200, first.text
     old = rig.state.lb.get(rig.endpoint_id, "worker-1")
     assert old is not None
-    old.in_flight = 3
+    with rig.state.scheduler.lock:
+        rig.state.lb.workers[rig.endpoint_id]["worker-1"].in_flight = 3
     rig.state.lb.client_factory = lambda: httpx.Client(
         transport=httpx.MockTransport(lambda request: httpx.Response(503))
     )
@@ -142,10 +143,10 @@ def test_re_put_bumps_generation_and_keeps_order_and_in_flight(rig: Rig) -> None
     assert current is not None
     assert current.generation == old.generation + 1 == 2
     assert current.order == old.order
-    assert current.in_flight == 3
+    assert current.in_flight == 0
     assert current.ever_ready is False
     assert second.json()["url"] == "http://new"
-    assert second.json()["inFlight"] == 3
+    assert second.json()["inFlight"] == 0
 
 
 def test_explicit_health_url_and_check(rig: Rig) -> None:

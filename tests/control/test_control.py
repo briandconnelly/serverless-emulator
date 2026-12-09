@@ -295,6 +295,7 @@ def test_clock_get_and_advance(rig: Rig) -> None:
         "mode": "manual",
         "nowMs": 0,
         "pendingRunsync": 0,
+        "pendingLb": 0,
     }
     advanced = rig.control.post(f"{V1}/clock/advance", json={"ms": 250})
     assert advanced.status_code == 200

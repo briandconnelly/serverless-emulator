@@ -108,6 +108,7 @@ async def get_clock(request: Request) -> dict:
         "mode": "manual" if scheduler.is_manual else "real",
         "nowMs": scheduler.now_ms(),
         "pendingRunsync": scheduler.pending_waiters("runsync"),
+        "pendingLb": request.app.state.emulator.lb.pending(),
     }
 
 
@@ -130,4 +131,5 @@ async def reset(request: Request) -> Response:
     with state.store.lock:
         state.store.reset()
         state.scheduler.reset()
+        state.lb.reset()
     return no_content(Response())

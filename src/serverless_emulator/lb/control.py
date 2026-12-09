@@ -17,6 +17,7 @@ from pydantic import (
 
 from serverless_emulator.bodies import json_body
 from serverless_emulator.errors import ProblemError
+from serverless_emulator.lb.behaviors import LbBehavior
 from serverless_emulator.lb.dispatch import LbPlatform
 from serverless_emulator.lb.health import LbTimings, probe_health
 from serverless_emulator.lb.workers import (
@@ -51,11 +52,13 @@ class _Registration(BaseModel):
 
 
 _REGISTRATION = TypeAdapter(_Registration)
+_BEHAVIOR = TypeAdapter(LbBehavior)
+_BEHAVIOR_LIST = TypeAdapter(Annotated[list[LbBehavior], Field(min_length=1)])
 
 
-def _parse(body: object) -> _Registration:
+def _parse[T](adapter: TypeAdapter[T], body: object) -> T:
     try:
-        return _REGISTRATION.validate_python(body)
+        return adapter.validate_python(body)
     except ValidationError as exc:
         errors = [
             f"{'.'.join(str(part) for part in err['loc']) or '$'}: {err['msg']}"
@@ -126,7 +129,7 @@ async def register_worker(endpoint_id: str, worker_id: str, request: Request) ->
     body = await json_body(request)
     _require_lb_endpoint(request, endpoint_id)
     _validate_worker_id(worker_id)
-    registration = _parse(body)
+    registration = _parse(_REGISTRATION, body)
     url = validate_origin(registration.url)
     health_url = (
         default_health_url(url)
@@ -164,3 +167,31 @@ async def check_worker(endpoint_id: str, worker_id: str, request: Request) -> di
 async def list_workers(endpoint_id: str, request: Request) -> dict[str, object]:
     _require_lb_endpoint(request, endpoint_id)
     return {"workers": [_worker_body(worker) for worker in _platform(request).list(endpoint_id)]}
+
+
+@router.put("/endpoints/{endpoint_id}/lb/default-behavior")
+async def set_default_behavior(endpoint_id: str, request: Request) -> dict[str, object]:
+    body = await json_body(request)  # read outside the lock: never hold it across an await
+    with get_store(request).lock:
+        _require_lb_endpoint(request, endpoint_id)
+        behavior = _parse(_BEHAVIOR, body)
+        _platform(request).set_default_behavior(endpoint_id, behavior)
+    return behavior.model_dump(mode="json")
+
+
+@router.delete("/endpoints/{endpoint_id}/lb/default-behavior")
+async def clear_default_behavior(endpoint_id: str, request: Request) -> Response:
+    with get_store(request).lock:
+        _require_lb_endpoint(request, endpoint_id)
+        _platform(request).clear_default_behavior(endpoint_id)
+    return no_content(Response())
+
+
+@router.post("/endpoints/{endpoint_id}/lb/behaviors")
+async def queue_behaviors(endpoint_id: str, request: Request) -> dict[str, int]:
+    body = await json_body(request)
+    with get_store(request).lock:
+        _require_lb_endpoint(request, endpoint_id)
+        behaviors = _parse(_BEHAVIOR_LIST, body)
+        _platform(request).queue_behaviors(endpoint_id, behaviors)
+    return {"queued": len(behaviors)}
