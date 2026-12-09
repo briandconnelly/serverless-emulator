@@ -120,6 +120,15 @@ async def _finish_handshake(handshake: asyncio.Task[ClientConnection]) -> None:
         await handshake.result().close()
 
 
+async def _stop_pumps(pumps: list[asyncio.Task[None]]) -> None:
+    """Stop every pump, even after one re-raises its own error; the error propagates."""
+    if pumps:
+        try:
+            await stop_task(pumps[0])
+        finally:
+            await _stop_pumps(pumps[1:])
+
+
 async def _client_to_upstream(
     disconnect: asyncio.Task[Message], receive: Receive, upstream: ClientConnection
 ) -> None:
@@ -282,8 +291,12 @@ async def relay_websocket(
         await upstream.close(1001)
         return 101, 0, ending_outcome(ended.result())
     finally:
-        for pump in pumps:
-            await stop_task(pump)
-        await _finish_handshake(handshake)  # closes the session's upstream too
-        platform.disarm_deadline(timer_id)
-        platform.untrack(tracked)
+        # Each step runs even if an earlier one raises (a pump re-raising its own error).
+        try:
+            try:
+                await _stop_pumps(pumps)
+            finally:
+                await _finish_handshake(handshake)  # closes the session's upstream too
+        finally:
+            platform.disarm_deadline(timer_id)
+            platform.untrack(tracked)

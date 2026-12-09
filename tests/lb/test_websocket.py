@@ -12,6 +12,7 @@ from starlette.types import Message
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
+from serverless_emulator.lb import websocket
 from serverless_emulator.lb.behaviors import LbBehavior
 from serverless_emulator.lb.websocket import deny
 from tests.jobs.test_routes import AUTH, ENDPOINT_BODY, Background, wait_until
@@ -417,4 +418,15 @@ def test_ws_fragment_in_target_is_502_and_not_logged(
     formatter = logging.Formatter()
     logged = [formatter.format(record) for record in caplog.records]
     assert not [line for line in logged if "SYNTHETIC-SECRET" in line], logged
+    _assert_nothing_leaked(lb_ws)
+
+
+def test_ws_cleanup_survives_failing_pump(lb_ws: Lb, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def failing_pump(*_args: object) -> None:
+        raise RuntimeError("pump failed")
+
+    monkeypatch.setattr(websocket, "_client_to_upstream", failing_pump)
+    with _connect(lb_ws, "/ws") as ws, pytest.raises(ConnectionClosed):
+        ws.recv(timeout=WAIT_S)
+    assert lb_ws.ws_worker.only_connection().closed.wait(WAIT_S)
     _assert_nothing_leaked(lb_ws)
