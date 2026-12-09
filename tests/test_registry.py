@@ -56,8 +56,16 @@ def test_ignored_returns_warning_even_strict() -> None:
 
 def test_blocking_raises_even_non_strict() -> None:
     with pytest.raises(ProblemError) as exc:
-        check_feature("management.endpoints.type.LOAD_BALANCER", strict=False)
+        check_feature("jobs.status-sync", strict=False)
     assert exc.value.status == 501
+
+
+def test_load_balancer_is_supported_even_non_strict() -> None:
+    feature = get_feature("management.endpoints.type.LOAD_BALANCER")
+    assert feature.status is Status.SUPPORTED
+    assert not feature.blocking
+    assert feature.fixture_steps == ("lb_crud:create endpoint",)
+    assert check_feature(feature.id, strict=False) is None
 
 
 def test_unknown_feature_raises_key_error() -> None:

@@ -34,6 +34,7 @@ def create_app(
     *,
     health_path: str = "/ping",
     init_seconds: float = 0.0,
+    time_scale: float = 1.0,
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     app = FastAPI()
@@ -42,7 +43,7 @@ def create_app(
 
     @app.get(health_path)
     async def ping() -> Response:
-        if clock() - start < init_seconds:
+        if clock() - start < init_seconds * time_scale:
             return Response(status_code=204)
         status = "healthy" if ping_status == 200 else "unhealthy"
         return _status_response(ping_status, {"status": status})
@@ -89,14 +90,14 @@ def create_app(
 
     @app.get("/sleep")
     async def sleep(s: float) -> dict[str, float]:
-        await asyncio.sleep(s)
+        await asyncio.sleep(s * time_scale)
         return {"slept": s}
 
     @app.get("/slow-body")
     async def slow_body(s: float) -> StreamingResponse:
         async def body() -> AsyncIterator[bytes]:
             yield b'{"part": 1}\n'
-            await asyncio.sleep(s)
+            await asyncio.sleep(s * time_scale)
             yield b'{"part": 2}\n'
 
         return StreamingResponse(body(), media_type="application/json")
@@ -106,7 +107,7 @@ def create_app(
         async def body() -> AsyncIterator[str]:
             for i in range(n):
                 yield f'data: {{"i": {i}}}\n\n'
-                await asyncio.sleep(interval)
+                await asyncio.sleep(interval * time_scale)
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(body(), media_type="text/event-stream")

@@ -26,6 +26,13 @@ CPU_BODY = {
     "cpu": [{"id": "cpu3c", "vcpuCount": 4}, {"id": "cpu3g", "vcpuCount": 2}],
     "scaling": QUEUE_SCALING,
 }
+LB_BODY = {
+    "name": "lb-ep",
+    "image": "example/worker:1",
+    "type": "LOAD_BALANCER",
+    "cpu": [{"id": "cpu3c", "vcpuCount": 2}],
+    "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
+}
 SERVERLESS_TEMPLATE = {
     "name": "source",
     "image": "example/from-template:1",
@@ -190,17 +197,69 @@ def test_management_405_preserved(client: TestClient) -> None:
     assert_problem(client.put(f"/v2/serverless/{created['id']}", json={}), 405)
 
 
-@pytest.mark.parametrize("strict", [True, False])
-def test_load_balancer_501(config: EmulatorConfig, state: EmulatorState, strict: bool) -> None:
-    client = make_client(dataclasses.replace(config, strict=strict), state)
-    body = {
-        **GPU_BODY,
-        "type": "LOAD_BALANCER",
-        "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
-    }
-    problem = assert_problem(client.post("/v2/serverless", json=body), 501)
-    assert problem["code"] == "emulator_unsupported"
-    assert state.store.endpoints == {}
+def test_create_lb_endpoint(client: TestClient) -> None:
+    response = client.post("/v2/serverless", json=LB_BODY)
+    assert response.status_code == 201, response.text
+    assert set(response.json()["requestUrls"]) == {"base", "health"}
+    assert response.json()["timeout"] == 0 and "idleTimeout" in response.json()["workers"]
+    assert "load-balanced" not in response.headers.get("X-Emulator-Warning", "")
+
+
+def test_lb_endpoint_shows_its_ports_when_none_were_sent(client: TestClient) -> None:
+    # Live shows one `ports` entry per distinct `PORT`/`PORT_HEALTH` on an LB endpoint
+    # created without ports (`lb_crud: create endpoint`, `lb_bad_gateway: create endpoint`);
+    # the values were masked, so `<port>/http` is assumed.
+    created = create(client, {**LB_BODY, "env": {"PORT": "8000", "PORT_HEALTH": "8000"}})
+    assert created["ports"] == ["8000/http"]
+    assert client.get(f"/v2/serverless/{created['id']}").json()["ports"] == ["8000/http"]
+    split = create(client, {**LB_BODY, "name": "lb-split", "env": {"PORT_HEALTH": "8001"}})
+    assert split["ports"] == ["80/http", "8001/http"]
+    assert create(client, {**LB_BODY, "name": "lb-default-port"})["ports"] == ["80/http"]
+    explicit = create(client, {**LB_BODY, "name": "lb-ports", "ports": ["9000/http"]})
+    assert explicit["ports"] == ["9000/http"]
+    assert "ports" not in create(client, CPU_BODY)
+
+
+def test_lb_create_warns_like_queue_create(client: TestClient) -> None:
+    unknown_cpu = [{"id": "cpu-unlisted", "vcpuCount": 2}]
+    lb = client.post("/v2/serverless", json={**LB_BODY, "cpu": unknown_cpu})
+    queue = client.post(
+        "/v2/serverless",
+        json={
+            **LB_BODY,
+            "name": "q-ep",
+            "type": "QUEUE",
+            "cpu": unknown_cpu,
+            "scaling": QUEUE_SCALING,
+        },
+    )
+    assert lb.status_code == queue.status_code == 201
+    # The catalog warnings are the same; the vCPU and disk rule warnings are QUEUE-only.
+    for warning in ("validating GPU, CPU flavor and data center ids", "cpu-unlisted"):
+        assert warning in lb.headers["X-Emulator-Warning"]
+        assert warning in queue.headers["X-Emulator-Warning"]
+
+
+def test_lb_create_with_queue_delay_is_422(client: TestClient) -> None:
+    response = client.post("/v2/serverless", json={**LB_BODY, "scaling": QUEUE_SCALING})
+    assert_problem(response, 422)
+
+
+def test_lb_patch_to_queue_delay_is_400(client: TestClient) -> None:
+    created = create(client, LB_BODY)
+    response = client.patch(f"/v2/serverless/{created['id']}", json={"scaling": QUEUE_SCALING})
+    assert_problem(response, 400)
+
+
+def test_patch_env_moves_health_url(client: TestClient) -> None:
+    created = create(client, LB_BODY)
+    base = created["requestUrls"]["base"]
+    assert created["requestUrls"]["health"] == f"{base}/ping"
+    response = client.patch(
+        f"/v2/serverless/{created['id']}", json={"env": {"HEALTH_CHECK_PATH": "healthz"}}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["requestUrls"]["health"] == f"{base}/healthz"
 
 
 def test_missing_template_404(client: TestClient) -> None:

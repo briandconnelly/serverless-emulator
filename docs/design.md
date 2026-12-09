@@ -11,7 +11,7 @@ submitting jobs — without a Runpod account, GPUs or spend.
 This is an exploration. Brian will build a working version, collect feedback from other
 developers, and, if it meets their needs, propose it as an official Runpod project. The
 first version is deliberately small, but its structure must let later versions grow
-(more job operations, load-balanced endpoints, real worker images, other client
+(more job operations, real worker images, other client
 languages) without rewrites.
 
 The model is LocalStack/Azurite: a local container that speaks the real APIs, plus a
@@ -34,7 +34,7 @@ Testcontainers module that starts it.
 - Launching workers or executing their handler code or models. Developers start their
   own workers.
 - GraphQL, so no `runpodctl`.
-- Load-balanced endpoints, `/status-sync`, webhooks, `lowPriority`, `s3Config` handling,
+- `/status-sync`, webhooks, `lowPriority`, `s3Config` handling,
   rate limits, OpenAI-route paths other than chat/completions, completions and models.
 - Pods, clusters, volumes, billing, metrics, logs, builds/releases.
 - Ordering guarantees for scripted behaviors across concurrent submissions.
@@ -128,7 +128,7 @@ seam:
 | Seam | v1 implementation | Later |
 |---|---|---|
 | **Surface modules**: each API group is its own router + models package (`management`, `jobs`, `control`, and `worker` for the SDK's worker protocol) | the four groups | GraphQL, pods, volumes as new modules |
-| **Endpoint kind**: per `type`, a strategy that validates creation, builds `requestUrls`, and mounts job routes | `QUEUE` | `LOAD_BALANCER` |
+| **Endpoint kind**: per `type`, a strategy that validates creation, builds `requestUrls`, and mounts job routes | `QUEUE`; `LOAD_BALANCER` (HTTP relay; see [design-load-balanced.md](design-load-balanced.md)) | — |
 | **Worker**: turns a claimed job into an outcome over time | `ScriptedWorker` or a developer-started SDK worker through `/_worker/v1/...` | container-backed worker running the developer's image (approach A) |
 | **Behavior selection**: picks the behavior for a job | FIFO queue per endpoint, plus per-job-id retry behaviors | input matching for concurrent tests |
 | **Clock**: monotonic time + timers | `RealClock`, `ManualClock` | — |
@@ -174,7 +174,7 @@ SDK worker sends the bare key.
 ### Strict mode
 
 On by default. A request using an `unsupported` operation or field (e.g. `webhook`,
-`lowPriority`, `s3Config`, `/status-sync`, `type: LOAD_BALANCER`) fails with 501 and a
+`lowPriority`, `s3Config`, `/status-sync`) fails with 501 and a
 problem body naming the feature and linking the compatibility matrix. With strict mode
 off, such fields are accepted, recorded, ignored, and flagged with `X-Emulator-Warning`.
 
@@ -258,7 +258,7 @@ prose rules (same order as create); validate the resource.
 |---|---|---|
 | `id` | server | new emulator id, immutable |
 | `name` | request | copied |
-| `type` | request | copied (required on create, immutable). Only `QUEUE` has an endpoint kind; `LOAD_BALANCER` is a blocking unsupported feature (501, also with strict mode off) |
+| `type` | request | copied (required on create, immutable). `QUEUE` and `LOAD_BALANCER` each have an endpoint kind; load-balanced endpoints are specified in [design-load-balanced.md](design-load-balanced.md) |
 | `requestUrls` | server | built per request by the endpoint kind. `QUEUE`: `run`, `runSync`, `status`, `stream`, `cancel`, `retry`, `purgeQueue`, `health` under `<base>/v2/<id>/` with the spec's paths (`runsync`, `status/{job_id}`, `purge-queue`, ...; `{job_id}` is a literal placeholder, as in the spec's examples). `<base>` is `EMULATOR_PUBLIC_URL` (trailing `/` stripped) if set, else `<scheme>://<Host header>` of the request being answered |
 | `image`, `registry` | request / template / default | body, else the template's (see Template resolution); an unset `registry` (`null`) is **omitted** from the response (**probed**: no `registry` key in either observed endpoint) |
 | `args`, `entrypoint`, `cmd` | request+transform | as in the Template table: `args` stored and always returned, `entrypoint`/`cmd` deconstructed and omitted when empty (**probed** for the empty case: `args` `""` with neither field; shown when non-empty is **inferred** from templates). Without body or template value, `args` is `""` (**probed**) |
@@ -982,7 +982,7 @@ conformance observations or documents the gap.
 ## Later, if feedback asks for it
 
 Each maps to a seam: `/status-sync`, webhooks, `lowPriority` (registry rows +
-scheduler); load-balanced endpoints with a reverse proxy to the worker (endpoint kind);
+scheduler); load-balanced endpoints (shipped: [design-load-balanced.md](design-load-balanced.md));
 container-backed workers launched by the emulator from the developer's image (worker);
 input-matched behaviors for concurrent tests (behavior selection); GraphQL/`runpodctl`
 and other resources (surface modules); Testcontainers modules for other languages

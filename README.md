@@ -4,10 +4,10 @@ Test code that uses [Runpod Serverless](https://docs.runpod.io/serverless/overvi
 a Runpod account, GPUs or spend.
 
 serverless-emulator runs locally in Docker and serves Runpod Serverless's REST APIs: the
-management API (templates and queue-based endpoints), the job API (`run`, `runsync`,
+management API (templates, queue-based and load-balanced endpoints), the job API (`run`, `runsync`,
 `status`, `stream`, `cancel`, `retry`, `purge-queue`, `health`) and the OpenAI-compatible
-route (`chat/completions`, `completions`, `models`). Point the Runpod SDK or any HTTP client
-at it. You can script what each job does or start your own worker to run it. The image name
+route (`chat/completions`, `completions`, `models`). Load-balanced endpoints relay HTTP
+requests to a server you start. Point the Runpod SDK or any HTTP client at it. You can script what each job does or start your own worker to run it. The image name
 in the template is metadata.
 
 This is an independent project, not an official Runpod product.
@@ -127,9 +127,9 @@ Control API, under `http://localhost:8001/_emulator/v1`:
 | `POST /endpoints/{id}/behaviors` | Queue behaviors (a non-empty list); each attempt, a new job or a retry, takes the next one. |
 | `POST /jobs/{job_id}/retry-behavior` | The behavior for that job's next retry. |
 | `GET /endpoints/{id}/jobs` | `{"jobs": [...]}` with each job's request, history, error and `workerId`. |
-| `GET /clock` | `{"mode", "nowMs", "pendingRunsync"}`. |
+| `GET /clock` | `{"mode", "nowMs", "pendingRunsync", "pendingLb"}`; `pendingLb` counts load-balanced requests waiting for a worker or a scripted delay, plus relayed requests whose 330 s deadline is armed and has no response headers yet. |
 | `POST /clock/advance` | Body `{"ms": n}`; manual clock only (409 otherwise). |
-| `POST /reset` | Delete all templates, endpoints, jobs and behaviors (204). The clock keeps its time. |
+| `POST /reset` | Delete all templates, endpoints, jobs and behaviors, plus load-balanced workers, scripted responses and request logs (204). The clock keeps its time. |
 
 **`runsync` under the manual clock.** `/runsync` returns when the job finishes or its
 `wait` expires (default 90 s); on expiry it returns the current status and the job keeps
@@ -239,6 +239,98 @@ relay what it yields, as Runpod does:
 - Unscripted, a job echoes its input and yields nothing: a non-streaming call gets the `502`
   and a streaming call a `200` with no events, as a non-generator worker does on Runpod.
 
+## Load-balanced endpoints
+
+A `type: LOAD_BALANCER` endpoint relays HTTP requests to a server you run. Create it through
+the management API as on Runpod; the emulator accepts `REQUEST_COUNT` scaling only. The
+emulator does not start workers: register the address of a server you started, then send
+requests to the endpoint.
+
+```sh
+# $lb is the endpoint's id. Register a worker (the LB control routes need
+# EMULATOR_CONTROL_TOKEN set).
+curl -sf "${CTL[@]}" -X PUT "localhost:8001/_emulator/v1/endpoints/$lb/lb/workers/w1" \
+  -d '{"url":"http://host.docker.internal:8080"}'
+
+# Call it under requestUrls.base, which is <api origin>/_lb/v1/<endpointId>.
+curl -s "${API[@]}" "localhost:8000/_lb/v1/$lb/hello?x=1"
+```
+
+- **Control routes**, under `/_emulator/v1/endpoints/{id}/lb/` on the control port, with
+  the `X-Emulator-Control-Token` header: `PUT workers/{workerId}` (body `url`, optional
+  `healthUrl` and `maxConcurrency`), `DELETE workers/{workerId}`, `POST
+  workers/{workerId}/check`, `GET workers`, `PUT` and `DELETE default-behavior`, `POST
+  behaviors` and `GET requests`. A worker's `url` is an origin; its health URL defaults
+  to `<url>/ping`. A worker receives requests once its `/ping` answers `200`; the emulator polls
+  every second.
+- **URLs.** Use `requestUrls.base` plus the worker's path. The path, escapes, repeated query
+  keys, repeated headers and body reach your server unchanged. `Authorization` is not
+  forwarded, as on Runpod. Live addresses an endpoint by host; the emulator does so by
+  path prefix, so root-relative links and redirects in responses leave the prefix, and
+  cookies with `Path=/` are shared by all endpoints.
+- **Auth and methods.** `Authorization: Bearer <key>` or a bare key (checked against
+  `EMULATOR_API_KEY` if set); otherwise `401`. `PATCH`, `OPTIONS` and `HEAD` return `403`
+  without reaching the worker. `run`, `runsync` and the OpenAI routes on an LB endpoint, and
+  the LB path of a queue endpoint, return `400` (the other queue routes are **assumed** to
+  as well); `/v2/<id>/health` on an LB endpoint is served (`200`, queue-style body). An endpoint with `workers.max` 0 returns `409`
+  (`ENDPOINT_PAUSED`).
+- **Waiting.** With no ready worker, a request waits until one is ready or the client gives
+  up; the emulator sends no "no workers" answer. If the worker's data port refuses
+  connections, the request gets a `502` HTML page. Without response headers after
+  330 s the request gets a `504`; once headers are out, there is no time limit. Request
+  bodies are buffered and responses streamed; there is no size limit. A worker whose health later fails keeps
+  receiving requests unless the connection fails.
+- **Scripted responses.** Instead of a worker, script what an endpoint answers:
+  `PUT default-behavior` with one behavior, or `POST behaviors` with a non-empty list of
+  them (one-shot, in order). A behavior is
+  `{"worker": "scripted", "status": 200, "headers": {}, "body": ..., "delayMs": 0,
+  "workerId": "scripted"}`, or `{"worker": "external"}` to use a registered worker for that
+  request. With nothing scripted, requests go to a registered worker.
+- **Manual clock.** The 330 s timeout and scripted `delayMs` run on the emulator's clock:
+  under `EMULATOR_CLOCK=manual` they fire only on `POST /clock/advance`. Wait (bounded)
+  until `GET /clock` shows `pendingLb` > 0, then advance; this holds for scripted and
+  external workers alike (for an external worker, `pendingLb` drops back once its headers
+  arrive or the deadline fires). Worker health is not polled under the manual clock: it
+  changes only at registration and on `POST .../workers/{id}/check`, so check until the
+  worker is ready. Polling on wall time happens only under the real clock. Pausing an
+  endpoint (`workers.max` 0) ends waiting requests with `409`; scripted delays already in
+  progress still finish.
+- **Request log.** `GET /_emulator/v1/endpoints/{id}/lb/requests` lists up to 1000 recent
+  requests: `at` (emulator-clock milliseconds at arrival), method, path (as the worker sees it, without the query), query parameter
+  names, header names, `Authorization` scheme, body length, behavior, worker id, status,
+  response length, outcome and duration. It never records query values, header values or
+  bodies. Requests rejected before an endpoint exists (an unknown id) are not logged, and
+  `reset` and endpoint deletion clear the log, so requests cut short by them leave no entry.
+- **If the worker breaks the connection after sending headers**, the client's response is
+  cut off and uvicorn logs `ASGI callable returned without completing response` at error
+  level. This is expected.
+
+Each rule and its fixture evidence is in [docs/design-load-balanced.md](docs/design-load-balanced.md#probed-rules-load-balanced-endpoints); the
+gap row "`requestUrls` host vs. path prefix" there covers the path prefix.
+
+**Assumed** (the live probe did not settle these):
+
+- An unknown endpoint id on `/_lb/v1/<id>` returns `404` `endpoint not found`.
+- The endpoint's `ports` read `<port>/http` for each distinct `PORT` and `PORT_HEALTH`.
+  Only the count was probed; the emulator reads the endpoint's own `env`, not the
+  template's. `requestUrls.health` and the default health path (`HEALTH_CHECK_PATH`) read
+  the endpoint's own `env` too, not template env.
+- Queue routes other than `run`, `runsync` and the OpenAI routes on an LB endpoint return
+  `400`.
+- Selection: only the first `workers.max` ready workers, in registration order, are
+  eligible; a worker at its `maxConcurrency` is skipped, and the request waits when every
+  eligible worker is at its limit. Of the rest, the one with the fewest requests in flight
+  serves the request, ties to the earliest registered.
+- What happens after 200 s with no ready worker. The emulator keeps waiting.
+- The 1 s health poll interval and the 5 s check timeout.
+
+**Not emulated** (gaps, with no live observation to follow):
+
+- Overload drop of requests under load.
+- The real payload limit is unknown; none is enforced.
+- `workers.min` and `idleTimeout` have no effect: there is no autoscaling lifecycle.
+- `strict-resume` resuming a scaled-down worker.
+
 ## Configuration
 
 Environment variables, all optional:
@@ -247,8 +339,8 @@ Environment variables, all optional:
 | --- | --- | --- |
 | `EMULATOR_CLOCK` | `real` | `manual`: time moves only through `POST /clock/advance`. `real`: queue delays, execution and timeouts take wall-clock time. |
 | `EMULATOR_API_KEY` | unset | Require this key. Management accepts `Authorization: Bearer <key>`; jobs also accept a bare `Authorization: <key>`. |
-| `EMULATOR_CONTROL_TOKEN` | unset | Require this value in the control API's `X-Emulator-Control-Token` header. |
-| `EMULATOR_STRICT` | on | `0` or `false`: unsupported request features are ignored with an `X-Emulator-Warning` header instead of returning `501`. Load-balanced endpoints, `/status-sync` and other OpenAI paths return `501` regardless. |
+| `EMULATOR_CONTROL_TOKEN` | unset | Require this value in the control API's `X-Emulator-Control-Token` header. The load-balancer control routes answer `403` until it is set. |
+| `EMULATOR_STRICT` | on | `0` or `false`: unsupported request features are ignored with an `X-Emulator-Warning` header instead of returning `501`. `/status-sync` and other OpenAI paths return `501` regardless. |
 | `EMULATOR_PUBLIC_URL` | unset | Base of the URLs the emulator returns. Unset: taken from the request's `Host`. |
 | `EMULATOR_SPEC_PATH` | set in the image | Read the OpenAPI document from this file; its digest is still checked. |
 | `EMULATOR_CACHE_DIR` | `~/.cache/serverless-emulator` | Where the verified OpenAPI document is cached when `EMULATOR_SPEC_PATH` is unset. |
@@ -261,12 +353,15 @@ what the live API does: a [conformance harness](conformance/README.md) runs scen
 against real Runpod, records normalized responses as fixtures, and CI checks the emulator
 against them. Where the live API and the docs disagree, the emulator follows the live
 API. For example, in the scenarios probed, a job past its execution timeout ended `FAILED`,
-not the documented `TIMED_OUT`. [docs/design.md](docs/design.md) lists every rule and its
+not the documented `TIMED_OUT`. [docs/design.md](docs/design.md) and
+[docs/design-load-balanced.md](docs/design-load-balanced.md) list every rule and its
 evidence.
 
 **Not supported:**
-- Load-balanced endpoints, `/status-sync` and OpenAI paths other than `chat/completions`,
-  `completions` and `models` always return `501`.
+- `/status-sync` and OpenAI paths other than `chat/completions`, `completions` and `models`
+  always return `501`.
+- WebSocket upgrades on load-balanced endpoints are refused, and the `X-Runpod-Worker-Id`
+  request header (worker affinity) is ignored.
 - `webhook`, `s3Config` and `policy.lowPriority` return `501` in strict mode.
 - Checks that need Runpod's GPU catalog or your account (for example, whether a GPU type or
   CPU flavor exists) are skipped. Such requests succeed with an `X-Emulator-Warning`
@@ -302,13 +397,27 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `jobs.status` | jobs | supported |
 | `jobs.status-sync` | jobs | unsupported |
 | `jobs.stream` | jobs | supported (assumed) |
+| `lb.affinity` | lb | unsupported |
+| `lb.auth` | lb | supported |
+| `lb.bad-gateway` | lb | supported |
+| `lb.cold-start` | lb | supported |
+| `lb.health-url` | lb | supported |
+| `lb.http` | lb | supported (assumed) |
+| `lb.kind-mismatch` | lb | supported (assumed) |
+| `lb.methods` | lb | supported |
+| `lb.no-workers` | lb | supported (assumed) |
+| `lb.paused` | lb | supported |
+| `lb.payload` | lb | supported |
+| `lb.processing-timeout` | lb | supported |
+| `lb.stream` | lb | supported |
+| `lb.websocket` | lb | unsupported |
 | `management.endpoints.catalog-ids` | management | ignored |
 | `management.endpoints.create` | management | supported |
 | `management.endpoints.delete` | management | supported |
 | `management.endpoints.get` | management | supported |
 | `management.endpoints.list` | management | supported |
 | `management.endpoints.list.filters` | management | unsupported |
-| `management.endpoints.type.LOAD_BALANCER` | management | unsupported |
+| `management.endpoints.type.LOAD_BALANCER` | management | supported (assumed) |
 | `management.endpoints.update` | management | supported |
 | `management.rule.args-command-agree` | management | supported |
 | `management.rule.compute-exactly-one` | management | supported |
@@ -322,6 +431,7 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `management.rule.flashboot-tier-limit` | management | ignored |
 | `management.rule.gpu-excluded-types-catalog` | management | ignored |
 | `management.rule.idle-timeout-request-count` | management | supported |
+| `management.rule.lb-scaling-request-count` | management | supported |
 | `management.rule.mounts-one-kind` | management | supported |
 | `management.rule.network-volume-per-data-center` | management | ignored |
 | `management.rule.network-volumes-agree` | management | supported |
@@ -331,7 +441,7 @@ The matrix covers the Runpod APIs. The worker routes are not in it; see
 | `management.templates.list` | management | supported |
 | `management.templates.update` | management | supported |
 
-*(assumed)*: supported by a rule the live probe did not settle; see [Probed rules](docs/design.md#probed-rules).
+*(assumed)*: supported by a rule the live probe did not settle; see [Probed rules](docs/design.md#probed-rules) and, for load-balanced endpoints, [Probed rules: load-balanced endpoints](docs/design-load-balanced.md#probed-rules-load-balanced-endpoints).
 <!-- matrix:end -->
 
 </details>

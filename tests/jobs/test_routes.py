@@ -34,6 +34,12 @@ ENDPOINT_BODY = {
     "workers": {"max": 1},
 }
 WALL_S = 10.0
+LB_ENDPOINT_BODY = {
+    **ENDPOINT_BODY,
+    "name": "lb-jobs-ep",
+    "type": "LOAD_BALANCER",
+    "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
+}
 
 
 def wait_until(predicate: Callable[[], bool], timeout_s: float = 5.0) -> None:
@@ -126,6 +132,21 @@ def make_jobs(
 @pytest.fixture
 def jobs(spec: Spec) -> Jobs:
     return make_jobs(spec)
+
+
+@pytest.fixture
+def _lb_jobs(spec: Spec) -> Jobs:
+    return make_jobs(spec, endpoint=LB_ENDPOINT_BODY)
+
+
+@pytest.fixture
+def client(_lb_jobs: Jobs) -> TestClient:
+    return _lb_jobs.client
+
+
+@pytest.fixture
+def lb_endpoint(_lb_jobs: Jobs) -> str:
+    return _lb_jobs.endpoint_id
 
 
 def assert_problem(response: httpx.Response, status: int, title: str) -> dict:
@@ -221,6 +242,41 @@ def test_kind_without_operation_501(jobs: Jobs, monkeypatch: pytest.MonkeyPatch)
     body = assert_problem(jobs.run(), 501, "Not Implemented")
     assert body["code"] == "emulator_unsupported"
     assert jobs.client.get(jobs.url("health")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/run",
+        "/runsync",
+        "/status/x",
+        "/stream/x",
+        "/cancel/x",
+        "/retry/x",
+        "/purge-queue",
+        "/openai/v1/models",
+    ],
+)
+def test_queue_routes_on_lb_endpoint_are_400(
+    client: TestClient, lb_endpoint: str, path: str
+) -> None:
+    method = "GET" if "models" in path or "status" in path or "stream" in path else "POST"
+    response = client.request(method, f"/v2/{lb_endpoint}{path}")
+    assert response.status_code == 400, response.text
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["detail"] == "not allowed for QB API"
+
+
+def test_health_on_lb_endpoint_is_200(client: TestClient, lb_endpoint: str) -> None:
+    response = client.get(f"/v2/{lb_endpoint}/health")
+    assert response.status_code == 200, response.text
+    assert set(response.json()) == {"jobs", "workers"}
+
+
+def test_status_sync_on_lb_endpoint_is_400(client: TestClient, lb_endpoint: str) -> None:
+    response = client.get(f"/v2/{lb_endpoint}/status-sync/x")
+    body = assert_problem(response, 400, "Bad Request")
+    assert body["detail"] == "not allowed for QB API"
 
 
 def test_run_oversized_400(jobs: Jobs) -> None:

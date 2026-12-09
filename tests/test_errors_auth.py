@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from serverless_emulator.app import EmulatorState, create_api_app, create_control_app
-from serverless_emulator.auth import require_bearer, require_job_auth
+from serverless_emulator.auth import job_key_ok, require_bearer, require_job_auth
 from serverless_emulator.bodies import json_object_body
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.errors import ProblemError
@@ -249,6 +249,16 @@ def test_job_auth_forms(
         _assert_problem(response, 401, "Unauthorized")
     else:
         assert response.status_code == 200
+
+
+def test_job_key_ok_matches_job_auth_forms() -> None:
+    config = EmulatorConfig(api_key="right")
+    assert job_key_ok("right", config)
+    assert job_key_ok("Bearer right", config)
+    assert job_key_ok("bearer right", config)
+    for value in ("", "wrong", "Bearer wrong", "Basic right", "Bearer  right", "right now"):
+        assert not job_key_ok(value, config)
+    assert job_key_ok("anything", EmulatorConfig())
 
 
 def test_deeply_nested_json_body_422(config: EmulatorConfig, state: EmulatorState) -> None:

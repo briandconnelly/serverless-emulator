@@ -9,6 +9,7 @@ Environment (Runpod's documented LB worker variables, plus two probe switches):
 - `INIT_SECONDS` (default 0): the health route answers 204 for this long after start.
 - `DATA_PORT_DISABLED` (`1`): serve only the health listener, so the worker looks
   healthy while requests to the data port fail.
+- `TIME_SCALE` (default 1): multiplier for handler sleeps and `INIT_SECONDS`.
 """
 
 import asyncio
@@ -30,12 +31,21 @@ def _health_only(app: FastAPI, health_path: str) -> FastAPI:
     return health
 
 
-def serve(env: Mapping[str, str]) -> None:
-    """Serve until interrupted, per the environment described in the module docstring."""
+def build_servers(
+    env: Mapping[str, str], *, host: str = "0.0.0.0", log_level: str = "info"
+) -> list[uvicorn.Server]:
+    """Build, but do not run, the listeners described by `env`.
+
+    By default on all interfaces: the platform reaches the container's ports from outside it.
+    """
     port = int(env.get("PORT", "80"))
     health_port = int(env.get("PORT_HEALTH", "80"))
     health_path = env.get("HEALTH_CHECK_PATH", "/ping")
-    app = create_app(health_path=health_path, init_seconds=float(env.get("INIT_SECONDS", "0")))
+    app = create_app(
+        health_path=health_path,
+        init_seconds=float(env.get("INIT_SECONDS", "0")),
+        time_scale=float(env.get("TIME_SCALE", "1")),
+    )
     data_enabled = env.get("DATA_PORT_DISABLED") != "1"
 
     apps: list[tuple[FastAPI, int]] = []
@@ -43,11 +53,15 @@ def serve(env: Mapping[str, str]) -> None:
         apps.append((app, port))
     if health_port != port or not data_enabled:
         apps.append((_health_only(app, health_path), health_port))
-    # All interfaces: the platform reaches the container's ports from outside it.
-    servers = [
-        uvicorn.Server(uvicorn.Config(served, host="0.0.0.0", port=listen, log_level="info"))
+    return [
+        uvicorn.Server(uvicorn.Config(served, host=host, port=listen, log_level=log_level))
         for served, listen in apps
     ]
+
+
+def serve(env: Mapping[str, str]) -> None:
+    """Serve until interrupted, per the environment described in the module docstring."""
+    servers = build_servers(env)
 
     async def run() -> None:
         await asyncio.gather(*(server.serve() for server in servers))

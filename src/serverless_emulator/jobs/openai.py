@@ -151,7 +151,7 @@ async def models(endpoint_id: str, request: Request) -> Response:
 # Every other path under the route, after the three above.
 router.add_api_route(
     "/v2/{endpoint_id}/openai/{path:path}",
-    _blocking_stub("jobs.openai.other"),
+    _blocking_stub("jobs.openai.other", "openai"),
     methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     include_in_schema=False,
 )

@@ -58,8 +58,8 @@ def _bad_request(detail: str) -> ProblemError:
 
 
 def _endpoint_workers_max(request: Request, endpoint_id: str, operation: str) -> int:
-    """404 for an unknown endpoint (assumed), 501 if its kind lacks `operation`; else the
-    endpoint's `workers.max`."""
+    """404 for an unknown endpoint (assumed), reject an operation its kind lacks; else
+    return the endpoint's `workers.max`."""
     store = get_store(request)
     with store.lock:
         record = store.endpoints.get(endpoint_id)
@@ -67,6 +67,9 @@ def _endpoint_workers_max(request: Request, endpoint_id: str, operation: str) ->
             raise _endpoint_not_found()
         endpoint_type, workers_max = record["type"], record["workers"]["max"]
     if operation not in KINDS[endpoint_type].job_operations:
+        if endpoint_type == "LOAD_BALANCER":
+            # Probed for /run, /runsync and OpenAI; assumed for the other QB routes.
+            raise _bad_request("not allowed for QB API")
         raise ProblemError(
             501,
             "Not Implemented",
@@ -255,8 +258,11 @@ async def health(endpoint_id: str, request: Request) -> dict:
     return get_scheduler(request).health(endpoint_id)
 
 
-def _blocking_stub(feature_id: str) -> Callable[[], Coroutine[Any, Any, None]]:
-    async def stub() -> None:
+def _blocking_stub(
+    feature_id: str, operation: str
+) -> Callable[[str, Request], Coroutine[Any, Any, None]]:
+    async def stub(endpoint_id: str, request: Request) -> None:
+        _endpoint_workers_max(request, endpoint_id, operation)
         # Strict regardless of config: the operation cannot run at all.
         check_feature(feature_id, strict=True)
         raise RuntimeError(f"{feature_id} is supported but has no route")
@@ -266,5 +272,7 @@ def _blocking_stub(feature_id: str) -> Callable[[], Coroutine[Any, Any, None]]:
 
 for _path, _feature_id in (("status-sync/{job_id}", "jobs.status-sync"),):
     router.add_api_route(
-        f"/v2/{{endpoint_id}}/{_path}", _blocking_stub(_feature_id), methods=["GET"]
+        f"/v2/{{endpoint_id}}/{_path}",
+        _blocking_stub(_feature_id, "status-sync"),
+        methods=["GET"],
     )

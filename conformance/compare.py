@@ -3,11 +3,13 @@
 `compare` checks the contract part of a fixture: the steps, in order, and per step the
 method, normalized path, status, content type and normalized body (including list
 lengths and `_droppedKeys`). `elapsedMs`, `timings`, `observedOn`, `source` and
-`observations` are evidence for the probe, not contract, and are ignored.
+`observations` are evidence for the probe, not contract, and are ignored, except that
+`compare_lb` also checks boolean LB observations.
 
 `replay` runs a scenario in-process on a fresh emulator, for comparing it with a
 committed fixture offline (tests/conformance/test_fixtures.py); `replay_jobs` does the
 same for a job scenario under the manual clock, and `compare_jobs` compares its fixture.
+LB scenarios replay through `conformance.lb_replay.replay_lb`; `compare_lb` compares them.
 """
 
 import threading
@@ -155,6 +157,78 @@ def compare_jobs(expected: dict, actual: dict) -> list[str]:
         return {**fixture, "steps": steps}
 
     return compare(stripped(expected), stripped({**actual, "steps": absorbed}))
+
+
+# A field-level exemption from the LB replay: the emulator addresses an LB endpoint by path
+# prefix, `<origin>/_lb/v1/<id>`, where live gives it its own host. `compare_lb` reads this
+# exact normalized prefix at the start of a `requestUrls` value as `<base>`; any other prefix
+# is still a difference. Gap row "`requestUrls` host vs. path prefix" in
+# docs/design-load-balanced.md, "Probed rules: load-balanced endpoints".
+EMULATOR_LB_BASE = "<base>/_lb/v1/<id>"
+
+
+def _lb_body(value: object, *, top: bool = True) -> object:
+    """`value` with `addedHeaderNames` removed from a step body and every `requestUrls`
+    value's emulator LB prefix read as `<base>`."""
+    if isinstance(value, list):
+        return [_lb_body(item, top=False) for item in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for key, item in value.items():
+        if top and key == "addedHeaderNames":
+            continue
+        if key == "requestUrls" and isinstance(item, dict):
+            out[key] = {
+                name: "<base>" + url.removeprefix(EMULATOR_LB_BASE)
+                if isinstance(url, str) and url.startswith(EMULATOR_LB_BASE)
+                else url
+                for name, url in item.items()
+            }
+        else:
+            out[key] = _lb_body(item, top=False)
+    return out
+
+
+def _lb_steps(fixture: dict) -> dict:
+    steps = [{**step, "body": _lb_body(step.get("body"))} for step in fixture["steps"]]
+    return {**fixture, "steps": steps}
+
+
+def compare_lb(expected: dict, actual: dict) -> list[str]:
+    """`compare_jobs` for LB fixtures, plus each step's `transport`, `headerCounts` and
+    `cutShort`, and every boolean fact in `observations`.
+
+    Boolean observation facts are the probe's verdicts (streamed, answered, ready) and
+    must match; numeric facts are raw timings and sizes, which a replay at another time
+    scale cannot reproduce, so they are ignored.
+
+    `body.addedHeaderNames` is removed from both sides first: live adds CDN headers the
+    emulator does not, and the `x-forwarded-*` subset has focused ingress tests. The
+    emulator's LB `requestUrls` prefix reads as live's endpoint host (`EMULATOR_LB_BASE`).
+    """
+    want = _lb_steps(expected)
+    got = _lb_steps(actual)
+    differences = compare_jobs(want, got)
+    actual_steps = {step["label"]: step for step in got["steps"]}
+    for step in want["steps"]:
+        other = actual_steps.get(step["label"])
+        if other is None:
+            continue
+        for name in ("transport", "headerCounts", "cutShort"):
+            if step.get(name) != other.get(name):
+                differences.append(
+                    f"step {step['label']!r}: {name} {step.get(name)!r} != {other.get(name)!r}"
+                )
+    actual_observations = actual.get("observations", {})
+    for name, facts in expected.get("observations", {}).items():
+        other_facts = actual_observations.get(name, {})
+        for key, value in facts.items():
+            if isinstance(value, bool) and other_facts.get(key) is not value:
+                differences.append(
+                    f"observation {name!r}: {key} {value!r} != {other_facts.get(key)!r}"
+                )
+    return differences
 
 
 class ClockedTarget(QueueOnlyTarget):

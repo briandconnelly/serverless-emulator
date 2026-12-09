@@ -255,9 +255,9 @@ trial also samples health one and five seconds later.
 The LB scenarios create `type: LOAD_BALANCER` CPU endpoints (`cpu3c`, 2 vCPU,
 `REQUEST_COUNT` scaling, `PORT` and `PORT_HEALTH` 8000) running
 `CONFORMANCE_LB_HANDLER_IMAGE`, and send requests to the endpoint's own host
-(`https://<id>.api.runpod.ai`). They run only when named with `--scenario`, only against
-`--target real` until the emulator gains LB endpoints, and the slow ones only with
-`--include-slow`:
+(`https://<id>.api.runpod.ai`). They run only when named with `--scenario`, and the slow ones only with
+`--include-slow`. Against `--target real` they use live hosts; the emulator replays the
+HTTP scenarios offline (below):
 
 ```sh
 RUNPOD_API_KEY=... CONFORMANCE_LB_HANDLER_IMAGE=ghcr.io/... \
@@ -358,8 +358,11 @@ well under a second:
   body on both sides: live status and health bodies carry keys the design does not name,
   and the emulator does not invent them.
 
-Every fixture scenario replays, except the load-balanced ones, which replay once the
-emulator has LB endpoints (Plan 7). The exemptions are in `tests/conformance/test_fixtures.py`
+Every fixture scenario replays, except the load-balanced WebSocket and affinity ones
+(`lb_websocket`, `lb_affinity`, `lb_affinity_timeout`, Plan 8). The other LB scenarios
+replay offline against the emulator with the conformance LB handler as the worker, on a scaled clock (`conformance/lb_replay.py`);
+`requestUrls` is compared with the emulator's path prefix read as `<base>` (gap row in
+`docs/design-load-balanced.md`). The exemptions are in `tests/conformance/test_fixtures.py`
 (`test_exemptions_are_live` checks each still names a fixture step); a new one needs Brian's
 approval. `JOB_STEP_EXEMPT` removes these steps from both sides, each a known gap in
 docs/design.md:

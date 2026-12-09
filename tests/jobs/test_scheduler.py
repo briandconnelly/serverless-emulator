@@ -911,6 +911,65 @@ def test_next_due_skips_stale_timers(env: Env) -> None:
     assert env.scheduler.next_due_ms() is None
 
 
+# --- callback timers ------------------------------------------------------------------
+
+
+def test_call_at_fires_on_advance(env: Env) -> None:
+    fired: list[int] = []
+    env.scheduler.call_at(1000, fired.append)
+    env.scheduler.advance(999)
+    assert fired == []
+    env.scheduler.advance(1)
+    assert fired == [1000]
+
+
+def test_cancelled_call_never_fires(env: Env) -> None:
+    fired: list[int] = []
+    timer_id = env.scheduler.call_at(1000, fired.append)
+    env.scheduler.cancel_call(timer_id)
+    env.scheduler.cancel_call(timer_id)
+    env.scheduler.cancel_call(timer_id + 1000)
+    env.scheduler.advance(1000)
+    assert fired == []
+
+
+def test_call_at_counts_for_next_due_ms(env: Env) -> None:
+    timer_id = env.scheduler.call_at(1000, lambda _: None)
+    assert env.scheduler.next_due_ms() == 1000
+    env.scheduler.cancel_call(timer_id)
+    assert env.scheduler.next_due_ms() is None
+
+
+def test_reset_drops_calls(env: Env) -> None:
+    fired: list[int] = []
+    timer_id = env.scheduler.call_at(1000, fired.append)
+    env.scheduler.reset()
+    env.scheduler.advance(1000)
+    assert fired == []
+    assert env.scheduler.next_due_ms() is None
+    assert env.scheduler.call_at(2000, fired.append) > timer_id
+
+
+def test_call_runs_last_at_an_instant(env: Env) -> None:
+    env.behaviors.queue("e1", [Behavior(executionMs=1000)])
+    job_id = env.scheduler.submit("e1", {"input": 1}, sync=False)["id"]
+    observed: list[str] = []
+    env.scheduler.call_at(1000, lambda _: observed.append(status_of(env, job_id)))
+    env.scheduler.advance(1000)
+    assert observed == ["COMPLETED"]
+
+
+def test_call_at_fires_on_the_real_clock() -> None:
+    scheduler = Scheduler(RealClock(), Store(), ScriptedBehaviors())
+    scheduler.start()
+    fired = threading.Event()
+    try:
+        scheduler.call_at(scheduler.now_ms() + 50, lambda _: fired.set())
+        assert fired.wait(timeout=5) is True
+    finally:
+        scheduler.shutdown()
+
+
 def test_real_clock_driver_completes_job() -> None:
     store = Store()
     store.add("endpoints", "e1", {"workers": {"min": 0, "max": 1}, "timeout": 0})

@@ -56,11 +56,18 @@ def _require_endpoint(request: Request, endpoint_id: str) -> None:
         raise ProblemError(404, "Not Found", "Endpoint not found.")
 
 
+def _require_queue_endpoint(request: Request, endpoint_id: str) -> None:
+    _require_endpoint(request, endpoint_id)
+    if get_store(request).endpoints[endpoint_id]["type"] == "LOAD_BALANCER":
+        # Local contract: LB endpoints do not use queue-based job behaviors.
+        raise ProblemError(409, "Conflict", "not allowed for QB API")
+
+
 @router.put("/endpoints/{endpoint_id}/default-behavior")
 async def set_default_behavior(endpoint_id: str, request: Request) -> dict:
     body = await json_body(request)  # read outside the lock: never hold it across an await
     with get_store(request).lock:  # the endpoint must still exist when the behavior is stored
-        _require_endpoint(request, endpoint_id)
+        _require_queue_endpoint(request, endpoint_id)
         behaviors = _scripted(request)
         behavior = _parse(_BEHAVIOR, body)
         behaviors.set_default(endpoint_id, behavior)
@@ -71,7 +78,7 @@ async def set_default_behavior(endpoint_id: str, request: Request) -> dict:
 async def queue_behaviors(endpoint_id: str, request: Request) -> dict:
     body = await json_body(request)
     with get_store(request).lock:
-        _require_endpoint(request, endpoint_id)
+        _require_queue_endpoint(request, endpoint_id)
         behaviors = _scripted(request)
         queued = _parse(_BEHAVIOR_LIST, body)
         behaviors.queue(endpoint_id, queued)
@@ -101,6 +108,7 @@ async def get_clock(request: Request) -> dict:
         "mode": "manual" if scheduler.is_manual else "real",
         "nowMs": scheduler.now_ms(),
         "pendingRunsync": scheduler.pending_waiters("runsync"),
+        "pendingLb": request.app.state.emulator.lb.pending(),
     }
 
 
@@ -123,4 +131,5 @@ async def reset(request: Request) -> Response:
     with state.store.lock:
         state.store.reset()
         state.scheduler.reset()
+        state.lb.reset()
     return no_content(Response())

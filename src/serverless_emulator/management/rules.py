@@ -85,6 +85,17 @@ def _idle_timeout_request_count(result: dict, previous: dict | None, body: dict)
     return None
 
 
+def _lb_scaling_request_count(result: dict, previous: dict | None, body: dict) -> str | None:
+    # The create schema already requires REQUEST_COUNT; only PATCH needs this prose rule.
+    if (
+        previous is not None
+        and result["type"] == "LOAD_BALANCER"
+        and result["scaling"]["type"] != "REQUEST_COUNT"
+    ):
+        return "LOAD_BALANCER endpoints must scale on REQUEST_COUNT."
+    return None
+
+
 def _cpu_vcpu_power_of_two(result: dict, previous: dict | None, body: dict) -> str | None:
     counts = [cpu["vcpuCount"] for cpu in result.get("cpu", [])]
     if any(count & (count - 1) for count in counts):
@@ -127,13 +138,13 @@ def _excluded_types_sent(result: dict, previous: dict | None, body: dict) -> boo
 
 
 def _cpu_sent(result: dict, previous: dict | None, body: dict) -> bool:
-    return "cpu" in body
+    return result["type"] != "LOAD_BALANCER" and "cpu" in body
 
 
 def _cpu_disk_in_play(result: dict, previous: dict | None, body: dict) -> bool:
     # On create the bound applies to a defaulted disk too.
     changed = previous is None or bool({"disk", "cpu", "templateId"} & body.keys())
-    return "cpu" in result and changed
+    return result["type"] != "LOAD_BALANCER" and "cpu" in result and changed
 
 
 def _several_network_volumes_sent(result: dict, previous: dict | None, body: dict) -> bool:
@@ -162,6 +173,7 @@ RULES: tuple[Rule, ...] = (
     Rule(_id("compute-family-immutable"), "endpoint", check=_compute_family_immutable),
     Rule(_id("cuda-exclusive"), "endpoint", check=_cuda_exclusive),
     Rule(_id("idle-timeout-request-count"), "endpoint", check=_idle_timeout_request_count),
+    Rule(_id("lb-scaling-request-count"), "endpoint", check=_lb_scaling_request_count),
     Rule(_id("cpu-vcpu-power-of-two"), "endpoint", check=_cpu_vcpu_power_of_two),
     Rule(_id("mounts-one-kind"), "endpoint", check=_mounts_one_kind),
     Rule(_id("network-volumes-agree"), "endpoint", check=_network_volumes_agree),

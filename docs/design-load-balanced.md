@@ -1,7 +1,7 @@
 # Runpod Serverless emulator: load-balanced endpoints
 
-Date: 2026-12-08. Status: revised after builder check and Codex review; draft for
-approval. Extends `docs/design.md`; where the two disagree about load-balanced (LB)
+Date: 2026-12-08. Status: Plan 7 (management, HTTP ingress and relay, the request log)
+shipped; WebSockets and worker affinity (Plan 8) are not built. Extends `docs/design.md`; where the two disagree about load-balanced (LB)
 endpoints, this document wins until its content is folded into `design.md` (Plan 7 and
 Plan 8 do that for what each ships).
 
@@ -221,7 +221,7 @@ GET    /_emulator/v1/endpoints/{id}/lb/workers
   `host.docker.internal:<port>`, or `127.0.0.1:<port>` for a local process. `healthUrl`
   (same rules, plus a path) defaults to `url` + `/ping`, which the platform polls whatever
   `HEALTH_CHECK_PATH` says (**probed**); set it when `PORT_HEALTH` differs from `PORT`.
-  Hosts under `runpod.ai`, `runpod.io` and `runpod.net` are rejected (422), and rechecked at connect time. The endpoint's
+  Hosts under `runpod.ai`, `runpod.io` and `runpod.net` are rejected (422). The endpoint's
   `PORT`/`PORT_HEALTH` values are not used for addressing, since port mapping makes them
   meaningless outside the worker.
 - `workerId` is the developer's choice; it is what `X-Runpod-Worker-Id` reports.
@@ -230,8 +230,10 @@ GET    /_emulator/v1/endpoints/{id}/lb/workers
 - `maxConcurrency` (emulator-only, default unlimited, **assumed**): requests a worker
   serves at once; a worker at its limit counts as busy. Needed to test strict affinity and
   busy workers deterministically.
-- All upstream connections (health, HTTP, WebSocket) use one client per emulator: no
-  redirects followed, proxy environment variables ignored, no cookie jar.
+- Upstream connections never follow redirects and ignore proxy environment variables. The
+  request relay's one client refuses every `Set-Cookie`. Health probes use httpx's
+  defaults otherwise, including its cookie jar: the poller keeps one client for the
+  emulator, and each `POST .../check` makes a new one.
 
 **Health.**
 
@@ -268,6 +270,8 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
  "headers": {"content-type": "application/json"}, "body": {"ok": true}, "workerId": "scripted"}
 ```
 
+- `status` is a final status, 200–599 (a 1xx cannot be the only response); a `204`,
+  `205` or `304` sends no body, whatever `body` says.
 - `body` is JSON (sent as JSON) or a string (sent as is); `workerId` is what the response's
   `X-Runpod-Worker-Id` reports. `{"worker": "external"}` routes to registered workers.
   Validation is the QB behaviors' (422 for unknown fields or conflicts).
@@ -318,9 +322,11 @@ POST   /_emulator/v1/endpoints/{id}/lb/behaviors          (append one-shot behav
   once. Defined endings: client disconnect (cancel upstream, release), worker removal or
   replacement (in-flight requests finish; waiting ones re-select), endpoint pause
   (waiting requests get the paused response), endpoint deletion, `reset` and shutdown
-  (waiting and in-flight requests end, sockets closed, health checks cancelled).
+  (waiting and in-flight requests end, including those still uploading their body,
+  sockets closed, health checks cancelled).
 - The control API's clock response gains `pendingLb`, the number of LB requests waiting
-  for a worker or a scripted delay, beside `pendingRunsync`, so a test can wait for its
+  for a worker or a scripted delay, plus relayed requests whose processing deadline is
+  armed and have no response headers yet, beside `pendingRunsync`, so a test can wait for its
   request to arrive before advancing.
 
 ### Worker affinity (Plan 8)
@@ -348,7 +354,7 @@ New surface `lb`. Rows, each supported only with fixture steps (or `assumed=True
 partly evidenced): `management.endpoints.type.LOAD_BALANCER`,
 `management.rule.lb-scaling-request-count`, `lb.http` (methods, paths, query, headers,
 status passthrough), `lb.auth`, `lb.kind-mismatch`, `lb.health-url`, `lb.stream` (SSE),
-`lb.no-workers`, `lb.cold-start`, `lb.processing-timeout`, `lb.payload-limit`,
+`lb.no-workers`, `lb.cold-start`, `lb.processing-timeout`, `lb.payload`,
 `lb.bad-gateway`, and in Plan 8 `lb.websocket`, `lb.affinity`. Control routes have no rows
 (Plan 5's reasoning). The fixture gate, the generated matrix and the old 501 tests change
 with the surface.
@@ -402,7 +408,7 @@ with the surface.
 - **Replay** runs against a real loopback emulator with the handler registered as an
   external worker, so streaming, disconnects and WebSockets go through real sockets. No-
   worker and processing-timeout replay use real dispatch (no ready worker; a blocked
-  upstream) under the manual clock, not scripted stand-ins. Timings are compared as
+  upstream) on a scaled real clock, not scripted stand-ins. Timings are compared as
   milestones and bounded tolerances, not values.
 - Live runs need Brian's go-ahead, create and delete only their own resources, and clean up
   as the existing harness does.
@@ -433,7 +439,7 @@ Verdicts: **probed** (a fixture step shows it), **inferred** (follows from probe
 |---|---|---|---|
 | LB create with `QUEUE_DELAY` | probed | 422 problem+json | `lb_crud: create with QUEUE_DELAY` |
 | `requestUrls` | probed | `{base, health}`; `base` is the endpoint host; `health` = `base` + `HEALTH_CHECK_PATH` (default `/ping`), and follows a PATCH of `env` at once | `lb_crud: create endpoint`, `create endpoint custom health path`, `patch env health path` |
-| LB defaults | probed | `idleTimeout` shown; `timeout` 0; no `env` keys added | `lb_crud: observation lb defaults` |
+| LB defaults | probed | `idleTimeout` shown; `timeout` 0; no `env` keys added; with no `ports` sent, `ports` has one entry per distinct `PORT`/`PORT_HEALTH` (values masked: the emulator's `<port>/http` is **assumed**) | `lb_crud: observation lb defaults`, `create endpoint`; `lb_bad_gateway: create endpoint` |
 | PATCH `scaling` to `QUEUE_DELAY` | probed | 400 problem+json (rule `lb-scaling-request-count`) | `lb_crud: patch scaling to QUEUE_DELAY` |
 | PATCH `type` | probed | 422 problem+json | `lb_crud: patch type` |
 | Ingress auth | probed | `Bearer <key>` and a bare key both accepted; none → 401 problem+json, no worker reached | `lb_requests: echo bearer`, `echo bare key`, `echo no auth` |
@@ -467,6 +473,7 @@ Verdicts: **probed** (a fixture step shows it), **inferred** (follows from probe
 | Processing timeout | probed | 504 `text/html` after about 330 s (5.5 min) with no response headers, regardless of a 30 s endpoint `timeout` (a 60 s request got 200) | `lb_processing_timeout: sleep 60 with endpoint timeout 30 s`, `sleep 400 default timeout` |
 | Timeout after headers | probed | none: a body still arriving at 404 s completed | `lb_processing_timeout: slow body 400` |
 | Registration, health polling, selection, `maxConcurrency`, request log, `pendingLb` | local | as designed above | — |
+| `requestUrls` host vs. path prefix | gap | live gives each LB endpoint its own host; the emulator's `base` is `<origin>/_lb/v1/<id>` ("Addressing"). The fixture replay reads the exact normalized prefix `<base>/_lb/v1/<id>` as `<base>` (`EMULATOR_LB_BASE` in `conformance/compare.py`), and the boolean observation `lb defaults: baseIsEndpointHost` is exempt (`LB_OBSERVATION_EXEMPT` in `tests/conformance/test_fixtures.py`); host-name routing is under "Later" | `lb_crud: create endpoint` |
 | Autoscaling lifecycle, `strict-resume` resuming a scaled-down worker, overload drop, the real payload limit, the no-worker deadline | gap | README | — |
 
 Design changes these verdicts make (Plan 7 builds to them):
@@ -478,9 +485,9 @@ Design changes these verdicts make (Plan 7 builds to them):
 - Ingress: Bearer or bare key; `PATCH`, `OPTIONS` and `HEAD` are rejected with 403 before
   behavior selection; `Authorization` is stripped before forwarding.
 - No 30 MB payload limit at the probed size: the emulator enforces none until the real
-  limit is probed (`lb.payload-limit` stays unsupported).
+  limit is probed (`lb.payload` is supported: 31 MiB probed).
 - No worker: the request waits until a worker is ready or the client disconnects; no
-  2 min answer is emulated (`lb.no-workers` partial, documented).
+  2 min answer is emulated (`lb.no-workers` supported and **assumed**).
 - Processing timeout: 504 at 5.5 min before headers only; endpoint `timeout` is ignored
   for LB requests.
 

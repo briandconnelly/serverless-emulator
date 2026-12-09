@@ -417,7 +417,10 @@ def test_stream_retry_summary_counts_the_read_right_after_retry() -> None:
 
 def test_emulator_target_refuses_lb_scenarios(capsys: pytest.CaptureFixture) -> None:
     assert main(["--target", "emulator", "--scenario", "lb_crud"]) == 2
-    assert "load-balanced scenarios replay from Plan 7" in capsys.readouterr().err
+    assert (
+        "load-balanced scenarios replay offline (tests/conformance/test_fixtures.py)"
+        in capsys.readouterr().err
+    )
 
 
 def test_real_target_needs_lb_image(

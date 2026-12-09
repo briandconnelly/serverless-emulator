@@ -42,12 +42,12 @@ class Rig:
         return self.control.put(f"{V1}/endpoints/{self.endpoint_id}/default-behavior", json=body)
 
 
-def make_rig(spec: Spec, config: EmulatorConfig | None = None) -> Rig:
+def make_rig(spec: Spec, config: EmulatorConfig | None = None, endpoint: dict | None = None) -> Rig:
     config = config or EmulatorConfig(clock="manual")
     state = EmulatorState.create(config, spec)
     api_app = create_api_app(config, state)
     api = TestClient(api_app, headers=AUTH)
-    created = api.post("/v2/serverless", json=ENDPOINT_BODY)
+    created = api.post("/v2/serverless", json=endpoint or ENDPOINT_BODY)
     assert created.status_code == 201, created.text
     control = TestClient(create_control_app(config, state))
     return Rig(state, api, TestClient(api_app, headers=AUTH), control, created.json()["id"])
@@ -196,6 +196,20 @@ def test_retry_behavior_for_specific_job(rig: Rig) -> None:
     }
 
 
+def test_qb_behavior_setters_on_lb_endpoint_are_409(spec: Spec) -> None:
+    rig = make_rig(
+        spec,
+        endpoint={
+            **ENDPOINT_BODY,
+            "type": "LOAD_BALANCER",
+            "scaling": {"type": "REQUEST_COUNT", "requestCount": 2},
+        },
+    )
+    assert_problem(rig.put_default({"output": 1}), 409, "Conflict")
+    response = rig.control.post(f"{V1}/endpoints/{rig.endpoint_id}/behaviors", json=[{"output": 1}])
+    assert_problem(response, 409, "Conflict")
+
+
 def test_behavior_routes_409_without_scripted_behaviors(spec: Spec) -> None:
     class Plain:
         def for_submission(self, endpoint_id: str, body: dict):  # noqa: ANN202
@@ -281,6 +295,7 @@ def test_clock_get_and_advance(rig: Rig) -> None:
         "mode": "manual",
         "nowMs": 0,
         "pendingRunsync": 0,
+        "pendingLb": 0,
     }
     advanced = rig.control.post(f"{V1}/clock/advance", json={"ms": 250})
     assert advanced.status_code == 200
