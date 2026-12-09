@@ -22,7 +22,14 @@ from conformance.handler_behaviors import HandlerBehaviors
 from conformance.normalize import spec_allowlist
 from conformance.run import DEFAULT_EMULATOR_IMAGE, ScenarioResult, run_scenario
 from conformance.scenarios import SCENARIOS
-from conformance.targets import Api, Capture, EmulatorTarget, RequestTarget, Target
+from conformance.targets import (
+    Api,
+    Capture,
+    EmulatorTarget,
+    QueueOnlyTarget,
+    RequestTarget,
+    StreamTarget,
+)
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.clock import ManualClock
 from serverless_emulator.config import EmulatorConfig
@@ -150,7 +157,7 @@ def compare_jobs(expected: dict, actual: dict) -> list[str]:
     return compare(stripped(expected), stripped({**actual, "steps": absorbed}))
 
 
-class ClockedTarget:
+class ClockedTarget(QueueOnlyTarget):
     """An emulator target whose manual clock moves only while a request waits on a job.
 
     Requests that can wait (`/runsync`, `/stream/{id}`, and the OpenAI route, captured or
@@ -181,7 +188,7 @@ class ClockedTarget:
         stop_after_first_event: bool = False,
     ) -> Capture:
         target = self._target
-        if not isinstance(target, Target):
+        if not isinstance(target, StreamTarget):
             raise NotImplementedError("this target does not support stream capture")
         return self._drive(
             path,

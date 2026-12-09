@@ -20,18 +20,29 @@ from typing import Any, Literal
 
 import httpx
 
-from conformance.normalize import JOB_STATUSES, normalize, normalize_path, snapshot
-from conformance.targets import API_KEY, OMIT, Api, Capture, Target
+from conformance.normalize import JOB_STATUSES, header_name, normalize, normalize_path, snapshot
+from conformance.targets import (
+    API_KEY,
+    OMIT,
+    Api,
+    Capture,
+    Target,
+    TransportFailure,
+    WsCapture,
+)
 
 TERMINAL = frozenset({"COMPLETED", "FAILED", "CANCELLED", "TIMED_OUT"})
 LIST_KEYS = ("templates", "endpoints")
 MASKED = "<masked>"
+# Response headers an LB step counts: repeats (`set-cookie`) and the platform's worker id.
+HEADER_COUNTS = ("set-cookie", "x-runpod-worker-id")
 # Upper snake case (`IN_QUEUE`) or lower snake case with an underscore (`not_found`).
 ENUM_LIKE = re.compile(r"^(?:[A-Z][A-Z0-9_]*|[a-z]+(?:_[a-z]+)+)$")
 _SSE_LITERALS = frozenset({"[DONE]"})
 _SSE_FIELDS = frozenset({"event", "id", "retry"})
 DEFAULT_VLLM_IMAGE = "conformance-vllm:dev"
 DEFAULT_VLLM_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
+DEFAULT_LB_HANDLER_IMAGE = "conformance-lb-handler:dev"
 
 
 class CheckpointError(Exception):
@@ -45,12 +56,22 @@ class RawStep:
     label: str
     method: str
     path: str
-    status: int
+    # None when the request never got an HTTP status (`transport` says why).
+    status: int | None
     content_type: str | None
     body: object
     elapsed_ms: int
     request_ms: int | None = None
     capture: Capture | None = None
+    # LB steps: the transport failure kind, response header names (never values), and
+    # counts of headers that may repeat or carry ids.
+    transport: str | None = None
+    header_names: list[str] | None = None
+    header_counts: dict[str, int] | None = None
+    # `body` holds facts the scenario already reduced: exported with `snapshot`, so
+    # booleans and numbers keep their values.
+    facts: bool = False
+    message_ms: list[int] | None = None
 
 
 class Recorder:
@@ -105,7 +126,7 @@ class Recorder:
                 status=response.status_code,
                 content_type=content_type.split(";")[0].strip() if content_type else None,
                 body=body,
-                elapsed_ms=round((self._clock() - self._start) * 1000),
+                elapsed_ms=self._elapsed_ms(),
                 request_ms=request_ms,
             )
         )
@@ -132,11 +153,90 @@ class Recorder:
                 status=capture.status,
                 content_type=capture.content_type,
                 body=body,
-                elapsed_ms=round((self._clock() - self._start) * 1000),
+                elapsed_ms=self._elapsed_ms(),
                 request_ms=capture.elapsed_ms,
                 capture=capture,
             )
         )
+
+    def lb_step(
+        self,
+        label: str,
+        outcome: httpx.Response | TransportFailure,
+        method: str,
+        path: str,
+        *,
+        facts: Mapping[str, object] | None = None,
+    ) -> dict:
+        """Record an LB response or transport failure. Return its JSON object body, or `{}`.
+
+        Header values are never kept: only names (see `header_name`) and the counts of
+        `HEADER_COUNTS`. With `facts`, the step's body is those facts (the scenario's
+        reduction of the raw body, e.g. booleans instead of hashes) instead of the
+        allowlisted raw body.
+        """
+        if isinstance(outcome, TransportFailure):
+            self._check_label(label)
+            self.steps.append(
+                RawStep(
+                    label=label,
+                    method=method,
+                    path=path,
+                    status=None,
+                    content_type=None,
+                    body=None,
+                    elapsed_ms=self._elapsed_ms(),
+                    transport=outcome.kind,
+                )
+            )
+            return {}
+        body = self.step(label, outcome, method, path)
+        raw = self.steps[-1]
+        names = [name.lower() for name, _ in outcome.headers.multi_items()]
+        raw.header_names = sorted({header_name(name) for name in names})
+        raw.header_counts = {name: names.count(name) for name in HEADER_COUNTS}
+        if facts is not None:
+            raw.body = dict(facts)
+            raw.facts = True
+        return body
+
+    def lb_stream_step(
+        self, label: str, capture: Capture | TransportFailure, method: str, path: str
+    ) -> None:
+        """`stream_step` for an LB stream, or the transport failure that prevented one."""
+        if isinstance(capture, TransportFailure):
+            self.lb_step(label, capture, method, path)
+        else:
+            self.stream_step(label, capture, method, path)
+
+    def ws_step(self, label: str, capture: WsCapture, path: str) -> None:
+        """Record a WebSocket session as a summary: types and lengths, never contents."""
+        self._check_label(label)
+        self.steps.append(
+            RawStep(
+                label=label,
+                method="WEBSOCKET",
+                path=path,
+                status=101 if capture.accepted else capture.handshake_status,
+                content_type=None,
+                body={
+                    "accepted": capture.accepted,
+                    "handshakeStatus": capture.handshake_status,
+                    "subprotocolSelected": capture.subprotocol is not None,
+                    "received": [[kind, length] for _, kind, length in capture.received],
+                    "closeCode": capture.close_code,
+                    "closedBy": capture.closed_by,
+                },
+                elapsed_ms=self._elapsed_ms(),
+                request_ms=capture.elapsed_ms,
+                facts=True,
+                message_ms=[ms for ms, _, _ in capture.received],
+                transport=capture.transport,
+            )
+        )
+
+    def _elapsed_ms(self) -> int:
+        return round((self._clock() - self._start) * 1000)
 
     def observe(self, label: str, facts: dict[str, object]) -> None:
         """Record facts the scenario derived (e.g. a returned default, a visibility flag).
@@ -225,17 +325,29 @@ class Recorder:
     def fixture(self, scenario: str, source: str = "public Runpod API") -> dict:
         steps = []
         for raw in self.steps:
+            body = (
+                snapshot(raw.body, self._allowed_keys, self._literals, ids=self.ids)
+                if raw.facts
+                else self._body(raw.body)
+            )
             step: dict[str, Any] = {
                 "label": raw.label,
                 "method": raw.method,
                 "path": normalize_path(raw.path, self.ids),
                 "status": raw.status,
                 "contentType": raw.content_type,
-                "body": self._body(raw.body),
+                "body": body,
                 # Evidence for the probe, not contract: comparisons ignore these.
                 "elapsedMs": raw.elapsed_ms,
             }
+            if raw.transport is not None:
+                step["transport"] = raw.transport
+            if raw.header_names is not None:
+                step["headerNames"] = raw.header_names
+                step["headerCounts"] = raw.header_counts
             timings: dict[str, object] = {}
+            if raw.message_ms is not None:
+                timings["messageMs"] = raw.message_ms
             if raw.request_ms is not None:
                 timings["requestMs"] = raw.request_ms
             if isinstance(raw.body, dict):
@@ -293,6 +405,7 @@ class ScenarioContext:
     clock: Callable[[], float] = time.monotonic
     vllm_image: str = DEFAULT_VLLM_IMAGE
     vllm_model: str = DEFAULT_VLLM_MODEL
+    lb_handler_image: str = DEFAULT_LB_HANDLER_IMAGE
 
     def wait(self, seconds: float) -> None:
         self.sleep(seconds)
@@ -323,7 +436,7 @@ class ScenarioContext:
 @dataclass
 class Scenario:
     name: str
-    surface: Literal["management", "jobs"]
+    surface: Literal["management", "jobs", "lb"]
     run: Callable[[Target, Recorder, ScenarioContext], None]
     live_cost: str
     # Excluded unless the CLI gets --include-slow.

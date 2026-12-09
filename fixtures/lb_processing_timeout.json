@@ -1,0 +1,209 @@
+{
+  "observations": {
+    "processing timeout": {
+      "endedAfterHeadersMs": 400061,
+      "slowBodyCompleted": true,
+      "timeoutPatchStatus": 200
+    }
+  },
+  "observedOn": "2026-12-08",
+  "scenario": "lb_processing_timeout",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 754,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 751
+      }
+    },
+    {
+      "body": {
+        "slept": "<float>"
+      },
+      "contentType": "application/json",
+      "elapsedMs": 105558,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "sleep 60 with endpoint timeout 30 s",
+      "method": "GET",
+      "path": "/sleep?s=60",
+      "status": 200,
+      "timings": {
+        "requestMs": 60170
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 106327,
+      "label": "patch timeout 0",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 769
+      }
+    },
+    {
+      "body": "<non-json>",
+      "contentType": "text/html",
+      "elapsedMs": 436695,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cache-control",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "expires",
+        "referrer-policy",
+        "retry-after",
+        "server",
+        "x-frame-options"
+      ],
+      "label": "sleep 400 default timeout",
+      "method": "GET",
+      "path": "/sleep?s=400",
+      "status": 504,
+      "timings": {
+        "requestMs": 330355
+      }
+    },
+    {
+      "body": "<non-json>",
+      "contentType": "application/json",
+      "cutShort": false,
+      "elapsedMs": 841030,
+      "label": "slow body 400",
+      "method": "GET",
+      "path": "/slow-body?s=400",
+      "status": 200,
+      "timings": {
+        "headersMs": 4264,
+        "lineMs": [
+          4269,
+          404322
+        ],
+        "requestMs": 404325
+      }
+    }
+  ]
+}

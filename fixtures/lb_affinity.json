@@ -1,0 +1,528 @@
+{
+  "observations": {
+    "affinity": {
+      "responseHeaderPresent": true,
+      "workersDiscovered": 2,
+      "workersSeen": 1
+    },
+    "strict to busy worker": {
+      "strictEndedBeforeHold": false,
+      "strictWaitedMs": 18396
+    }
+  },
+  "observedOn": "2026-12-08",
+  "scenario": "lb_affinity",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1005,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 1005
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 64932,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "whoami",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 1167
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 65245,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "whoami 2",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 307
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 65553,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "whoami 3",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 301
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 65919,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "whoami 4",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 361
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 66235,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "whoami 5",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 311
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 66550,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "whoami 6",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 309
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 66778,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "soft to worker 1",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 223
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 66986,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "soft to worker 1 attempt 2",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 203
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 67212,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "soft to worker 1 attempt 3",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 220
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 67558,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "soft to unknown",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 338
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 67869,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "strict to worker 2",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 308
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 71111,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary"
+      ],
+      "label": "strict to unknown",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 404,
+      "timings": {
+        "requestMs": 3237
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 92512,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "strict to busy worker",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 18396
+      }
+    },
+    {
+      "body": {
+        "worker": 1
+      },
+      "contentType": "application/json",
+      "elapsedMs": 92513,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "hold worker 1",
+      "method": "GET",
+      "path": "/sleep?s=20",
+      "status": 200,
+      "timings": {
+        "requestMs": 20485
+      }
+    },
+    {
+      "body": {
+        "worker": 2
+      },
+      "contentType": "application/json",
+      "elapsedMs": 92952,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 1
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary",
+        "x-runpod-worker-id"
+      ],
+      "label": "strict-resume to worker 2",
+      "method": "GET",
+      "path": "/whoami",
+      "status": 200,
+      "timings": {
+        "requestMs": 432
+      }
+    }
+  ]
+}

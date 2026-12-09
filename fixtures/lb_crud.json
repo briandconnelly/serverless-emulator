@@ -1,0 +1,458 @@
+{
+  "observations": {
+    "custom health path": {
+      "healthFollowsEnv": true
+    },
+    "lb defaults": {
+      "baseIsEndpointHost": true,
+      "envKeysAdded": 0,
+      "healthIsBasePlusPing": true,
+      "idleTimeoutShown": true,
+      "timeout": 0
+    },
+    "patched health path": {
+      "healthFollowsPatch": true,
+      "patchStatus": 200
+    }
+  },
+  "observedOn": "2026-12-08",
+  "scenario": "lb_crud",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "detail": "<str>",
+        "errors": [
+          "<str>",
+          "<str>",
+          "<str>"
+        ],
+        "status": "<int>",
+        "title": "Unprocessable Entity"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 249,
+      "label": "create with QUEUE_DELAY",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 422,
+      "timings": {
+        "requestMs": 248
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 946,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 697
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 3
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/healthz"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 1745,
+      "label": "create endpoint custom health path",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 799
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2003,
+      "label": "get endpoint",
+      "method": "GET",
+      "path": "/v2/serverless/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 258
+      }
+    },
+    {
+      "body": {
+        "endpoints": [
+          {
+            "args": "<str>",
+            "cpu": [
+              {
+                "id": "<str>",
+                "memory": "<int>",
+                "vcpuCount": "<int>"
+              }
+            ],
+            "createdAt": "<str>",
+            "dataCenterIds": [],
+            "disk": "<int>",
+            "env": {
+              "_droppedKeys": 3
+            },
+            "flashboot": "OFF",
+            "id": "<id>",
+            "image": "<str>",
+            "mounts": {
+              "external": [],
+              "global": [],
+              "network": []
+            },
+            "name": "<str>",
+            "networkVolumes": [],
+            "ports": [
+              "<str>"
+            ],
+            "requestUrls": {
+              "base": "<base>",
+              "health": "<base>/healthz"
+            },
+            "scaling": {
+              "requestCount": "<int>",
+              "type": "REQUEST_COUNT"
+            },
+            "tags": [],
+            "timeout": "<int>",
+            "type": "LOAD_BALANCER",
+            "userId": "<str>",
+            "version": "<int>",
+            "workers": {
+              "idleTimeout": "<int>",
+              "initTimeout": null,
+              "max": "<int>",
+              "min": "<int>"
+            }
+          },
+          {
+            "args": "<str>",
+            "cpu": [
+              {
+                "id": "<str>",
+                "memory": "<int>",
+                "vcpuCount": "<int>"
+              }
+            ],
+            "createdAt": "<str>",
+            "dataCenterIds": [],
+            "disk": "<int>",
+            "env": {
+              "_droppedKeys": 2
+            },
+            "flashboot": "OFF",
+            "id": "<id>",
+            "image": "<str>",
+            "mounts": {
+              "external": [],
+              "global": [],
+              "network": []
+            },
+            "name": "<str>",
+            "networkVolumes": [],
+            "ports": [
+              "<str>"
+            ],
+            "requestUrls": {
+              "base": "<base>",
+              "health": "<base>/ping"
+            },
+            "scaling": {
+              "requestCount": "<int>",
+              "type": "REQUEST_COUNT"
+            },
+            "tags": [],
+            "timeout": "<int>",
+            "type": "LOAD_BALANCER",
+            "userId": "<str>",
+            "version": "<int>",
+            "workers": {
+              "idleTimeout": "<int>",
+              "initTimeout": null,
+              "max": "<int>",
+              "min": "<int>"
+            }
+          }
+        ],
+        "pagination": {
+          "hasNextPage": "<masked>",
+          "nextCursor": "<masked>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 2445,
+      "label": "list endpoints",
+      "method": "GET",
+      "path": "/v2/serverless",
+      "status": 200,
+      "timings": {
+        "requestMs": 439
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 3
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/healthz"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 3232,
+      "label": "patch env health path",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 200,
+      "timings": {
+        "requestMs": 787
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Bad Request"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 3462,
+      "label": "patch scaling to QUEUE_DELAY",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 400,
+      "timings": {
+        "requestMs": 230
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "errors": [
+          "<str>"
+        ],
+        "status": "<int>",
+        "title": "Unprocessable Entity"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 3567,
+      "label": "patch type",
+      "method": "PATCH",
+      "path": "/v2/serverless/<id>",
+      "status": 422,
+      "timings": {
+        "requestMs": 105
+      }
+    },
+    {
+      "body": null,
+      "contentType": null,
+      "elapsedMs": 4141,
+      "label": "delete endpoint",
+      "method": "DELETE",
+      "path": "/v2/serverless/<id>",
+      "status": 204,
+      "timings": {
+        "requestMs": 573
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Not Found"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 4403,
+      "label": "get endpoint after delete",
+      "method": "GET",
+      "path": "/v2/serverless/<id>",
+      "status": 404,
+      "timings": {
+        "requestMs": 262
+      }
+    }
+  ]
+}

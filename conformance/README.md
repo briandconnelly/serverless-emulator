@@ -71,6 +71,38 @@ Runpod vLLM worker image for a real run. `CONFORMANCE_VLLM_MODEL` defaults to
 run, verify the variable against the [vLLM worker environment variables](https://docs.runpod.io/serverless/vllm/environment-variables)
 and confirm the chosen image serves the configured model name.
 
+### LB handler image
+
+The load-balanced (LB) scenarios use a separate HTTP and WebSocket worker,
+`conformance/lb_handler/` (FastAPI and uvicorn, pinned in its Dockerfile). Its routes
+answer with synthetic data only:
+
+| Route | Answer |
+|---|---|
+| `GET <HEALTH_CHECK_PATH>` | 204 while initializing, then the ping status (200 `{"status": "healthy"}` by default) |
+| `POST /control/ping-status?code=N` | sets the status later health checks answer with |
+| any method `/echo[/...]` | what the worker received: method, raw path and query, query and header names, auth scheme, `x-conformance-probe` values, body length and SHA-256, worker marker |
+| `GET /status/{code}` | that status |
+| `GET /sleep?s=` | 200 after `s` seconds |
+| `GET /slow-body?s=` | headers and a first line at once, the rest after `s` seconds |
+| `GET /sse?n=&interval=` | `n` SSE events `interval` seconds apart, then `[DONE]` |
+| `GET /big?mb=` | `mb` MiB of bytes |
+| `POST /upload` | body length and SHA-256 |
+| `GET /cookies`, `GET /gzip`, `GET /whoami` | two `Set-Cookie` headers; a gzip body; the worker marker |
+| WebSocket `/ws` | echoes messages, selecting subprotocol `conformance.v1`; `?refuse=1` refuses, `?close=N` closes with code N after one echo |
+
+Environment: `PORT` and `PORT_HEALTH` (both default 80; when they differ, the health port
+serves only the health route), `HEALTH_CHECK_PATH` (default `/ping`), `INIT_SECONDS`
+(health answers 204 for that long) and `DATA_PORT_DISABLED=1` (serve only the health
+port).
+
+```sh
+docker build --platform linux/amd64 -t conformance-lb-handler:dev -f conformance/lb_handler/Dockerfile .
+```
+
+The build context is the repo root. Runpod pulls the image, so a live run needs it
+published and anonymously pullable; set its reference in `CONFORMANCE_LB_HANDLER_IMAGE`.
+
 ## Fixtures
 
 ```json
@@ -102,6 +134,15 @@ and confirm the chosen image serves the configured model name.
   as in steps.
 - A status value outside its closed set is masked in the fixture and printed as a `note:`
   on the console, so the closed set can be extended.
+- **Load-balanced steps** record response header names (never values) in `headerNames`,
+  counts of `set-cookie` and `x-runpod-worker-id` in `headerCounts`, and `transport`
+  (`dns`, `connect`, `timeout`, `protocol`) when no HTTP status arrived. A step that
+  checks what the worker received records facts the scenario reduced the handler's echo
+  to (booleans for path, query, header and body-hash matches, added header names, a
+  worker ordinal) instead of the echo itself; these keep their values, as observations
+  do. WebSocket steps record whether the handshake was accepted, its status, whether a
+  subprotocol was selected, the type and length of each message, and the close code and
+  side; `timings.messageMs` holds message arrival times.
 
 ## Checkpoints
 
@@ -209,6 +250,41 @@ or the comparison was unavailable. The OpenAI probes bracket each captured reque
 `/health` reads and record deltas for counters present in both responses. The disconnect
 trial also samples health one and five seconds later.
 
+### Load-balanced scenarios
+
+The LB scenarios create `type: LOAD_BALANCER` CPU endpoints (`cpu3c`, 2 vCPU,
+`REQUEST_COUNT` scaling, `PORT` and `PORT_HEALTH` 8000) running
+`CONFORMANCE_LB_HANDLER_IMAGE`, and send requests to the endpoint's own host
+(`https://<id>.api.runpod.ai`). They run only when named with `--scenario`, only against
+`--target real` until the emulator gains LB endpoints, and the slow ones only with
+`--include-slow`:
+
+```sh
+RUNPOD_API_KEY=... CONFORMANCE_LB_HANDLER_IMAGE=ghcr.io/... \
+  uv run python -m conformance.run --target real --scenario lb_crud --scenario lb_requests
+```
+
+Scenarios that need a worker first poll `GET /whoami` (unrecorded) until it answers 200,
+for up to 15 minutes. Worker markers and `X-Runpod-Worker-Id` values stay in memory:
+fixtures hold worker ordinals and header names only.
+
+| Scenario | `live_cost` | Settles |
+|---|---|---|
+| `lb_crud` | free: workers.max 0, ~5 s wall clock | LB create and update rules, `requestUrls`, health URL from `HEALTH_CHECK_PATH`, LB defaults |
+| `lb_requests` | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker | ingress auth forms, methods, raw path, repeated query and headers, status passthrough, response headers |
+| `lb_health_url` | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker | whether `requestUrls.health` reaches the worker or the platform |
+| `lb_kind_mismatch` | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker | queue routes on an LB endpoint; the LB host of a queue endpoint |
+| `lb_paused` | free: workers.max 0, up to 30 s wall clock | what an LB endpoint with `workers.max` 0 answers |
+| `lb_cold_start` | LB cold start + 1 min health polling | first-request latency; routing after the worker's health turns 503 |
+| `lb_bad_gateway` | 1 CPU worker, 3 requests up to 150 s each | the answer when health passes but the data port is dead |
+| `lb_stream` | LB cold start + 30 s streaming on 1 CPU worker | whether SSE and slow bodies are streamed or buffered |
+| `lb_payload` | LB cold start + 151 MiB across 5 requests | request (known length, chunked) and response size limits |
+| `lb_websocket` | LB cold start + 90 s idle on 1 CPU worker | upgrade, echo, subprotocol, refusal, close codes, idle survival |
+| `lb_affinity` | 2 CPU workers + a 20 s busy-worker trial | soft and strict `X-Runpod-Worker-Id` routing, strict to a busy worker |
+| `lb_no_workers` (slow) | 1 CPU worker that never turns healthy, up to 200 s wall clock | status, body and wait when no worker is ready |
+| `lb_processing_timeout` (slow) | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker + up to ~16 min of held requests | endpoint `timeout` vs the documented 5.5 min limit; a body still sending |
+| `lb_affinity_timeout` (slow) | LB cold start (up to ~15 min wall clock, usually 1-3) + ~1 min CPU worker + a 400 s busy-worker hold | how long strict affinity waits for a busy worker, and its answer |
+
 ## Management registry coverage
 
 Steps that exercise each supported `management.*` registry row, as
@@ -282,7 +358,8 @@ well under a second:
   body on both sides: live status and health bodies carry keys the design does not name,
   and the emulator does not invent them.
 
-Every fixture scenario replays. The exemptions are in `tests/conformance/test_fixtures.py`
+Every fixture scenario replays, except the load-balanced ones, which replay once the
+emulator has LB endpoints (Plan 7). The exemptions are in `tests/conformance/test_fixtures.py`
 (`test_exemptions_are_live` checks each still names a fixture step); a new one needs Brian's
 approval. `JOB_STEP_EXEMPT` removes these steps from both sides, each a known gap in
 docs/design.md:

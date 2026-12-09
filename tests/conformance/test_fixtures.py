@@ -19,8 +19,7 @@ from fastapi.testclient import TestClient
 
 from conformance.compare import ClockedTarget, compare, compare_jobs, replay, replay_jobs
 from conformance.handler_behaviors import HandlerBehaviors
-from conformance.run import FIXTURES_DIR
-from conformance.scenarios import SCENARIOS
+from conformance.run import ALL_SCENARIOS, FIXTURES_DIR
 from conformance.targets import EmulatorTarget
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
@@ -38,13 +37,15 @@ def _load(path: Path) -> dict:
 ALL_FIXTURES = {
     fixture["scenario"]: fixture for fixture in map(_load, sorted(FIXTURES_DIR.glob("*.json")))
 }
+# Load-balanced fixtures ("lb" surface) are not replayed until the emulator has LB
+# endpoints (Plan 7).
 MANAGEMENT_FIXTURES = {
     name: fixture
     for name, fixture in ALL_FIXTURES.items()
-    if SCENARIOS[name].surface == "management"
+    if ALL_SCENARIOS[name].surface == "management"
 }
 JOB_FIXTURES = {
-    name: fixture for name, fixture in ALL_FIXTURES.items() if SCENARIOS[name].surface == "jobs"
+    name: fixture for name, fixture in ALL_FIXTURES.items() if ALL_SCENARIOS[name].surface == "jobs"
 }
 
 # Job steps removed from both sides before comparing, each a known gap in docs/design.md.

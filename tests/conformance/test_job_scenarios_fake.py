@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from conformance.normalize import redact_check, spec_allowlist
 from conformance.run import ScenarioResult, _select, main, run_scenario
 from conformance.scenarios import SCENARIOS
-from conformance.targets import API_KEY, OMIT, Api, Capture, EmulatorTarget
+from conformance.targets import API_KEY, OMIT, Api, Capture, EmulatorTarget, QueueOnlyTarget
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.spec import Spec
@@ -41,7 +41,7 @@ class _Job:
         return [{"i": i, "marker": self.job_input["marker"]} for i in range(self.produced)]
 
 
-class ScriptedJobs:
+class ScriptedJobs(QueueOnlyTarget):
     """Each status poll advances a job: IN_QUEUE, IN_PROGRESS, then its outcome."""
 
     name = "scripted"

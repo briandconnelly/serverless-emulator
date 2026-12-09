@@ -1,0 +1,230 @@
+{
+  "observations": {},
+  "observedOn": "2026-12-08",
+  "scenario": "lb_kind_mismatch",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 2
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 765,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 764
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Bad Request"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 36434,
+      "label": "run on lb endpoint",
+      "method": "POST",
+      "path": "/v2/<id>/run",
+      "status": 400,
+      "timings": {
+        "requestMs": 171
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Bad Request"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 36544,
+      "label": "runsync on lb endpoint",
+      "method": "POST",
+      "path": "/v2/<id>/runsync",
+      "status": 400,
+      "timings": {
+        "requestMs": 109
+      }
+    },
+    {
+      "body": {
+        "jobs": {
+          "completed": "<int>",
+          "failed": "<int>",
+          "inProgress": "<int>",
+          "inQueue": "<int>",
+          "retried": "<int>"
+        },
+        "workers": {
+          "_droppedKeys": 4,
+          "idle": "<int>",
+          "running": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 36654,
+      "label": "health on lb endpoint",
+      "method": "GET",
+      "path": "/v2/<id>/health",
+      "status": 200,
+      "timings": {
+        "requestMs": 110
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Bad Request"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 36742,
+      "label": "openai models on lb endpoint",
+      "method": "GET",
+      "path": "/v2/<id>/openai/v1/models",
+      "status": 400,
+      "timings": {
+        "requestMs": 88
+      }
+    },
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "requestUrls": {
+          "cancel": "<base>/v2/<id>/cancel/{job_id}",
+          "health": "<base>/v2/<id>/health",
+          "purgeQueue": "<base>/v2/<id>/purge-queue",
+          "retry": "<base>/v2/<id>/retry/{job_id}",
+          "run": "<base>/v2/<id>/run",
+          "runSync": "<base>/v2/<id>/runsync",
+          "status": "<base>/v2/<id>/status/{job_id}",
+          "stream": "<base>/v2/<id>/stream/{job_id}"
+        },
+        "scaling": {
+          "queueDelay": "<int>",
+          "type": "QUEUE_DELAY"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "QUEUE",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 37666,
+      "label": "create queue endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 924
+      }
+    },
+    {
+      "body": {
+        "detail": "<str>",
+        "status": "<int>",
+        "title": "Bad Request"
+      },
+      "contentType": "application/problem+json",
+      "elapsedMs": 38201,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cf-cache-status",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "server",
+        "strict-transport-security",
+        "vary"
+      ],
+      "label": "lb host of queue endpoint",
+      "method": "GET",
+      "path": "/ping",
+      "status": 400,
+      "timings": {
+        "requestMs": 530
+      }
+    }
+  ]
+}

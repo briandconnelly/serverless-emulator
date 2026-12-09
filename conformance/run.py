@@ -5,7 +5,9 @@
     uv run python -m conformance.run --promote NAME ... [--raw-dir DIR]
 
 `--target real` reads `RUNPOD_API_KEY` and the selected worker images from the
-environment (`CONFORMANCE_HANDLER_IMAGE` or `CONFORMANCE_VLLM_IMAGE`). Fixtures go to
+environment (`CONFORMANCE_HANDLER_IMAGE`, `CONFORMANCE_VLLM_IMAGE` or, for load-balanced
+scenarios, `CONFORMANCE_LB_HANDLER_IMAGE`). Load-balanced scenarios run only when named
+with `--scenario`, and only against `--target real`. Fixtures go to
 `--raw-dir` (outside the checkout). `--promote` writes fixtures to `fixtures/`.
 """
 
@@ -21,8 +23,10 @@ from pathlib import Path
 
 import httpx
 
+from conformance.lb_scenarios import LB_SCENARIOS
 from conformance.normalize import RedactionError, redact_check, spec_allowlist
 from conformance.scenarios import (
+    DEFAULT_LB_HANDLER_IMAGE,
     DEFAULT_VLLM_IMAGE,
     DEFAULT_VLLM_MODEL,
     SCENARIOS,
@@ -37,6 +41,8 @@ from serverless_emulator.spec import SpecError, load_spec
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES_DIR = REPO / "fixtures"
+# Load-balanced scenarios run only when named: they need their own handler image.
+ALL_SCENARIOS: dict[str, Scenario] = {**SCENARIOS, **LB_SCENARIOS}
 DEFAULT_RAW_DIR = Path.home() / ".cache" / "serverless-emulator" / "conformance-raw"
 DEFAULT_EMULATOR_URL = "http://localhost:8000"
 # Any image works against the emulator; this is the local tag the README builds.
@@ -164,6 +170,7 @@ def run_scenario(
     clock: Callable[[], float] = time.monotonic,
     vllm_image: str = DEFAULT_VLLM_IMAGE,
     vllm_model: str = DEFAULT_VLLM_MODEL,
+    lb_handler_image: str = DEFAULT_LB_HANDLER_IMAGE,
 ) -> ScenarioResult:
     """Run one scenario, always cleaning up; build and check its fixture if it passed.
 
@@ -177,6 +184,7 @@ def run_scenario(
         clock=clock,
         vllm_image=vllm_image,
         vllm_model=vllm_model,
+        lb_handler_image=lb_handler_image,
     )
     result = ScenarioResult(scenario.name)
     try:
@@ -221,7 +229,7 @@ def write_fixture(directory: Path, fixture: dict) -> Path:
 def promote(names: Sequence[str], raw_dir: Path) -> int:
     for name in names:
         # Only scenario names, so NAME can never be a path.
-        if name not in SCENARIOS:
+        if name not in ALL_SCENARIOS:
             print(f"error: {name!r} is not a scenario", file=sys.stderr)
             return 2
         source = raw_dir / f"{name}.json"
@@ -249,7 +257,7 @@ def _parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--target", choices=("real", "emulator"))
     mode.add_argument("--promote", nargs="+", metavar="NAME")
-    parser.add_argument("--scenario", action="append", choices=sorted(SCENARIOS), default=[])
+    parser.add_argument("--scenario", action="append", choices=sorted(ALL_SCENARIOS), default=[])
     parser.add_argument("--include-slow", action="store_true")
     parser.add_argument("--include-gpu", action="store_true")
     parser.add_argument("--raw-dir", type=Path, default=DEFAULT_RAW_DIR)
@@ -258,7 +266,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _select(names: Sequence[str], include_slow: bool, include_gpu: bool) -> list[Scenario] | str:
-    chosen = [SCENARIOS[n] for n in names] if names else list(SCENARIOS.values())
+    chosen = [ALL_SCENARIOS[n] for n in names] if names else list(SCENARIOS.values())
     slow = [s.name for s in chosen if s.slow]
     if slow and not include_slow:
         if names:
@@ -285,6 +293,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if isinstance(selected, str):
         print(f"error: {selected}", file=sys.stderr)
         return 2
+    lb_selected = any(s.surface == "lb" for s in selected)
+    if args.target == "emulator" and lb_selected:
+        print("error: load-balanced scenarios replay from Plan 7", file=sys.stderr)
+        return 2
+    lb_handler_image = os.environ.get("CONFORMANCE_LB_HANDLER_IMAGE")
+    if args.target == "real" and lb_selected and not lb_handler_image:
+        print(
+            "error: --target real with load-balanced scenarios needs CONFORMANCE_LB_HANDLER_IMAGE",
+            file=sys.stderr,
+        )
+        return 2
     vllm_image = os.environ.get("CONFORMANCE_VLLM_IMAGE")
     if args.target == "real" and any(s.gpu for s in selected) and not vllm_image:
         print("error: --target real with openai_vllm needs CONFORMANCE_VLLM_IMAGE", file=sys.stderr)
@@ -301,7 +320,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.target == "real":
         api_key = os.environ.get("RUNPOD_API_KEY")
         handler_image = os.environ.get("CONFORMANCE_HANDLER_IMAGE")
-        needs_handler = any(not scenario.gpu for scenario in selected)
+        needs_handler = any(not s.gpu and s.surface != "lb" for s in selected)
         if needs_handler and (not api_key or not handler_image):
             print(
                 "error: --target real needs RUNPOD_API_KEY and CONFORMANCE_HANDLER_IMAGE",
@@ -332,6 +351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 source=source,
                 vllm_image=vllm_image or DEFAULT_VLLM_IMAGE,
                 vllm_model=vllm_model,
+                lb_handler_image=lb_handler_image or DEFAULT_LB_HANDLER_IMAGE,
             )
             leftovers += result.cleanup_failures
             passed = sum(ok for _, ok in result.checkpoints)

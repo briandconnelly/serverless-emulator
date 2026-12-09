@@ -1,0 +1,155 @@
+{
+  "observations": {},
+  "observedOn": "2026-12-08",
+  "scenario": "lb_bad_gateway",
+  "source": "public Runpod API",
+  "steps": [
+    {
+      "body": {
+        "args": "<str>",
+        "cpu": [
+          {
+            "id": "<str>",
+            "memory": "<int>",
+            "vcpuCount": "<int>"
+          }
+        ],
+        "createdAt": "<str>",
+        "dataCenterIds": [],
+        "disk": "<int>",
+        "env": {
+          "_droppedKeys": 3
+        },
+        "flashboot": "OFF",
+        "id": "<id>",
+        "image": "<str>",
+        "mounts": {
+          "external": [],
+          "global": [],
+          "network": []
+        },
+        "name": "<str>",
+        "networkVolumes": [],
+        "ports": [
+          "<str>",
+          "<str>"
+        ],
+        "requestUrls": {
+          "base": "<base>",
+          "health": "<base>/ping"
+        },
+        "scaling": {
+          "requestCount": "<int>",
+          "type": "REQUEST_COUNT"
+        },
+        "tags": [],
+        "timeout": "<int>",
+        "type": "LOAD_BALANCER",
+        "userId": "<str>",
+        "version": "<int>",
+        "workers": {
+          "idleTimeout": "<int>",
+          "initTimeout": null,
+          "max": "<int>",
+          "min": "<int>"
+        }
+      },
+      "contentType": "application/json",
+      "elapsedMs": 768,
+      "label": "create endpoint",
+      "method": "POST",
+      "path": "/v2/serverless",
+      "status": 201,
+      "timings": {
+        "requestMs": 768
+      }
+    },
+    {
+      "body": "<non-json>",
+      "contentType": "text/html",
+      "elapsedMs": 37709,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cache-control",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "expires",
+        "referrer-policy",
+        "retry-after",
+        "server",
+        "x-frame-options"
+      ],
+      "label": "echo with dead data port",
+      "method": "GET",
+      "path": "/echo",
+      "status": 502,
+      "timings": {
+        "requestMs": 36932
+      }
+    },
+    {
+      "body": "<non-json>",
+      "contentType": "text/html",
+      "elapsedMs": 52325,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cache-control",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "expires",
+        "referrer-policy",
+        "retry-after",
+        "server",
+        "x-frame-options"
+      ],
+      "label": "echo with dead data port 2",
+      "method": "GET",
+      "path": "/echo",
+      "status": 502,
+      "timings": {
+        "requestMs": 4596
+      }
+    },
+    {
+      "body": "<non-json>",
+      "contentType": "text/html",
+      "elapsedMs": 71549,
+      "headerCounts": {
+        "set-cookie": 0,
+        "x-runpod-worker-id": 0
+      },
+      "headerNames": [
+        "cache-control",
+        "cf-ray",
+        "connection",
+        "content-length",
+        "content-type",
+        "date",
+        "expires",
+        "referrer-policy",
+        "retry-after",
+        "server",
+        "x-frame-options"
+      ],
+      "label": "echo with dead data port 3",
+      "method": "GET",
+      "path": "/echo",
+      "status": 502,
+      "timings": {
+        "requestMs": 9207
+      }
+    }
+  ]
+}
