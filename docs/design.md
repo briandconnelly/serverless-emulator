@@ -886,6 +886,12 @@ an external behavior sets `executionMs`, `outcome`, `output`, `error`, `stream` 
   and timestamps. `workerId` identifies the worker that took the current external attempt,
   including after it ends, and is `null` otherwise. Sensitive fields (`s3Config`
   credentials, auth headers) are redacted.
+- `GET /_emulator/v1/endpoints/{id}/workers` lists the workers that have polled a
+  queue-based endpoint for jobs (`job-take` or `job-take-batch`), each
+  `{"workerId", "firstPollAt"}` (emulator clock ms), in first-poll order. A `job-stop`
+  poll alone does not list a worker. It means a worker began polling, not that its handler
+  is warm or that it is still alive. Reset and endpoint deletion clear it; an unknown
+  endpoint is 404 and a load-balanced one 409. `deploy_endpoint` uses it for readiness.
 - **Clock:** `EMULATOR_CLOCK=manual` makes time advance only via
   `POST /_emulator/v1/clock/advance {"ms": N}`, which runs all transitions due in order
   and returns when they've settled. `GET /_emulator/v1/clock`. Real time is the default
@@ -910,7 +916,27 @@ fresh endpoint per test; `reset` only at teardown.
   SDK worker at the worker routes (Plan 5);
 - a control client: `set_default_behavior`, `queue_behaviors`, `set_retry_behavior`,
   `advance(ms)`, `jobs(endpoint_id)`, `reset`;
-- readiness wait on `GET /_emulator/v1/health`.
+- readiness wait on `GET /_emulator/v1/health`;
+- `.network` and `.internal_api_origin`: the emulator joins the caller's Docker network or
+  one it creates (and removes on `stop()`), under the alias `serverless-emulator` unless
+  the caller sets one, so containers on that network reach the API at
+  `internal_api_origin`;
+- `.deploy_endpoint(body, *, volumes=(), gpu=False, wait=True, ready_timeout=300.0) ->
+  Deployment` (Plan 9): creates the endpoint through the management API, then starts
+  `workers.max` worker containers on `.network` from the **created endpoint's** `image`,
+  `env`, `entrypoint` and `cmd` (a template's included), with platform variables
+  (`RUNPOD_POD_ID`, `RUNPOD_ENDPOINT_ID`, the `worker_env()` set on a queue-based endpoint,
+  `PORT`/`PORT_HEALTH` defaulting to 80 on a load-balanced one) winning over the
+  endpoint's `env`. A queue-based endpoint's default behavior becomes
+  `{"worker": "external"}`; a load-balanced endpoint's workers are registered by their
+  network alias before they start. Worker ids are `<endpoint id>-w<n>` and name the
+  alias, `RUNPOD_POD_ID`, the registration and the container labels. Readiness is the
+  worker roster (queue-based) or a `ready` health check (load-balanced); `wait=False`
+  returns before it, so requests see the cold start. A failure at any step removes the
+  containers and the endpoint, then re-raises. The fleet is fixed at deploy time; no
+  autoscaling is emulated. `Deployment` has `id`, `type`, `endpoint`, `url`,
+  `worker_ids`, `wait_ready()`, `logs(worker_id)` and an idempotent `delete()`;
+  `.stop()` deletes live deployments first.
 
 Example suite: a sample app creates a template and endpoint via the SDK, submits jobs,
 and tests fail-then-succeed retry, a timeout, a cancel during `IN_PROGRESS`, and a

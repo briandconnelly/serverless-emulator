@@ -458,6 +458,13 @@ with the surface.
   network (registered by alias), a no-worker case under the manual clock, an SSE case and
   a WebSocket case. The client README documents the URL construction, shared-origin
   limits and the token.
+- `deploy_endpoint` (Plan 9, see `design.md` "Testcontainers module (Python)") starts a
+  load-balanced fleet from the endpoint's image and registers each worker by its network
+  alias, at `http://<worker id>:<PORT>`, with a health URL of `/ping` on `PORT_HEALTH`
+  when that port differs from `PORT`. Under the manual
+  clock there is no background health polling, so with `wait=False` a request sent during
+  the cold start waits until `Deployment.wait_ready()`, whose checks make the worker
+  ready. The LB example now deploys its worker this way.
 
 ## Probed rules: load-balanced endpoints
 
