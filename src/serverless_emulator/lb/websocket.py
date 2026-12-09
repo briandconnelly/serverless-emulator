@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from starlette.responses import Response
 from starlette.types import Message, Receive, Scope, Send
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidURI
 
 from serverless_emulator.lb.affinity import WORKER_ID_HEADER
 from serverless_emulator.lb.dispatch import (
@@ -242,8 +242,10 @@ async def relay_websocket(
             response = _refusal_response(exc, worker.worker_id)
             status, length = await deny(scope, send, response)
             return status, length, "completed"
-        except (OSError, InvalidHandshake):
-            # Assumed for WebSockets: the HTTP relay's probed bad gateway.
+        except (OSError, InvalidHandshake, InvalidURI):
+            # Assumed for WebSockets: the HTTP relay's probed bad gateway. `InvalidURI`
+            # (e.g. a `#` uvicorn kept in the target) is caught here so its message, which
+            # carries the query, never reaches a traceback in the server log.
             status, length = await deny(scope, send, html_error(502, "Bad Gateway"))
             return status, length, "bad_gateway"
         try:

@@ -397,3 +397,24 @@ def test_ws_query_values_not_logged(lb_ws: Lb, caplog: pytest.LogCaptureFixture)
     assert any(f"/_lb/v1/{lb_ws.endpoint_id}/ws" in line for line in websocket_lines), messages
     assert any(f"/_lb/v1/{lb_ws.endpoint_id}/refuse" in line for line in websocket_lines)
     assert not [message for message in messages if "SYNTHETIC-SECRET" in message]
+
+
+def test_ws_fragment_in_target_is_502_and_not_logged(
+    lb_ws: Lb, caplog: pytest.LogCaptureFixture
+) -> None:
+    # uvicorn keeps a `#` in the request target, which makes the upstream URI invalid.
+    logger = logging.getLogger("uvicorn.error")
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    logger.addHandler(caplog.handler)
+    try:
+        with _raw_upgrade(lb_ws, "/ws?token=SYNTHETIC-SECRET#frag") as sock:
+            head = _read_head(sock)
+        [entry] = _entries(lb_ws, 1)
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert head.split(b"\r\n")[0].endswith(b" 502 Bad Gateway"), head
+    assert (entry.status, entry.outcome) == (502, "bad_gateway")
+    formatter = logging.Formatter()
+    logged = [formatter.format(record) for record in caplog.records]
+    assert not [line for line in logged if "SYNTHETIC-SECRET" in line], logged
+    _assert_nothing_leaked(lb_ws)
