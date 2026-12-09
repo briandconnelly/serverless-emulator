@@ -80,6 +80,10 @@ class RunpodServerlessEmulator(DockerContainer):
     def jobs_url(self) -> str:
         return f"{self.management_url}/v2"
 
+    def lb_url(self, endpoint_id: str) -> str:
+        """The base URL of a load-balanced endpoint (the emulator's `requestUrls.base`)."""
+        return f"{self.management_url}/_lb/v1/{endpoint_id}"
+
     @property
     def control_url(self) -> str:
         return f"http://{self.get_container_host_ip()}:{self.get_exposed_port(CONTROL_PORT)}"
