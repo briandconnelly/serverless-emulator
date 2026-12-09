@@ -1,5 +1,4 @@
 import asyncio
-import logging
 import signal
 import socket
 import sys
@@ -11,7 +10,7 @@ import uvicorn
 from serverless_emulator.app import EmulatorState, create_api_app, create_control_app
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.lb.health import HealthPoller
-from serverless_emulator.lb.log import LbAccessFilter
+from serverless_emulator.lb.log import install_lb_log_filters
 from serverless_emulator.spec import Spec, SpecError, load_spec
 
 API_PORT = 8000
@@ -53,9 +52,7 @@ class Emulator:
         api_port: int = API_PORT,
         control_port: int = CONTROL_PORT,
     ) -> None:
-        access_logger = logging.getLogger("uvicorn.access")
-        if not any(isinstance(item, LbAccessFilter) for item in access_logger.filters):
-            access_logger.addFilter(LbAccessFilter())
+        install_lb_log_filters()
         self.state = EmulatorState.create(config, spec)
         self.health_poller = HealthPoller(self.state.lb, self.state.lb_timings)
         self.api_server = EmulatorServer(

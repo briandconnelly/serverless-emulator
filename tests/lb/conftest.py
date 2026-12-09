@@ -7,7 +7,8 @@ import gzip
 import hashlib
 import socket
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterator, Sequence
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -17,11 +18,17 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Request as WsRequest
+from websockets.http11 import Response as WsResponse
+from websockets.typing import Subprotocol
 
 from serverless_emulator.app import EmulatorState, create_api_app
 from serverless_emulator.clock import ManualClock, RealClock
 from serverless_emulator.config import EmulatorConfig
 from serverless_emulator.lb.health import LbTimings
+from serverless_emulator.lb.log import install_lb_log_filters
 from serverless_emulator.spec import Spec
 from tests.jobs.test_routes import AUTH, LB_ENDPOINT_BODY, Background, wait_until
 
@@ -54,26 +61,71 @@ class Upstream:
 
 
 @dataclasses.dataclass
+class WsConnection:
+    """One connection a WebSocket upstream saw, from its opening handshake on."""
+
+    target: str  # the request target: path and query
+    headers: list[tuple[str, str]]
+    closed: threading.Event
+    close_code: int | None = None  # set before `closed`
+
+    @property
+    def path(self) -> str:
+        return self.target.partition("?")[0]
+
+
+@dataclasses.dataclass
+class WsUpstream:
+    base_url: str
+    connections: list[WsConnection]
+    # `/gate` handshakes wait for `gate`; `gate_reached` is set when one starts waiting.
+    gate: threading.Event
+    gate_reached: threading.Event
+    # Handshakes the `/redirect` target received; a relay that follows no redirect leaves 0.
+    redirect_hits: list[str]
+
+    def only_connection(self, timeout_s: float = 5.0) -> WsConnection:
+        wait_until(lambda: len(self.connections) == 1, timeout_s)
+        return self.connections[0]
+
+
+@dataclasses.dataclass
 class Lb:
     base_url: str
     endpoint_id: str
     request_base: str
     state: EmulatorState
     running: RunningServer
-    upstream: Upstream | None
+    upstream: Upstream | WsUpstream | None
 
     @property
     def worker(self) -> Upstream:
-        """The upstream server registered as `worker-1`; absent on `lb_manual`."""
-        assert self.upstream is not None
+        """The HTTP upstream registered as `worker-1`; absent on `lb_manual`."""
+        assert isinstance(self.upstream, Upstream)
+        return self.upstream
+
+    @property
+    def ws_worker(self) -> WsUpstream:
+        """The WebSocket upstream registered as `worker-1` on `lb_ws`."""
+        assert isinstance(self.upstream, WsUpstream)
         return self.upstream
 
     def url(self, suffix: str = "") -> str:
         return f"{self.request_base}{suffix}"
 
-    def register(self, url: str | None = None, worker_id: str = "worker-1") -> None:
-        url = self.worker.base_url if url is None else url
-        worker = self.state.lb.register(self.endpoint_id, worker_id, url, None, None)
+    def ws_url(self, suffix: str = "") -> str:
+        return self.url(suffix).replace("http://", "ws://", 1)
+
+    def register(
+        self,
+        url: str | None = None,
+        worker_id: str = "worker-1",
+        max_concurrency: int | None = None,
+    ) -> None:
+        if url is None:
+            assert self.upstream is not None
+            url = self.upstream.base_url
+        worker = self.state.lb.register(self.endpoint_id, worker_id, url, None, max_concurrency)
         self.state.lb.apply_health(self.endpoint_id, worker_id, worker.generation, 200)
 
     def in_flight(self, worker_id: str = "worker-1") -> int:
@@ -219,6 +271,119 @@ def _running_upstream(name: str) -> Generator[Upstream]:
         running.stop()
 
 
+def _select_subprotocol(
+    connection: ServerConnection, offered: Sequence[Subprotocol]
+) -> Subprotocol | None:
+    return Subprotocol("conformance.v1") if "conformance.v1" in offered else None
+
+
+@contextlib.contextmanager
+def _running_ws_upstream() -> Generator[WsUpstream]:
+    """A loopback `websockets` server on its own thread (tests need its transport).
+
+    Paths: `/ws` echoes; `/refuse` answers 403; `/deny-teapot` 418 with body `no` and two
+    `x-a` headers; `/redirect` 302 to a second listener; `/close?code=N`, `/empty-close`
+    and `/abort` end the connection that way after one echo; `/gate` is `/ws` once
+    `gate` is set; `/plain` answers a plain HTTP 200.
+    """
+    connections: list[WsConnection] = []
+    gate = threading.Event()
+    gate_reached = threading.Event()
+    redirect_hits: list[str] = []
+    started = threading.Event()
+    address: dict[str, str] = {}
+    stop: list[Callable[[], object]] = []
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        stopped = loop.create_future()
+        watchers: set[asyncio.Task[None]] = set()
+
+        async def watch(connection: ServerConnection, record: WsConnection) -> None:
+            await connection.wait_closed()
+            record.close_code = connection.close_code
+            record.closed.set()
+
+        def record_redirect(connection: ServerConnection, request: WsRequest) -> None:
+            redirect_hits.append(request.path)
+
+        async def ignore(connection: ServerConnection) -> None:
+            await connection.wait_closed()
+
+        async def process_request(
+            connection: ServerConnection, request: WsRequest
+        ) -> WsResponse | None:
+            headers = list(request.headers.raw_items())
+            record = WsConnection(request.path, headers, threading.Event())
+            path = record.path
+            connections.append(record)
+            task = asyncio.create_task(watch(connection, record))
+            watchers.add(task)
+            task.add_done_callback(watchers.discard)
+            if path == "/refuse":
+                return connection.respond(403, "refused\n")
+            if path == "/deny-teapot":
+                response = connection.respond(418, "no")
+                response.headers["x-a"] = "1"
+                response.headers["x-a"] = "2"  # websockets `Headers` appends repeats
+                return response
+            if path == "/redirect":
+                response = connection.respond(302, "")
+                response.headers["Location"] = f"{address['redirect']}/ws"
+                return response
+            if path == "/plain":
+                return connection.respond(200, "plain")
+            if path == "/gate":
+                gate_reached.set()
+                assert await asyncio.to_thread(gate.wait, 30)
+            return None
+
+        async def handler(connection: ServerConnection) -> None:
+            assert connection.request is not None
+            path, _, query = connection.request.path.partition("?")
+            try:
+                if path in ("/ws", "/gate"):
+                    async for message in connection:
+                        await connection.send(message)
+                    return
+                await connection.send(await connection.recv())
+                if path == "/close":
+                    await connection.close(int(parse_qs(query)["code"][0]))
+                elif path == "/empty-close":
+                    # websockets 17 refuses `close(1005)`; no code sends an empty close frame.
+                    await connection.close(None)  # ty: ignore[invalid-argument-type]  # runtime accepts None
+                elif path == "/abort":
+                    connection.transport.abort()
+            except ConnectionClosed:
+                pass
+
+        async with (
+            serve(
+                handler,
+                "127.0.0.1",
+                0,
+                process_request=process_request,
+                select_subprotocol=_select_subprotocol,
+            ) as server,
+            serve(ignore, "127.0.0.1", 0, process_request=record_redirect) as target,
+        ):
+            address["base"] = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            address["redirect"] = f"ws://127.0.0.1:{target.sockets[0].getsockname()[1]}"
+            stop.append(lambda: loop.call_soon_threadsafe(stopped.set_result, None))
+            started.set()
+            await stopped
+
+    background = Background(lambda: asyncio.run(main()))
+    assert started.wait(5)
+    value = WsUpstream(address["base"], connections, gate, gate_reached, redirect_hits)
+    try:
+        yield value
+    finally:
+        gate.set()
+        stop[0]()
+        background.join()
+
+
 @pytest.fixture
 def upstream() -> Iterator[Upstream]:
     with _running_upstream("upstream-1") as value:
@@ -228,17 +393,19 @@ def upstream() -> Iterator[Upstream]:
 @contextlib.contextmanager
 def _running_lb(
     spec: Spec,
-    upstream: Upstream | None,
+    upstream: Upstream | WsUpstream | None,
     *,
     config: EmulatorConfig | None = None,
     timings: LbTimings | None = None,
     manual: bool = False,
     workers_max: int = 1,
+    max_concurrency: int | None = None,
 ) -> Generator[Lb]:
     """A served emulator with one LB endpoint; with `upstream`, one ready worker for it.
 
     On exit the platform and scheduler shut down first, so no request holds the drain.
     """
+    install_lb_log_filters()
     state = EmulatorState(
         spec=spec,
         clock=ManualClock() if manual else RealClock(),
@@ -262,7 +429,7 @@ def _running_lb(
             upstream,
         )
         if upstream is not None:
-            value.register()
+            value.register(max_concurrency=max_concurrency)
         yield value
     finally:
         state.lb.shutdown()
@@ -306,3 +473,27 @@ def lb_manual(spec: Spec) -> Iterator[Lb]:
         spec, None, timings=LbTimings(processing_timeout_ms=300), manual=True
     ) as value:
         yield value
+
+
+@pytest.fixture
+def ws_upstream() -> Iterator[WsUpstream]:
+    with _running_ws_upstream() as value:
+        yield value
+
+
+@pytest.fixture
+def lb_ws(spec: Spec, ws_upstream: WsUpstream) -> Iterator[Lb]:
+    """Manual clock; `ws_upstream` is `worker-1` with `maxConcurrency` 1, `workers.max` 2."""
+    with _running_lb(spec, ws_upstream, manual=True, workers_max=2, max_concurrency=1) as value:
+        yield value
+
+
+@pytest.fixture
+def lb_ws_two_workers(spec: Spec, ws_upstream: WsUpstream) -> Iterator[tuple[Lb, WsUpstream]]:
+    """Two ready WebSocket workers: `worker-1` on `ws_upstream`, `worker-2` on the second."""
+    with (
+        _running_ws_upstream() as second,
+        _running_lb(spec, ws_upstream, workers_max=2) as value,
+    ):
+        value.register(second.base_url, "worker-2")
+        yield value, second

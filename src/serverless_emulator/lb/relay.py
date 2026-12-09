@@ -49,11 +49,11 @@ def worker_path(scope: Scope, endpoint_id: str) -> bytes:
 def render_ending(ending: Ending) -> Response:
     """Render a platform ending; processing timeouts use the probed HTML response."""
     if ending.status == 504:
-        return _html_error(ending.status, ending.title)
+        return html_error(ending.status, ending.title)
     return problem_response(ending.status, ending.title, ending.detail, code=ending.code)
 
 
-def _html_error(status: int, title: str) -> HTMLResponse:
+def html_error(status: int, title: str) -> HTMLResponse:
     heading = f"{status} {title}"
     return HTMLResponse(
         f"<html><head><title>{heading}</title></head><body><h1>{heading}</h1></body></html>",
@@ -70,6 +70,17 @@ def _without_hop_by_hop(headers: list[tuple[bytes, bytes]]) -> list[tuple[bytes,
         for name in value.decode("latin-1").split(",")
     }
     return [(key, value) for key, value in headers if key.decode("latin-1").lower() not in dropped]
+
+
+async def stop_task[T](task: asyncio.Task[T]) -> None:
+    """Cancel and await an inner task without hiding cancellation of the awaiting task."""
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
 
 
 async def _wait_for_inner(task: asyncio.Task[None]) -> None:
@@ -198,7 +209,7 @@ class Relay:
                 # Once headers went out, only closing the client connection can report an
                 # upstream failure; a second response (such as a 502) is impossible.
                 if not response_started:
-                    await _html_error(502, "Bad Gateway")(scope, receive, send)
+                    await html_error(502, "Bad Gateway")(scope, receive, send)
 
         upstream_task = asyncio.create_task(upstream())
 

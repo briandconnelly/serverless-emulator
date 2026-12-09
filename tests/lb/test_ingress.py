@@ -336,7 +336,7 @@ def test_scripted_no_body_status_sends_no_body(lb_manual: Lb, status: int) -> No
         assert not [line for line in lines if line.startswith(b"content-type:")], head
 
 
-def test_websocket_upgrade_refused(lb: Lb) -> None:
+def test_raw_upgrade_without_auth_is_401(lb: Lb) -> None:
     host, port = lb.base_url.removeprefix("http://").split(":")
     with socket.create_connection((host, int(port)), timeout=5) as sock:
         request = (
@@ -345,12 +345,12 @@ def test_websocket_upgrade_refused(lb: Lb) -> None:
             "Upgrade: websocket\r\n"
             "Connection: Upgrade\r\n"
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            "Authorization: Bearer test\r\n\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
         )
         sock.sendall(request.encode())
         response = sock.recv(4096)
-    assert response.startswith(b"HTTP/1.1 403")
+    assert response.startswith(b"HTTP/1.1 401"), response
+    assert lb.worker.seen == []
 
 
 def test_client_follows_request_urls_base(lb: Lb) -> None:

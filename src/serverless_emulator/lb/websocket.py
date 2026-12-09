@@ -1,0 +1,302 @@
+"""WebSocket relay from load-balanced ingress to a registered worker."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import TYPE_CHECKING
+
+from starlette.responses import Response
+from starlette.types import Message, Receive, Scope, Send
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
+
+from serverless_emulator.lb.affinity import WORKER_ID_HEADER
+from serverless_emulator.lb.dispatch import (
+    PROCESSING_TIMEOUT,
+    SHUTDOWN,
+    Ending,
+    LbPlatform,
+    Lease,
+)
+from serverless_emulator.lb.log import RequestOutcome, ending_outcome
+from serverless_emulator.lb.relay import (
+    _without_hop_by_hop,
+    html_error,
+    render_ending,
+    stop_task,
+    worker_path,
+)
+
+if TYPE_CHECKING:
+    from serverless_emulator.jobs.scheduler import Scheduler
+    from serverless_emulator.lb.health import LbTimings
+
+# The builder's limits ("Left to the builder"): uvicorn's default `ws_max_size`, applied to
+# the upstream leg (uvicorn applies its own to the client leg), and the upstream client's
+# frame high-water mark.
+WS_MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+WS_MAX_QUEUE = 16
+_UPSTREAM_CLOSE_TIMEOUT_S = 1.0
+# Close codes that cannot be sent in a close frame (RFC 6455 7.4.1); relayed as normal.
+_UNSENDABLE_CLOSE_CODES = (1005, 1006)
+
+
+async def deny(scope: Scope, send: Send, response: Response) -> tuple[int, int]:
+    """Refuse an upgrade with `response`; return the status and body length actually sent.
+
+    Without the `websocket.http.response` extension only a bare 403 is possible.
+    """
+    if "websocket.http.response" in (scope.get("extensions") or {}):
+        body = bytes(response.body)
+        await send(
+            {
+                "type": "websocket.http.response.start",
+                "status": response.status_code,
+                "headers": [(key.lower(), value) for key, value in response.raw_headers],
+            }
+        )
+        await send({"type": "websocket.http.response.body", "body": body})
+        return response.status_code, len(body)
+    await send({"type": "websocket.close", "code": 1008})
+    return 403, 0
+
+
+def _upstream_uri(scope: Scope, worker_url: str, endpoint_id: str) -> str:
+    """The worker origin with a WebSocket scheme, plus the raw worker path and query."""
+    scheme, _, rest = worker_url.partition("://")
+    target = worker_path(scope, endpoint_id).decode("latin-1")
+    query = scope["query_string"].decode("latin-1")
+    if query:
+        target += f"?{query}"
+    return f"{'wss' if scheme == 'https' else 'ws'}://{rest}{target}"
+
+
+def _upstream_headers(scope: Scope) -> list[tuple[str, str]]:
+    """The client's handshake headers for the worker: hop-by-hop, `authorization`, `host`
+    and every `sec-websocket-*` removed (the upstream client writes its own), plus the
+    three `x-forwarded-*`."""
+    original = list(scope["headers"])
+    pairs = [
+        (key.decode("latin-1"), value.decode("latin-1"))
+        for key, value in _without_hop_by_hop(original)
+        if key.lower() not in (b"authorization", b"host")
+        and not key.lower().startswith(b"sec-websocket-")
+    ]
+    client_address = scope.get("client")
+    if client_address:
+        pairs.append(("x-forwarded-for", client_address[0]))
+    host = next((value for key, value in original if key.lower() == b"host"), None)
+    if host is not None:
+        pairs.append(("x-forwarded-host", host.decode("latin-1")))
+    # Assumed: the HTTP scheme the upgrade arrived on, as the HTTP relay sends.
+    pairs.append(("x-forwarded-proto", "https" if scope["scheme"] == "wss" else "http"))
+    return pairs
+
+
+async def _open_upstream(scope: Scope, worker_url: str, endpoint_id: str) -> ClientConnection:
+    opening = connect(
+        _upstream_uri(scope, worker_url, endpoint_id),
+        additional_headers=_upstream_headers(scope),
+        subprotocols=scope.get("subprotocols") or None,
+        proxy=None,
+        open_timeout=None,
+        # Assumed: no upstream keepalive; uvicorn still pings the client.
+        ping_interval=None,
+        close_timeout=_UPSTREAM_CLOSE_TIMEOUT_S,
+        max_size=WS_MAX_MESSAGE_BYTES,
+        max_queue=WS_MAX_QUEUE,
+        user_agent_header=None,
+    )
+    # Surface a redirect as `InvalidStatus` (relayed to the client) instead of following it.
+    opening.process_redirect = lambda exc: exc
+    return await opening
+
+
+def _refusal_response(exc: InvalidStatus, worker_id: str) -> Response:
+    """The worker's own handshake refusal, relayed with its status, body and headers."""
+    refused = exc.response
+    response = Response(bytes(refused.body), status_code=refused.status_code)
+    pairs = [
+        (key.encode("latin-1"), value.encode("latin-1"))
+        for key, value in refused.headers.raw_items()
+    ]
+    response.raw_headers = [
+        *_without_hop_by_hop(pairs),
+        (WORKER_ID_HEADER.encode(), worker_id.encode()),
+    ]
+    return response
+
+
+async def _finish_handshake(handshake: asyncio.Task[ClientConnection]) -> None:
+    """Stop the upstream handshake and close any connection it opened (idempotent)."""
+    handshake.cancel()  # a no-op once it is done
+    await asyncio.wait({handshake})  # never raises the handshake's own exception
+    if not handshake.cancelled() and handshake.exception() is None:
+        await handshake.result().close()
+
+
+async def _client_to_upstream(
+    disconnect: asyncio.Task[Message], receive: Receive, upstream: ClientConnection
+) -> None:
+    """Relay client messages until the client disconnects, then close upstream with its code.
+
+    The first message is the ingress watcher's; later ones come from `receive`. If the
+    worker side is already closed, messages are dropped: the upstream pump closes the
+    client with the worker's code.
+    """
+    message = await disconnect
+    while True:
+        if message["type"] == "websocket.disconnect":
+            code = message.get("code", 1000)
+            await upstream.close(
+                1000 if code in _UNSENDABLE_CLOSE_CODES else code, message.get("reason") or ""
+            )
+            return
+        if message["type"] == "websocket.receive":
+            data = message.get("text")
+            if data is None:
+                data = message.get("bytes")
+            if data is not None:
+                try:
+                    await upstream.send(data)
+                except ConnectionClosed:
+                    pass
+        message = await receive()
+
+
+async def _upstream_to_client(upstream: ClientConnection, send: Send) -> None:
+    """Relay worker messages until the worker closes, then close the client with its code.
+
+    A failed send means the client left: the worker connection is closed normally.
+    """
+    try:
+        while True:
+            data = await upstream.recv()
+            if isinstance(data, str):
+                await send({"type": "websocket.send", "text": data})
+            else:
+                await send({"type": "websocket.send", "bytes": data})
+    except ConnectionClosed as exc:
+        received = exc.rcvd
+        if received is None:  # the connection dropped without a close frame
+            code, reason = 1011, ""
+        elif received.code == 1005:  # an empty close frame
+            code, reason = 1000, ""
+        else:
+            code, reason = received.code, received.reason
+        try:
+            await send({"type": "websocket.close", "code": code, "reason": reason})
+        except OSError:
+            pass
+    except OSError:
+        await upstream.close()
+
+
+async def relay_websocket(
+    scope: Scope,
+    receive: Receive,
+    send: Send,
+    lease: Lease,
+    disconnect: asyncio.Task[Message],
+    platform: LbPlatform,
+    scheduler: Scheduler,
+    timings: LbTimings,
+) -> tuple[int | None, int, RequestOutcome]:
+    """Relay one leased upgrade; return the status sent (None: nothing), body length, outcome.
+
+    `disconnect` is the ingress's watcher, the only `receive()` caller so far; the client
+    pump takes over by consuming its result.
+    """
+    worker = lease.worker
+    assert worker is not None
+    loop = asyncio.get_running_loop()
+    ended: asyncio.Future[Ending] = loop.create_future()  # endpoint deletion or reset
+    timed_out: asyncio.Future[Ending] = loop.create_future()  # the handshake deadline
+
+    def resolve(future: asyncio.Future[Ending], ending: Ending) -> None:
+        if not future.done():
+            future.set_result(ending)
+
+    def from_thread(future: asyncio.Future[Ending], ending: Ending) -> None:
+        # Called under the platform or scheduler lock, possibly on another thread.
+        try:
+            loop.call_soon_threadsafe(resolve, future, ending)
+        except RuntimeError:
+            pass  # the serving loop closed; its own teardown cancels the session
+
+    tracked = platform.track(worker.endpoint_id, lambda ending: from_thread(ended, ending))
+    if isinstance(tracked, Ending):
+        status, length = await deny(scope, send, render_ending(tracked))
+        return status, length, ending_outcome(tracked)
+    # Armed from dispatch, as for HTTP response headers. Only the handshake wait below
+    # watches `timed_out`, so a timeout that fires after the worker accepted is a no-op.
+    timer_id = platform.arm_deadline(
+        worker.endpoint_id,
+        scheduler.now_ms() + timings.processing_timeout_ms,
+        lambda _due_ms: from_thread(timed_out, PROCESSING_TIMEOUT),
+    )
+    handshake = asyncio.create_task(_open_upstream(scope, worker.url, worker.endpoint_id))
+    pumps: list[asyncio.Task[None]] = []
+    try:
+        await asyncio.wait(
+            {handshake, disconnect, ended, timed_out}, return_when=asyncio.FIRST_COMPLETED
+        )
+        if disconnect.done():
+            return None, 0, "client_disconnect"
+        # Deletion and reset end the session; the worker answering beats a deadline at the
+        # same instant.
+        if ended.done() or not handshake.done():
+            ending = ended.result() if ended.done() else timed_out.result()
+            status, length = await deny(scope, send, render_ending(ending))
+            return status, length, ending_outcome(ending)
+        platform.disarm_deadline(timer_id)
+        try:
+            upstream = handshake.result()
+        except InvalidStatus as exc:  # before `InvalidHandshake`, its base class
+            # Probed for 403; other statuses and redirects are assumed to relay the same way.
+            response = _refusal_response(exc, worker.worker_id)
+            status, length = await deny(scope, send, response)
+            return status, length, "completed"
+        except (OSError, InvalidHandshake):
+            # Assumed for WebSockets: the HTTP relay's probed bad gateway.
+            status, length = await deny(scope, send, html_error(502, "Bad Gateway"))
+            return status, length, "bad_gateway"
+        try:
+            await send(
+                {
+                    "type": "websocket.accept",
+                    "subprotocol": upstream.subprotocol,
+                    # Assumed: the probe recorded no 101 headers.
+                    "headers": [(WORKER_ID_HEADER.encode(), worker.worker_id.encode())],
+                }
+            )
+        except OSError:
+            return None, 0, "client_disconnect"
+        # After 101 no deadline applies (probed: a 90 s idle session survived); the
+        # emulator sets no idle limit either (local).
+        pumps = [
+            asyncio.create_task(_client_to_upstream(disconnect, receive, upstream)),
+            asyncio.create_task(_upstream_to_client(upstream, send)),
+        ]
+        await asyncio.wait({*pumps, ended}, return_when=asyncio.FIRST_COMPLETED)
+        if not any(pump.done() for pump in pumps) and ended.result() == SHUTDOWN:
+            # Process shutdown leaves open sessions to uvicorn, which closes them with its
+            # own code (1012); the client pump then closes upstream with it.
+            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+        if any(pump.done() for pump in pumps):
+            return 101, 0, "completed"
+        # Endpoint deletion or reset: the worker is going away for both sides.
+        for pump in pumps:
+            await stop_task(pump)
+        try:
+            await send({"type": "websocket.close", "code": 1001})
+        except OSError:
+            pass
+        await upstream.close(1001)
+        return 101, 0, ending_outcome(ended.result())
+    finally:
+        for pump in pumps:
+            await stop_task(pump)
+        await _finish_handshake(handshake)  # closes the session's upstream too
+        platform.disarm_deadline(timer_id)
+        platform.untrack(tracked)

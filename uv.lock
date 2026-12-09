@@ -2827,6 +2827,7 @@ dependencies = [
     { name = "jsonschema" },
     { name = "referencing" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -2837,7 +2838,6 @@ dev = [
     { name = "runpod" },
     { name = "testcontainers-runpod-serverless", extra = ["sdk"] },
     { name = "ty" },
-    { name = "websockets" },
     { name = "zizmor" },
 ]
 
@@ -2848,6 +2848,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "referencing" },
     { name = "uvicorn", extras = ["standard"] },
+    { name = "websockets", specifier = ">=17.4" },
 ]
 
 [package.metadata.requires-dev]
@@ -2858,7 +2859,6 @@ dev = [
     { name = "runpod", specifier = "==2.4.1" },
     { name = "testcontainers-runpod-serverless", extras = ["sdk"], editable = "clients/python" },
     { name = "ty" },
-    { name = "websockets", specifier = ">=17.4" },
     { name = "zizmor", specifier = ">=1.33.1" },
 ]
 
