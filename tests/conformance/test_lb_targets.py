@@ -3,6 +3,7 @@
 import hashlib
 import socket
 import threading
+import time
 from collections.abc import Iterator
 
 import httpx
@@ -254,3 +255,39 @@ def test_lb_websocket_records_transport_failures(
     target.base = f"http://127.0.0.1:{port}"
     refused = target.lb_websocket(ENDPOINT, "/ws", max_s=2)
     assert (refused.accepted, refused.transport) == (False, "connect")
+
+
+def test_lb_stream_deadline_is_absolute_across_body_stall(lb_target: LoopbackTarget) -> None:
+    release = threading.Event()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def serve() -> None:
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            time.sleep(0.7)  # headers land late, so a per-read timeout outlives the budget
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\n\r\n"
+                b"5\r\nhello\r\n"
+            )
+            release.wait(10)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    lb_target.base = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    max_s = 1.0
+    try:
+        start = time.monotonic()
+        capture = lb_target.lb_stream(ENDPOINT, "GET", "/stall", max_s=max_s, max_bytes=1024)
+        took = time.monotonic() - start
+    finally:
+        release.set()
+        thread.join(3)
+        listener.close()
+    assert isinstance(capture, Capture)
+    assert capture.status == 200
+    assert capture.cut_short
+    assert capture.bytes_received == 5
+    assert took < max_s + 0.5

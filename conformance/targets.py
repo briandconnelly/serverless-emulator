@@ -3,10 +3,11 @@
 import math
 import re
 import socket
+import threading
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Generator, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from typing import Literal, Never, Protocol, runtime_checkable
 
@@ -181,6 +182,26 @@ def _lb_headers(api_key: str, headers: LbHeaders | None) -> list[tuple[str, str]
 _LINE_END = re.compile(rb"\r\n?|\n")
 
 
+def _arm_deadline(
+    response: httpx.Response, budget: float, expired: threading.Event
+) -> threading.Timer | None:
+    """Start a timer that shuts the response's socket down after `budget` seconds."""
+    stream = response.extensions.get("network_stream")
+    sock = stream.get_extra_info("socket") if stream is not None else None
+    if sock is None:
+        return None
+
+    def fire() -> None:
+        expired.set()
+        with suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+
+    timer = threading.Timer(budget, fire)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def _capture(
     client: httpx.Client,
     method: str,
@@ -224,6 +245,10 @@ def _capture(
         has_data = False
         stop_at_event = stop_after_first_event and content_type == "text/event-stream"
         binary = lb and content_type == "application/octet-stream"
+        # httpx timeouts apply per I/O operation, so a stalled body could outlast max_s.
+        # The watchdog shuts the socket at the deadline to unblock the read.
+        expired = threading.Event()
+        watchdog = _arm_deadline(response, max_s - header_time, expired)
         try:
             for chunk in response.iter_bytes():
                 elapsed = time.monotonic() - start
@@ -270,8 +295,13 @@ def _capture(
                         )
                     )
         except httpx.RequestError as exc:
-            if not lb and not isinstance(exc, httpx.ReadTimeout):
+            if not (expired.is_set() or lb or isinstance(exc, httpx.ReadTimeout)):
                 raise
+            capture.cut_short = True
+        finally:
+            if watchdog is not None:
+                watchdog.cancel()
+        if expired.is_set():
             capture.cut_short = True
         capture.elapsed_ms = round((time.monotonic() - start) * 1000)
         return capture
