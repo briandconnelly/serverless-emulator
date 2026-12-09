@@ -10,10 +10,13 @@ and asks one question: which queue? It trusts the answer only when the model is 
 everything else goes to a person.
 
 ```sh
-$ echo "I was charged twice this month" \
-    | uv run python examples/ticket_router/ticket_router.py $TICKET_ROUTER_ENDPOINT_ID
+$ echo "I was charged twice this month" | RUNPOD_API_KEY=... uv run python \
+    examples/ticket_router/ticket_router.py $TICKET_ROUTER_ENDPOINT_ID --timeout 600
 {"queue": "billing", "reason": "confident", "confidence": 0.97}   # for example
 ```
+
+`--timeout` defaults to 30 seconds; the first job on a cold endpoint can take several minutes
+(pulling the image, loading the model), hence 600 here.
 
 | Situation | Queue | `reason` |
 | --- | --- | --- |
@@ -23,6 +26,9 @@ $ echo "I was charged twice this month" \
 | The job failed, timed out on the endpoint or was cancelled | `review` | `inference_failed` |
 | No answer within `--timeout` seconds | `review` | `client_timeout` |
 | Bad API key, unknown endpoint, no connection | the error is raised | |
+
+With `--file`, the whole corpus is checked first: a malformed line, or one with no ticket text,
+stops the run with an error naming the line before any job is sent.
 
 A client timeout only stops waiting: the job keeps running on the endpoint. It can come from
 queueing, a worker starting up, inference or a slow response. Setup and outage errors are
@@ -95,8 +101,10 @@ docker push <registry>/ticket-router-worker:<tag>
 ```
 
 The image is large (CUDA PyTorch plus 1.7 GB of weights). Create a queue-based endpoint from
-it in the Runpod console, on a GPU whose driver supports CUDA 13.0 (the PyTorch build the
-worker uses). If the registry is private, add its credentials to the endpoint.
+it in the Runpod console. The worker uses PyTorch's CUDA 13.0 build, so in the endpoint's
+advanced settings set the allowed CUDA versions to 13.0 or newer; on a host with an older
+driver the worker fails to load the model, and jobs wait in the queue until your client times
+out. If the registry is private, add its credentials to the endpoint.
 
 ## Try it
 
