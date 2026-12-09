@@ -1,0 +1,264 @@
+"""Real loopback workers and emulators for load-balanced ingress tests."""
+
+import asyncio
+import contextlib
+import dataclasses
+import gzip
+import hashlib
+import socket
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterator
+
+import httpx
+import pytest
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
+from starlette.types import ASGIApp
+
+from serverless_emulator.app import EmulatorState, create_api_app
+from serverless_emulator.clock import ManualClock, RealClock
+from serverless_emulator.config import EmulatorConfig
+from serverless_emulator.lb.health import LbTimings
+from serverless_emulator.spec import Spec
+from tests.jobs.test_routes import AUTH, LB_ENDPOINT_BODY, Background, wait_until
+
+GZIP_BODY = gzip.compress(b"compressed worker bytes", mtime=0)
+
+
+@dataclasses.dataclass
+class RunningServer:
+    base_url: str
+    server: uvicorn.Server
+    background: Background
+
+    def stop(self) -> None:
+        self.server.should_exit = True
+        self.background.join()  # also asserts that the serving thread stopped
+
+
+@dataclasses.dataclass
+class Upstream:
+    running: RunningServer
+    seen: list[str]
+    sse_gate: threading.Event
+    slow_started: threading.Event
+
+    @property
+    def base_url(self) -> str:
+        return self.running.base_url
+
+
+@dataclasses.dataclass
+class Lb:
+    base_url: str
+    endpoint_id: str
+    request_base: str
+    state: EmulatorState
+    running: RunningServer
+    upstream: Upstream | None
+
+    @property
+    def worker(self) -> Upstream:
+        """The upstream server registered as `worker-1`; absent on `lb_manual`."""
+        assert self.upstream is not None
+        return self.upstream
+
+    def url(self, suffix: str = "") -> str:
+        return f"{self.request_base}{suffix}"
+
+    def register(self, url: str | None = None, worker_id: str = "worker-1") -> None:
+        url = self.worker.base_url if url is None else url
+        worker = self.state.lb.register(self.endpoint_id, worker_id, url, None, None)
+        self.state.lb.apply_health(self.endpoint_id, worker_id, worker.generation, 200)
+
+    def in_flight(self, worker_id: str = "worker-1") -> int:
+        worker = self.state.lb.get(self.endpoint_id, worker_id)
+        assert worker is not None
+        return worker.in_flight
+
+
+def _serve(app: ASGIApp, after: Callable[[], Awaitable[None]] | None = None) -> RunningServer:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    port = sock.getsockname()[1]
+    config = uvicorn.Config(
+        app,
+        log_level="warning",
+        lifespan="off",
+        timeout_graceful_shutdown=2,
+    )
+    server = uvicorn.Server(config)
+
+    async def run() -> None:
+        await server.serve(sockets=[sock])
+        if after is not None:
+            await after()
+
+    background = Background(lambda: asyncio.run(run()))
+    wait_until(lambda: server.started)
+    return RunningServer(f"http://127.0.0.1:{port}", server, background)
+
+
+async def _echo(request: Request) -> JSONResponse:
+    body = await request.body()
+    scope = request.scope
+    raw_path = scope.get("raw_path", scope["path"].encode())
+    return JSONResponse(
+        {
+            "method": request.method,
+            "rawPath": raw_path.decode("latin-1"),
+            "queryString": scope["query_string"].decode("latin-1"),
+            "headers": [
+                [key.decode("latin-1"), value.decode("latin-1")] for key, value in scope["headers"]
+            ],
+            "bodyLength": len(body),
+            "bodySha256": hashlib.sha256(body).hexdigest(),
+        }
+    )
+
+
+def _upstream_app(
+    seen: list[str], sse_gate: threading.Event, slow_started: threading.Event
+) -> Starlette:
+    async def echo(request: Request) -> JSONResponse:
+        seen.append(request.scope.get("raw_path", request.scope["path"].encode()).decode())
+        return await _echo(request)
+
+    async def cookies(request: Request) -> Response:
+        response = Response("cookies")
+        response.raw_headers.append((b"set-cookie", b"first=one; Path=/"))
+        response.raw_headers.append((b"set-cookie", b"second=two; Path=/"))
+        return response
+
+    async def compressed(request: Request) -> Response:
+        return Response(GZIP_BODY, headers={"content-encoding": "gzip"})
+
+    async def events(request: Request) -> StreamingResponse:
+        async def stream() -> AsyncIterator[bytes]:
+            yield b"data: one\n\n"
+            assert await asyncio.to_thread(sse_gate.wait, 5)
+            yield b"data: two\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    async def slow_headers(request: Request) -> Response:
+        slow_started.set()
+        await asyncio.sleep(1.0)
+        return Response("late headers")
+
+    async def slow_body(request: Request) -> StreamingResponse:
+        async def stream() -> AsyncIterator[bytes]:
+            await asyncio.sleep(0.6)
+            yield b"late body"
+
+        return StreamingResponse(stream())
+
+    async def broken(request: Request) -> StreamingResponse:
+        async def stream() -> AsyncIterator[bytes]:
+            yield b"first"
+            raise RuntimeError("intentional upstream break")
+
+        return StreamingResponse(stream())
+
+    async def status(request: Request) -> Response:
+        return Response(status_code=int(request.path_params["n"]))
+
+    routes = [
+        Route("/cookies", cookies),
+        Route("/gzip", compressed),
+        Route("/sse", events),
+        Route("/slow-headers", slow_headers),
+        Route("/slow-body", slow_body),
+        Route("/break", broken),
+        Route("/status/{n:int}", status),
+        Route("/{path:path}", echo, methods=["GET", "POST", "PUT", "DELETE"]),
+    ]
+    return Starlette(routes=routes)
+
+
+@pytest.fixture
+def upstream() -> Iterator[Upstream]:
+    seen: list[str] = []
+    gate = threading.Event()
+    started = threading.Event()
+    running = _serve(_upstream_app(seen, gate, started))
+    value = Upstream(running, seen, gate, started)
+    try:
+        yield value
+    finally:
+        gate.set()
+        running.stop()
+
+
+@contextlib.contextmanager
+def _running_lb(
+    spec: Spec,
+    upstream: Upstream | None,
+    *,
+    config: EmulatorConfig | None = None,
+    timings: LbTimings | None = None,
+    manual: bool = False,
+) -> Generator[Lb]:
+    """A served emulator with one LB endpoint; with `upstream`, one ready worker for it.
+
+    On exit the platform and scheduler shut down first, so no request holds the drain.
+    """
+    state = EmulatorState(
+        spec=spec,
+        clock=ManualClock() if manual else RealClock(),
+        lb_timings=timings or LbTimings(),
+    )
+    if not manual:
+        state.scheduler.start()
+    running = _serve(create_api_app(config or EmulatorConfig(), state), state.relay.aclose)
+    try:
+        with httpx.Client(base_url=running.base_url, trust_env=False) as client:
+            created = client.post("/v2/serverless", json=LB_ENDPOINT_BODY, headers=AUTH)
+            assert created.status_code == 201, created.text
+        resource = created.json()
+        value = Lb(
+            running.base_url,
+            resource["id"],
+            resource["requestUrls"]["base"],
+            state,
+            running,
+            upstream,
+        )
+        if upstream is not None:
+            value.register()
+        yield value
+    finally:
+        state.lb.shutdown()
+        state.scheduler.shutdown()
+        running.stop()
+
+
+@pytest.fixture
+def lb(spec: Spec, upstream: Upstream) -> Iterator[Lb]:
+    with _running_lb(spec, upstream) as value:
+        yield value
+
+
+@pytest.fixture
+def lb_fast_timeout(spec: Spec, upstream: Upstream) -> Iterator[Lb]:
+    with _running_lb(spec, upstream, timings=LbTimings(processing_timeout_ms=300)) as value:
+        yield value
+
+
+@pytest.fixture
+def lb_auth(spec: Spec, upstream: Upstream) -> Iterator[Lb]:
+    with _running_lb(spec, upstream, config=EmulatorConfig(api_key="test")) as value:
+        yield value
+
+
+@pytest.fixture
+def lb_manual(spec: Spec) -> Iterator[Lb]:
+    """Manual clock, no worker: for scripted behaviors driven by `scheduler.advance`."""
+    with _running_lb(
+        spec, None, timings=LbTimings(processing_timeout_ms=300), manual=True
+    ) as value:
+        yield value

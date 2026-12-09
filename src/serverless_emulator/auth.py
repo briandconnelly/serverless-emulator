@@ -30,23 +30,27 @@ def require_bearer(config: EmulatorConfig) -> Callable[[Request], Awaitable[None
     return dependency
 
 
-def require_job_auth(config: EmulatorConfig) -> Callable[[Request], Awaitable[None]]:
-    """Dependency for job routes: `Authorization: Bearer <key>` or the bare key.
+def job_key_ok(value: str, config: EmulatorConfig) -> bool:
+    """Whether a raw job `Authorization` value is a valid Bearer or bare API key.
 
     Both forms are probed (fixture `job_auth_forms`). A value with a space must be the
     bearer form; the key must equal `api_key` if one is set.
     """
+    scheme, space, token = value.partition(" ")
+    if not space:
+        token = value  # the bare key
+    elif scheme.lower() != "bearer":
+        return False
+    if not token or token != token.strip() or " " in token:
+        return False
+    return config.api_key is None or _matches(token, config.api_key)
+
+
+def require_job_auth(config: EmulatorConfig) -> Callable[[Request], Awaitable[None]]:
+    """Dependency for job routes: `Authorization: Bearer <key>` or the bare key."""
 
     async def dependency(request: Request) -> None:
-        value = request.headers.get("authorization", "")
-        scheme, space, token = value.partition(" ")
-        if not space:
-            token = value  # the bare key
-        elif scheme.lower() != "bearer":
-            raise _job_unauthorized()
-        if not token or token != token.strip() or " " in token:
-            raise _job_unauthorized()
-        if config.api_key is not None and not _matches(token, config.api_key):
+        if not job_key_ok(request.headers.get("authorization", ""), config):
             raise _job_unauthorized()
 
     return dependency

@@ -46,13 +46,11 @@ class Ending:
     code: str | None = None
 
 
-_ENDPOINT_GONE = Ending(404, "Not Found", "endpoint not found")
-_PAUSED = Ending(
-    409, "Conflict", "The endpoint is paused: its workers.max is 0.", "ENDPOINT_PAUSED"
-)
-_RESET = Ending(503, "Service Unavailable", "The emulator was reset.")
-_SHUTDOWN = Ending(503, "Service Unavailable", "The emulator is shutting down.")
-_TIMEOUT = Ending(504, "Gateway Timeout", "The worker did not respond in time.")
+ENDPOINT_GONE = Ending(404, "Not Found", "endpoint not found")
+PAUSED = Ending(409, "Conflict", "The endpoint is paused: its workers.max is 0.", "ENDPOINT_PAUSED")
+RESET = Ending(503, "Service Unavailable", "The emulator was reset.")
+SHUTDOWN = Ending(503, "Service Unavailable", "The emulator is shutting down.")
+PROCESSING_TIMEOUT = Ending(504, "Gateway Timeout", "The worker did not respond in time.")
 
 
 @dataclass
@@ -80,6 +78,8 @@ class LbPlatform:
         self._waiters: dict[int, _Waiter] = {}
         self._external_waiters: dict[str, deque[int]] = {}
         self._scripted_waiters: dict[str, set[int]] = {}
+        self._track_ids = itertools.count(1)
+        self._tracked: dict[int, tuple[str, Callable[[Ending], None]]] = {}
         self._shut_down = False
 
     # --- workers --------------------------------------------------------------------
@@ -206,14 +206,14 @@ class LbPlatform:
         with self._scheduler.lock:
             future: asyncio.Future[Lease | Ending] = loop.create_future()
             if self._shut_down:
-                self._send(loop, future, _SHUTDOWN)
+                self._send(loop, future, SHUTDOWN)
                 return future
             record = self._store.endpoints.get(endpoint_id)
             if record is None or record["type"] != "LOAD_BALANCER":
-                self._send(loop, future, _ENDPOINT_GONE)
+                self._send(loop, future, ENDPOINT_GONE)
                 return future
             if record["workers"]["max"] == 0:
-                self._send(loop, future, _PAUSED)
+                self._send(loop, future, PAUSED)
                 return future
 
             behavior = self._behaviors.select(endpoint_id)
@@ -222,7 +222,7 @@ class LbPlatform:
                     self._send(loop, future, Lease(behavior=behavior))
                     return future
                 value: Lease | Ending = (
-                    _TIMEOUT
+                    PROCESSING_TIMEOUT
                     if behavior.delayMs > self._timings.processing_timeout_ms
                     else Lease(behavior=behavior)
                 )
@@ -357,6 +357,42 @@ class LbPlatform:
             if lease is not None:
                 self.release(lease)
 
+    # --- in-flight worker requests ---------------------------------------------------
+
+    def track(self, lease: Lease, cancel: Callable[[Ending], None]) -> int | Ending:
+        """Register an in-flight request for lifecycle cancellation.
+
+        `cancel` is called under the platform lock, so it must only schedule work on the
+        request's event loop and must never raise.
+        """
+        with self._scheduler.lock:
+            if self._shut_down:
+                return SHUTDOWN
+            worker = lease.worker
+            assert worker is not None  # only external worker leases are tracked
+            record = self._store.endpoints.get(worker.endpoint_id)
+            if record is None or record["type"] != "LOAD_BALANCER":
+                return ENDPOINT_GONE
+            track_id = next(self._track_ids)
+            self._tracked[track_id] = (worker.endpoint_id, cancel)
+            return track_id
+
+    def untrack(self, track_id: int) -> None:
+        """Forget an in-flight request; an unknown or already-ended id is ignored."""
+        with self._scheduler.lock:
+            self._tracked.pop(track_id, None)
+
+    def _cancel_tracked(self, ending: Ending, endpoint_id: str | None = None) -> None:
+        selected = [
+            (track_id, cancel)
+            for track_id, (tracked_endpoint, cancel) in self._tracked.items()
+            if endpoint_id is None or tracked_endpoint == endpoint_id
+        ]
+        for track_id, _ in selected:
+            self._tracked.pop(track_id, None)
+        for _, cancel in selected:
+            cancel(ending)
+
     # --- endpoint and emulator lifecycle --------------------------------------------
 
     def endpoint_changed(self, endpoint_id: str) -> None:
@@ -368,7 +404,7 @@ class LbPlatform:
                 for waiter_id in list(self._external_waiters.get(endpoint_id, ())):
                     waiter = self._detach(waiter_id)
                     if waiter is not None:
-                        self._send(waiter.loop, waiter.future, _PAUSED)
+                        self._send(waiter.loop, waiter.future, PAUSED)
             else:
                 self._dispatch(endpoint_id)
 
@@ -381,23 +417,25 @@ class LbPlatform:
             if waiter.endpoint_id == endpoint_id:
                 detached = self._detach(waiter_id)
                 if detached is not None:
-                    self._send(detached.loop, detached.future, _ENDPOINT_GONE)
+                    self._send(detached.loop, detached.future, ENDPOINT_GONE)
+        self._cancel_tracked(ENDPOINT_GONE, endpoint_id)
         self.workers.pop(endpoint_id, None)
         self._behaviors.forget_endpoint(endpoint_id)
 
     def reset(self) -> None:
         with self._scheduler.lock:
-            self._end_all(_RESET)
+            self._end_all(RESET)
             self.workers.clear()
             self._behaviors.reset()
 
     def shutdown(self) -> None:
         with self._scheduler.lock:
             self._shut_down = True
-            self._end_all(_SHUTDOWN)
+            self._end_all(SHUTDOWN)
 
     def _end_all(self, ending: Ending) -> None:
         for waiter_id in list(self._waiters):
             waiter = self._detach(waiter_id)
             if waiter is not None:
                 self._send(waiter.loop, waiter.future, ending)
+        self._cancel_tracked(ending)

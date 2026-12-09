@@ -11,9 +11,12 @@ from serverless_emulator.jobs import openai as openai_routes
 from serverless_emulator.jobs import routes as job_routes
 from serverless_emulator.jobs.behaviors import BehaviorSelector, ScriptedBehaviors
 from serverless_emulator.jobs.scheduler import Scheduler
+from serverless_emulator.kinds import LB_PREFIX
 from serverless_emulator.lb import control as lb_control_routes
 from serverless_emulator.lb.dispatch import LbPlatform
 from serverless_emulator.lb.health import LbTimings
+from serverless_emulator.lb.ingress import create_lb_ingress
+from serverless_emulator.lb.relay import Relay
 from serverless_emulator.management import endpoints, templates
 from serverless_emulator.spec import Spec
 from serverless_emulator.store import Store
@@ -30,6 +33,7 @@ class EmulatorState:
     clock: Clock = field(default_factory=ManualClock)
     behaviors: BehaviorSelector = field(default_factory=ScriptedBehaviors)
     lb_timings: LbTimings = field(default_factory=LbTimings)
+    relay: Relay = field(default_factory=Relay)
     scheduler: Scheduler = field(init=False)
     lb: LbPlatform = field(init=False)
 
@@ -66,6 +70,8 @@ def create_api_app(config: EmulatorConfig, state: EmulatorState) -> FastAPI:
     app.state.config = config
     app.state.emulator = state
     install_error_handlers(app)
+    # The raw ASGI mount preserves LB paths and streams; it cannot shadow any `/v2` route.
+    app.mount(LB_PREFIX, create_lb_ingress(config, state))
     bearer = [Depends(require_bearer(config))]
     app.include_router(templates.router, dependencies=bearer)
     # Management routes first, so `/v2/serverless/...` never matches a job route.

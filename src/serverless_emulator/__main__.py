@@ -91,6 +91,7 @@ class Emulator:
             # Off the loop: stop joins the polling thread, with a bounded timeout.
             await asyncio.to_thread(self.health_poller.stop)
             self.state.scheduler.shutdown()
+            await self.state.relay.aclose()
 
 
 async def serve(config: EmulatorConfig, spec: Spec) -> None:
